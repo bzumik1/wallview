@@ -173,4 +173,5 @@ jobs:
             /home/runner/out/a
             /home/runner/out/spl-emmc-test
             !/home/runner/out/*/work
+            !/home/runner/out/*/px30-rescue-loader.bin
           retention-days: 30

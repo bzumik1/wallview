@@ -205,46 +205,53 @@ class Environment:
             command += ["--cage-env", variable]
         return command
 
-    def unavailable(self, message, expected, tree=TREE):
+    def unavailable(self, message, expected, reason, tree=TREE):
         result = subprocess.run(self.command(tree), capture_output=True, text=True, timeout=30)
         check(result.returncode == 3 and expected in result.stderr, f"{message}: exit 3 ({result.returncode}, {result.stderr.strip()[-200:]})")
         check(not os.path.exists(os.path.join(self.run, "kiosk.pid")), f"{message}: kiosk.pid is removed")
+        written = read_text(os.path.join(self.run, "kiosk-webkit"))
+        check(written == f"{reason}\n", f"{message}: kiosk-webkit says {reason} ({written!r})")
 
 
 def check_unavailable():
     environment = Environment("failed")
     environment.ready("userdata-failed")
-    environment.unavailable("userdata-failed", "userdata failed")
+    environment.unavailable("userdata-failed", "userdata failed", "userdata")
 
     environment = Environment("no-tree")
     environment.ready()
     empty = os.path.join(environment.root, "empty-tree")
     os.makedirs(empty)
-    environment.unavailable("a tree without Chromium", "no Chromium tree", tree=empty)
+    environment.unavailable("a tree without Chromium", "no Chromium tree", "tree", tree=empty)
 
     environment = Environment("override-user")
     environment.ready()
     override = os.path.join(environment.userdata, "chromium.erofs")
     write(override, "not an image")
     os.chown(override, KIOSK_UID, KIOSK_UID)
-    environment.unavailable("an override not owned by root", "not a root-owned file", tree=None)
+    environment.unavailable("an override not owned by root", "not a root-owned file", "override", tree=None)
 
     environment = Environment("override-writable")
     environment.ready()
     override = os.path.join(environment.userdata, "chromium.erofs")
     write(override, "not an image", 0o666)
-    environment.unavailable("an override writable by others", "not a root-owned file", tree=None)
+    environment.unavailable("an override writable by others", "not a root-owned file", "override", tree=None)
+
+    environment = Environment("override-mount")
+    environment.ready()
+    write(os.path.join(environment.userdata, "chromium.erofs"), "not an image")
+    environment.unavailable("an override that does not mount", "Chromium tree: mount ", "tree", tree=None)
 
     environment = Environment("override-release", development=False)
     environment.ready()
     write(os.path.join(environment.userdata, "chromium.erofs"), "not an image")
-    environment.unavailable("an override in a release image", "no Chromium tree", tree=None)
+    environment.unavailable("an override in a release image", "no Chromium tree", "tree", tree=None)
 
     environment = Environment("browser-owner")
     environment.ready()
     os.makedirs(os.path.join(environment.userdata, "browser"))
     os.chown(os.path.join(environment.userdata, "browser"), KIOSK_UID, KIOSK_UID)
-    environment.unavailable("a browser directory not owned by root", "not a directory owned by uid 0")
+    environment.unavailable("a browser directory not owned by root", "not a directory owned by uid 0", "profile")
 
 
 class Agent:
@@ -651,6 +658,8 @@ def check_ladder():
                 write(os.path.join(environment.run, "health/validated"), "1\n")
         code = supervisor.process.wait(timeout=60)
         check(code == 3, f"a failed start after validation falls back to WebKit with exit 3 ({code})")
+        written = read_text(os.path.join(environment.run, "kiosk-webkit"))
+        check(written == "failing\n", f"the fallback writes kiosk-webkit failing ({written!r})")
         events = read_text(environment.events)
         check("browser_recovery warning fresh profile" in events and "browser_recovery critical Chromium failing, WebKit for this boot" in events, f"the fresh profile and the fallback are reported ({events.strip()})")
         check("started with a fresh profile" in supervisor.text(), "the fourth start uses a fresh profile")

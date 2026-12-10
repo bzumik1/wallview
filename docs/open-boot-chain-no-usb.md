@@ -1,6 +1,6 @@
 # Open boot chain without USB
 
-Status 2026-12-05: study done, nothing written; the kexec trial (section 4) is built. Jakub's constraint: the wall panel is never taken down or opened for a test, so stage R of [the write procedure](open-boot-chain-write.md) (RAM boot over micro-USB) is not available. Question: can the new chain reach this panel without opening it, and how safely.
+Status 2026-12-10: the kexec trials (section 4) are done, and the chain was written and started on the dev panel on 2026-12-08, S1 to S5 PASS ([results](open-boot-chain-write.md#5-staged-first-write)). Where the text below says that nothing was written, it describes the state at its own date. Jakub's constraint: the wall panel is never taken down or opened for a test, so stage R of [the write procedure](open-boot-chain-write.md) (RAM boot over micro-USB) is not available. Question: can the new chain reach this panel without opening it, and how safely.
 
 Labels: **[P]** proven on this panel, **[S]** stated by source code we have, **[A]** assumed.
 

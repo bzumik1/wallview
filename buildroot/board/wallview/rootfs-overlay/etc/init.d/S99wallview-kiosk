@@ -41,7 +41,7 @@ chromium_loop() {
 		if [ "$code" -eq "$UNAVAILABLE" ]; then
 			trap - TERM INT HUP
 			echo "Chromium is not available, WebKit for this boot" >&3
-			touch "$WEBKIT_THIS_BOOT"
+			[ -e "$WEBKIT_THIS_BOOT" ] || : > "$WEBKIT_THIS_BOOT"
 			return
 		fi
 		if [ $(($(cut -d. -f1 /proc/uptime) - started)) -ge "$RETRY_RESET" ]; then

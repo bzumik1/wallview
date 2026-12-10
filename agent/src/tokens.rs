@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::command;
 use crate::device::Device;
-use crate::engine::{Command as EngineCommand, Event, Page, PageClass};
+use crate::engine::{Command as EngineCommand, Event, Page, PageClass, Reach};
+use crate::{clock, command};
 use crate::storage;
+use crate::webkit;
 
 pub const TOKENS_FILE: &str = "/data/wallview/tokens";
 const SIGNED_IN_MARKER: &str = "signed-in";
@@ -26,16 +27,24 @@ const MAX_INSTALLS: u32 = 2;
 const MAX_REQUESTS: u32 = 3;
 const REQUEST_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const RETRY: Duration = Duration::from_secs(30);
+const PAIRING_WAIT: Duration = Duration::from_secs(600);
 const TICK: Duration = Duration::from_secs(5);
 const HTTP_LIMIT: Duration = Duration::from_secs(20);
+const PROBE_LIMIT: Duration = Duration::from_secs(10);
 const MAX_BODY: &str = "65536";
 const CERTIFICATE_FAILURES: [i32; 7] = [51, 58, 60, 77, 83, 90, 91];
 const NOT_SENT_FAILURES: [i32; 4] = [5, 6, 7, 45];
+const REFUSED_CERTIFICATES: [i32; 5] = [51, 60, 83, 90, 91];
+const UNREACHABLE_FAILURES: [i32; 2] = [6, 7];
+const TIMED_OUT: i32 = 28;
 
 pub const NOT_SIGNED_IN: &str = "Not signed in";
 pub const SIGNED_IN: &str = "Signed in";
-const HANDED_TO_LAUNCHER: &str = "Pairing handed to the launcher";
-const PAIRING_REFUSED: &str = "Pairing refused by Home Assistant, handed to the launcher";
+const PAIRING_REFUSED: &str = "Pairing refused by Home Assistant";
+const PAIRING_WAITS: &str = "Pairing waits for the browser";
+const PAIRING_EXPIRED: &str = "Pairing dropped: the browser did not connect within 10 minutes";
+const PAIRING_CLOSED: &str = "Pairing dropped: its Home Assistant connection closed";
+const NO_ORIGIN: &str = "Pairing not possible: the Dashboard URL has no valid origin";
 const UNREACHABLE: &str = "Home Assistant not reachable";
 const ANSWER_LOST: &str = "Signed out: the pairing answer was lost, new pairing requested";
 const CERTIFICATE: &str = "Certificate not trusted";
@@ -46,8 +55,15 @@ const INSTALL_LIMIT: &str = "Signed out: the dashboard keeps returning to the lo
 const NOT_STORED: &str = "Signed in, but the sign-in could not be stored";
 const OTHER_ORIGIN: &str = "Dashboard URL names another Home Assistant; use Sign in again first";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApiLink {
+    pub id: u64,
+    pub local: Option<IpAddr>,
+}
+
 pub enum Request {
-    Pair { secret: String, local: Option<IpAddr> },
+    Pair { secret: String, link: ApiLink },
+    ApiClosed(u64),
     SignInAgain(Option<Held>),
     SignOut(Option<Held>),
     UrlRefused,
@@ -78,8 +94,12 @@ impl Default for Tokens {
 }
 
 impl Tokens {
-    pub fn pair(&self, secret: &str, local: Option<IpAddr>) {
-        let _ = self.sender.send(Request::Pair { secret: secret.into(), local });
+    pub fn pair(&self, secret: &str, link: ApiLink) {
+        let _ = self.sender.send(Request::Pair { secret: secret.into(), link });
+    }
+
+    pub fn api_closed(&self, id: u64) {
+        let _ = self.sender.send(Request::ApiClosed(id));
     }
 
     pub fn sign_in_again(&self) {
@@ -141,10 +161,37 @@ pub fn held_refresh_token() -> Option<String> {
     Held::load(Path::new(TOKENS_FILE)).map(|held| held.refresh_token)
 }
 
-pub fn certificate_refused(origin: &str) -> bool {
+pub fn probe(dashboard_url: &str, error_origin: &str) -> Option<Reach> {
+    if origin(dashboard_url).as_deref() != Some(error_origin) {
+        return None;
+    }
+    Some(trusted_reach(reach(error_origin), clock::system_trusted()))
+}
+
+fn trusted_reach(reach: Reach, time_trusted: bool) -> Reach {
+    match reach {
+        Reach::Certificate if !time_trusted => Reach::Unknown,
+        reach => reach,
+    }
+}
+
+fn reach(origin: &str) -> Reach {
     let url = format!("{origin}/");
-    let arguments = ["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "5", "--max-time", "10", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--", &url];
-    matches!(command::exchange("curl", &arguments, b"", HTTP_LIMIT), Some((Some(code), _)) if CERTIFICATE_FAILURES.contains(&code))
+    let arguments = ["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--max-time", "5", "--max-filesize", MAX_BODY, "--output", "/dev/null", "--write-out", "%{num_connects}", "--", &url];
+    match command::exchange("curl", &arguments, b"", PROBE_LIMIT) {
+        Some((code, connects)) => reach_from(code, &connects),
+        None => Reach::Unknown,
+    }
+}
+
+fn reach_from(code: Option<i32>, connects: &[u8]) -> Reach {
+    match code {
+        Some(0) => Reach::Answered,
+        Some(code) if REFUSED_CERTIFICATES.contains(&code) => Reach::Certificate,
+        Some(code) if UNREACHABLE_FAILURES.contains(&code) => Reach::Unreachable,
+        Some(TIMED_OUT) if connects == b"0" => Reach::Unreachable,
+        _ => Reach::Unknown,
+    }
 }
 
 pub fn origin(url: &str) -> Option<String> {
@@ -245,6 +292,7 @@ pub trait Panel {
     fn navigate(&self, url: &str) -> bool;
     fn ask_for_sign_in(&self);
     fn pair_in_launcher(&self, secret: &str);
+    fn kiosk_runs_webkit(&self) -> bool;
     fn restart_for_sign_in(&self);
     fn api_key(&self) -> bool;
     fn home_assistant_connected(&self) -> bool;
@@ -273,6 +321,10 @@ impl Panel for Device {
 
     fn pair_in_launcher(&self, secret: &str) {
         self.start_pairing_in_launcher(secret);
+    }
+
+    fn kiosk_runs_webkit(&self) -> bool {
+        Device::kiosk_runs_webkit(self)
     }
 
     fn restart_for_sign_in(&self) {
@@ -314,6 +366,12 @@ struct Access {
     obtained: Instant,
 }
 
+struct Waiting {
+    secret: String,
+    link: ApiLink,
+    since: Instant,
+}
+
 enum Check {
     Valid(String, u64),
     Revoked,
@@ -337,6 +395,7 @@ pub struct Custody<H: Http, P: Panel> {
     refused: bool,
     dashboard_since: Option<Instant>,
     home_assistant_seen: bool,
+    waiting: Option<Waiting>,
 }
 
 impl<H: Http, P: Panel> Custody<H, P> {
@@ -358,6 +417,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
             refused: false,
             dashboard_since: None,
             home_assistant_seen: false,
+            waiting: None,
         };
         custody.tokens.set_status(if custody.held.is_some() { SIGNED_IN } else { NOT_SIGNED_IN });
         let marked = custody.marker().exists();
@@ -417,7 +477,15 @@ impl<H: Http, P: Panel> Custody<H, P> {
 
     pub fn handle(&mut self, request: Request, now: Instant) {
         match request {
-            Request::Pair { secret, local } => self.pair(&secret, local, now),
+            Request::Pair { secret, link } => {
+                self.pair(Waiting { secret, link, since: now }, now);
+            }
+            Request::ApiClosed(id) => {
+                if self.waiting.as_ref().is_some_and(|waiting| waiting.link.id == id) {
+                    self.waiting = None;
+                    self.tokens.set_status(PAIRING_CLOSED);
+                }
+            }
             Request::SignInAgain(held) => self.sign_in_again(held),
             Request::SignOut(held) => {
                 self.dashboard_since = None;
@@ -431,6 +499,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        self.expire_waiting(now);
         let connected = self.home_assistant_connected();
         let settled = self.dashboard_since.is_some_and(|since| now.duration_since(since) >= SETTLE);
         if settled && connected && self.panel.api_key() && self.panel.page_class() == Some(PageClass::Dashboard) {
@@ -456,22 +525,45 @@ impl<H: Http, P: Panel> Custody<H, P> {
         origin(&self.panel.dashboard_url())
     }
 
-    fn pair(&mut self, secret: &str, local: Option<IpAddr>, now: Instant) {
-        let Some(origin) = self.dashboard_origin().filter(|_| self.panel.engine_connected()) else {
-            self.tokens.set_status(HANDED_TO_LAUNCHER);
-            self.panel.pair_in_launcher(secret);
-            return;
+    fn expire_waiting(&mut self, now: Instant) {
+        if self.waiting.as_ref().is_some_and(|waiting| now.saturating_duration_since(waiting.since) >= PAIRING_WAIT) {
+            self.waiting = None;
+            self.tokens.set_status(PAIRING_EXPIRED);
+        }
+    }
+
+    fn pair(&mut self, waiting: Waiting, now: Instant) -> bool {
+        self.waiting = None;
+        if !self.panel.engine_connected() {
+            if self.panel.kiosk_runs_webkit() {
+                self.hand_to_launcher(&waiting.secret, webkit::HANDED_TO_LAUNCHER);
+                return false;
+            }
+            self.tokens.set_status(PAIRING_WAITS);
+            self.waiting = Some(waiting);
+            return false;
+        }
+        let Waiting { secret, link, .. } = waiting;
+        let Some(origin) = self.dashboard_origin() else {
+            self.not_redeemed(&secret, webkit::HANDED_TO_LAUNCHER, NO_ORIGIN);
+            return false;
         };
         let body = json!({"secret": secret, "client_id": format!("{origin}/")}).to_string();
-        let tokens = match self.http.post(&format!("{origin}/api/wallview/pair"), "application/json", &body, local) {
+        let tokens = match self.http.post(&format!("{origin}/api/wallview/pair"), "application/json", &body, link.local) {
             Ok(response) if response.status == 200 => response.body,
-            Ok(_) => return self.hand_to_launcher(secret, PAIRING_REFUSED),
-            Err(Failure::Certificate) => return self.hand_to_launcher(secret, CERTIFICATE),
-            Err(Failure::Unreachable) => return self.hand_to_launcher(secret, UNREACHABLE),
+            Ok(_) => {
+                self.not_redeemed(&secret, webkit::PAIRING_REFUSED, PAIRING_REFUSED);
+                return false;
+            }
+            Err(failure @ (Failure::Certificate | Failure::Unreachable)) => {
+                let status = if failure == Failure::Certificate { CERTIFICATE } else { UNREACHABLE };
+                self.not_redeemed(&secret, status, status);
+                return false;
+            }
             Err(Failure::Lost) => {
                 self.tokens.set_status(ANSWER_LOST);
                 self.request_sign_in(now);
-                return;
+                return false;
             }
         };
         let (Some(access_token), Some(refresh_token), Some(expires_in)) =
@@ -479,7 +571,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
         else {
             self.tokens.set_status(MISSING);
             self.request_sign_in(now);
-            return;
+            return false;
         };
         let held = Held { origin, refresh_token: refresh_token.into() };
         let stored = held.store(&self.path).is_ok();
@@ -495,6 +587,15 @@ impl<H: Http, P: Panel> Custody<H, P> {
             self.tokens.set_status(NOT_STORED);
         }
         self.install(now);
+        true
+    }
+
+    fn not_redeemed(&mut self, secret: &str, webkit_status: &str, status: &str) {
+        if self.panel.kiosk_runs_webkit() {
+            self.hand_to_launcher(secret, webkit_status);
+        } else {
+            self.tokens.set_status(status);
+        }
     }
 
     fn hand_to_launcher(&mut self, secret: &str, status: &str) {
@@ -517,6 +618,12 @@ impl<H: Http, P: Panel> Custody<H, P> {
 
     fn engine_event(&mut self, event: Event, now: Instant) {
         self.dashboard_since = self.settling(&event, now);
+        if matches!(event, Event::Connected { .. }) {
+            self.expire_waiting(now);
+            if self.waiting.take().is_some_and(|waiting| self.pair(waiting, now)) {
+                return;
+            }
+        }
         match event {
             Event::Connected { page: Some(page), .. } if page.class == PageClass::Authorize => {
                 if page.origin == self.dashboard_origin() {
@@ -652,6 +759,7 @@ impl<H: Http, P: Panel> Custody<H, P> {
         self.retry_at = None;
         self.pending = false;
         self.refused = false;
+        self.waiting = None;
         self.tokens.set_status(NOT_SIGNED_IN);
     }
 

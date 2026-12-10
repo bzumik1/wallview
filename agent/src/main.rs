@@ -1,6 +1,8 @@
 mod api;
 mod bluetooth;
 mod brightness;
+mod browser_allowed;
+mod browser_grant;
 mod clock;
 mod command;
 mod config;
@@ -11,6 +13,7 @@ mod engine;
 mod esphome;
 mod improv;
 mod incidents;
+mod kiosk;
 mod log;
 mod mdns;
 mod media;
@@ -26,6 +29,7 @@ mod ui;
 mod update;
 mod versions;
 mod voice;
+mod webkit;
 mod wifi;
 
 use std::path::Path;
@@ -67,6 +71,7 @@ fn main() {
     if storage::ready() {
         storage::remove_leftovers();
     }
+    thread::spawn(browser_grant::run);
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {
@@ -93,7 +98,7 @@ fn main() {
     thread::spawn(move || engine::run(engine));
     let watched_engine = device.engine.clone();
     let probe_device = device.clone();
-    thread::spawn(move || engine::watch(watched_engine, move |origin| (tokens::origin(&probe_device.url()).as_deref() == Some(origin) && clock::system_trusted()).then(|| tokens::certificate_refused(origin))));
+    thread::spawn(move || engine::watch(watched_engine, move |origin| tokens::probe(&probe_device.url(), origin)));
     let tokens_device = device.clone();
     thread::spawn(move || tokens::run(tokens_device));
     let discovery_device = device.clone();

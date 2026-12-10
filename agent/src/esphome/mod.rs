@@ -26,6 +26,7 @@ use crate::clock;
 use crate::device::Device;
 use crate::diagnostics::Diagnostics;
 use crate::incidents::{self, Incidents, Message as IncidentMessage, ReplayClaim, Session};
+use crate::tokens::ApiLink;
 use crate::update::outcome::Outcome as UpdateResult;
 use crate::voice;
 
@@ -182,6 +183,7 @@ impl KeyStore {
 }
 
 static KEYED_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
 static LAST_KEYED_MESSAGE: Mutex<Option<Instant>> = Mutex::new(None);
 const KEYED_SILENCE: Duration = Duration::from_secs(60);
@@ -304,7 +306,7 @@ fn handle_client(
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let peer = stream.peer_addr().map(|address| address.ip()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-    let local = stream.local_addr().ok().map(|address| address.ip().to_canonical());
+    let link = ApiLink { id: NEXT_CONNECTION.fetch_add(1, Ordering::SeqCst), local: stream.local_addr().ok().map(|address| address.ip().to_canonical()) };
     let socket = stream.try_clone()?;
     socket.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let key_session = keys.snapshot();
@@ -313,7 +315,8 @@ fn handle_client(
     let _counted = key_session.key.is_some().then(KeyedConnection::open);
     let sender = connection.sender();
     let mut session = incidents.session(peer, Instant::now());
-    let result = serve_client(connection, &sender, device, keys, key_session, advertisement, services, &mut session, local);
+    let result = serve_client(connection, &sender, device, keys, key_session, advertisement, services, &mut session, link);
+    device.tokens.api_closed(link.id);
     sender.close();
     let timed_out = sender.write_timed_out()
         || match &result {
@@ -379,7 +382,7 @@ fn serve_client(
     advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
     services: &Services,
     session: &mut Session,
-    local: Option<IpAddr>,
+    link: ApiLink,
 ) -> io::Result<Ending> {
     let incidents = &services.incidents;
     device.tokens.connection_opened();
@@ -432,7 +435,7 @@ fn serve_client(
                     sender.close();
                     return Ok(Ending::Closed);
                 }
-                let connection = ClientContext { sender, device, keys, key_session, advertisement, services, local };
+                let connection = ClientContext { sender, device, keys, key_session, advertisement, services, link };
                 if !handle_message(&connection, message_type, &data, &mut subscriptions, session)? {
                     return Ok(Ending::Closed);
                 }
@@ -614,7 +617,7 @@ struct ClientContext<'a> {
     key_session: KeySession,
     advertisement: &'a Arc<Mutex<Option<mdns::Advertisement>>>,
     services: &'a Services,
-    local: Option<IpAddr>,
+    link: ApiLink,
 }
 
 fn subscribe_logs(context: &ClientContext, data: &[u8], subscriptions: &mut Subscriptions) {
@@ -771,7 +774,7 @@ fn execute_service(context: &ClientContext, data: &[u8], subscriptions: &mut Sub
         entities::DIAGNOSTICS => run_diagnostics(context, &request, subscriptions),
         entities::REPLAY_INCIDENTS => replay_incidents(context, &request, subscriptions, session),
         _ => {
-            entities::handle_service(context.device, &request, context.local);
+            entities::handle_service(context.device, &request, context.link);
             Ok(())
         }
     }
@@ -937,7 +940,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 *advertisement = mdns::Advertisement::start(device, keyed);
                 drop(advertisement);
                 if change == KeyChange::Clear {
-                    device.restart_kiosk();
+                    device.restart_kiosk_signed_out();
                 }
             }
         }

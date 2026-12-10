@@ -1,6 +1,6 @@
-use std::fs::{self, DirBuilder, Permissions};
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::kiosk::{self, Restart};
 use crate::ui;
 
 const DIRECTORY: &str = "/run/wallview/agent";
@@ -23,6 +24,26 @@ const MAX_ERROR_RELOAD: Duration = Duration::from_secs(300);
 const RELOAD_GUARD: Duration = Duration::from_secs(300);
 const FROZEN_PAUSE: Duration = Duration::from_secs(120);
 const WATCH_TICK: Duration = Duration::from_secs(1);
+const PROBE_INTERVAL: Duration = Duration::from_secs(15);
+const HA_PROBE: &str = "/run/wallview/ha-probe";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Answered,
+    Unreachable,
+    Certificate,
+    Unknown,
+}
+
+impl Reach {
+    fn recorded(self) -> Option<&'static str> {
+        match self {
+            Self::Unreachable => Some("unreachable"),
+            Self::Certificate => Some("certificate"),
+            Self::Answered | Self::Unknown => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageClass {
@@ -92,6 +113,7 @@ pub enum Command {
     Navigate(String),
     Reload,
     Ping(u64),
+    RestartBrowser { fresh: bool },
 }
 
 impl Command {
@@ -100,6 +122,8 @@ impl Command {
             Self::Navigate(url) => navigable(url).then(|| format!("navigate {url}\n")),
             Self::Reload => Some("reload\n".into()),
             Self::Ping(id) => Some(format!("ping {id}\n")),
+            Self::RestartBrowser { fresh: false } => Some("restart-browser\n".into()),
+            Self::RestartBrowser { fresh: true } => Some("restart-browser fresh\n".into()),
         }
     }
 }
@@ -154,7 +178,7 @@ struct Health {
     failing: bool,
     error_pages: u32,
     next_reload: Option<Instant>,
-    probed: bool,
+    next_probe: Option<Instant>,
     certificate: Option<String>,
     not_before: Option<Instant>,
 }
@@ -247,9 +271,39 @@ fn reload_delay(error_pages: u32) -> Duration {
     ERROR_RELOAD.saturating_mul(1 << error_pages.saturating_sub(1).min(5)).min(MAX_ERROR_RELOAD)
 }
 
+struct Client {
+    id: u64,
+    stream: UnixStream,
+    engine: Option<String>,
+}
+
+impl Client {
+    fn write(&mut self, command: &Command) -> bool {
+        let Some(line) = command.line() else {
+            return false;
+        };
+        if self.stream.write_all(line.as_bytes()).is_ok() {
+            return true;
+        }
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        false
+    }
+}
+
+#[derive(Default)]
+struct Connection {
+    client: Option<Client>,
+    restart: Option<Restart>,
+}
+
+fn restart_on_hello(restart: Option<Restart>, engine: &str, supervisor: Option<u32>) -> Option<Command> {
+    let restart = restart?;
+    (engine == kiosk::CHROMIUM && restart.due(supervisor)).then_some(Command::RestartBrowser { fresh: restart.fresh })
+}
+
 #[derive(Default)]
 struct Inner {
-    connection: Mutex<Option<(u64, UnixStream)>>,
+    connection: Mutex<Connection>,
     page: Mutex<Option<Page>>,
     health: Mutex<Health>,
     subscriber: Mutex<Option<Sender<Event>>>,
@@ -262,25 +316,44 @@ pub struct Engine {
 
 impl Engine {
     pub fn send(&self, command: &Command) -> bool {
-        let Some(line) = command.line() else {
-            return false;
-        };
         let mut connection = self.inner.connection.lock().unwrap();
-        let Some((_, stream)) = connection.as_mut() else {
+        let Some(client) = connection.client.as_mut() else {
             return false;
         };
-        if stream.write_all(line.as_bytes()).is_ok() {
-            if matches!(command, Command::Navigate(_)) {
-                self.inner.health.lock().unwrap().navigating(Instant::now());
-            }
-            return true;
+        if !client.write(command) {
+            return false;
         }
-        let _ = stream.shutdown(std::net::Shutdown::Both);
-        false
+        if matches!(command, Command::Navigate(_)) {
+            self.inner.health.lock().unwrap().navigating(Instant::now());
+        }
+        true
+    }
+
+    pub fn restart_browser(&self, restart: Restart) {
+        let mut connection = self.inner.connection.lock().unwrap();
+        let restart = connection.restart.take().map_or(restart, |pending| pending.merge(restart));
+        let command = Command::RestartBrowser { fresh: restart.fresh };
+        let chromium = connection.client.as_mut().filter(|client| client.engine.as_deref() == Some(kiosk::CHROMIUM));
+        if chromium.is_some_and(|client| client.write(&command)) {
+            crate::log_info!("engine: {}", command.line().unwrap_or_default().trim_end());
+            return;
+        }
+        connection.restart = Some(restart);
+        crate::log_info!("engine: browser restart{} pending until the kiosk connects", if restart.fresh { " with a fresh profile" } else { "" });
+    }
+
+    pub fn forget_restart(&self) {
+        if self.inner.connection.lock().unwrap().restart.take().is_some() {
+            crate::log_info!("engine: a pending browser restart is dropped, WebKit runs");
+        }
     }
 
     pub fn connected(&self) -> bool {
-        self.inner.connection.lock().unwrap().is_some()
+        self.inner.connection.lock().unwrap().client.is_some()
+    }
+
+    pub fn name(&self) -> Option<String> {
+        self.inner.connection.lock().unwrap().client.as_ref()?.engine.clone()
     }
 
     pub fn page(&self) -> Option<Page> {
@@ -315,21 +388,32 @@ impl Engine {
         self.inner.health.lock().unwrap().reload_due(now)
     }
 
-    fn probe_due(&self) -> Option<String> {
+    fn take_probe(&self, now: Instant) -> Option<String> {
         let page = self.inner.page.lock().unwrap();
-        let origin = page.as_ref().filter(|page| page.class == PageClass::Error)?.origin.as_ref().filter(|origin| origin.starts_with("https://"))?;
-        (!self.inner.health.lock().unwrap().probed).then(|| origin.clone())
+        let origin = page.as_ref().filter(|page| page.class == PageClass::Error)?.origin.as_ref()?;
+        let mut health = self.inner.health.lock().unwrap();
+        if health.next_probe.is_some_and(|at| now < at) {
+            return None;
+        }
+        health.next_probe = Some(now + PROBE_INTERVAL);
+        Some(origin.clone())
     }
 
-    fn probed(&self, origin: &str, refused: bool) -> bool {
+    fn on_error_page(&self) -> bool {
+        self.inner.page.lock().unwrap().as_ref().is_some_and(|page| page.class == PageClass::Error && page.origin.is_some())
+    }
+
+    fn probed(&self, origin: &str, reach: Reach) -> Option<bool> {
         let page = self.inner.page.lock().unwrap();
         if !page.as_ref().is_some_and(|page| page.class == PageClass::Error && page.origin.as_deref() == Some(origin)) {
-            return false;
+            return None;
         }
         let mut health = self.inner.health.lock().unwrap();
-        health.probed = true;
-        let certificate = refused.then(|| origin.to_string());
-        std::mem::replace(&mut health.certificate, certificate.clone()) != certificate
+        if reach == Reach::Unknown {
+            return Some(false);
+        }
+        let certificate = (reach == Reach::Certificate).then(|| origin.to_string());
+        Some(std::mem::replace(&mut health.certificate, certificate.clone()) != certificate)
     }
 
     pub fn subscribe(&self) -> Receiver<Event> {
@@ -341,25 +425,49 @@ impl Engine {
     fn attach(&self, id: u64, stream: &UnixStream) -> io::Result<()> {
         let handle = stream.try_clone()?;
         handle.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        if let Some((_, previous)) = self.inner.connection.lock().unwrap().replace((id, handle)) {
-            let _ = previous.shutdown(std::net::Shutdown::Both);
+        if let Some(previous) = self.inner.connection.lock().unwrap().client.replace(Client { id, stream: handle, engine: None }) {
+            let _ = previous.stream.shutdown(std::net::Shutdown::Both);
         }
         Ok(())
     }
 
     fn detach(&self, id: u64) {
         let mut connection = self.inner.connection.lock().unwrap();
-        if connection.as_ref().is_some_and(|(current, _)| *current == id) {
-            *connection = None;
+        if connection.client.as_ref().is_some_and(|client| client.id == id) {
+            connection.client = None;
             drop(connection);
             self.publish(Event::Disconnected);
         }
     }
 
     fn publish_from(&self, id: u64, event: Event) {
-        let connection = self.inner.connection.lock().unwrap();
-        if connection.as_ref().is_some_and(|(current, _)| *current == id) {
-            self.publish(event);
+        let mut connection = self.inner.connection.lock().unwrap();
+        let Connection { client, restart } = &mut *connection;
+        let Some(client) = client.as_mut().filter(|client| client.id == id) else {
+            return;
+        };
+        let hello = match &event {
+            Event::Connected { engine, .. } => Some(engine.clone()),
+            _ => None,
+        };
+        if hello.is_some() {
+            client.engine.clone_from(&hello);
+        }
+        self.publish(event);
+        let Some(engine) = hello else {
+            return;
+        };
+        let pending = restart.take();
+        let Some(command) = restart_on_hello(pending, &engine, kiosk::supervisor()) else {
+            if pending.is_some() {
+                crate::log_info!("engine: a pending browser restart is dropped, the {engine} kiosk started after it was asked for");
+            }
+            return;
+        };
+        if client.write(&command) {
+            crate::log_info!("engine: pending {}", command.line().unwrap_or_default().trim_end());
+        } else {
+            *restart = pending;
         }
     }
 
@@ -409,18 +517,81 @@ pub fn run(engine: Engine) {
     serve(&listener, &engine, 0);
 }
 
-pub fn watch(engine: Engine, probe: impl Fn(&str) -> Option<bool>) {
+pub fn watch(engine: Engine, probe: impl Fn(&str) -> Option<Reach>) {
+    let mut file = ProbeFile::open(PathBuf::from(HA_PROBE));
     loop {
         thread::sleep(WATCH_TICK);
         if engine.reload_due(Instant::now()) {
             crate::log_info!("engine: still on an error page, reloading");
             engine.send(&Command::Reload);
         }
-        if let Some((origin, refused)) = engine.probe_due().and_then(|origin| probe(&origin).map(|refused| (origin, refused))) {
-            if engine.probed(&origin, refused) && refused {
-                crate::log_notice!("engine: the error page comes from a certificate that is not trusted");
-            }
+        probe_tick(&engine, Instant::now(), &probe, &mut file, || crate::clock::uptime() as u64);
+    }
+}
+
+fn probe_tick(engine: &Engine, now: Instant, probe: &impl Fn(&str) -> Option<Reach>, file: &mut ProbeFile, uptime: impl Fn() -> u64) {
+    if let Some(origin) = engine.take_probe(now) {
+        let result = probe(&origin).and_then(|reach| engine.probed(&origin, reach).map(|changed| (reach, changed)));
+        if let Some((Reach::Certificate, true)) = result {
+            crate::log_notice!("engine: the error page comes from a certificate that is not trusted");
         }
+        file.record(result.and_then(|(reach, _)| reach.recorded()), uptime());
+    }
+    if !engine.on_error_page() {
+        file.record(None, 0);
+    }
+}
+
+struct ProbeFile {
+    path: PathBuf,
+    recorded: Option<&'static str>,
+}
+
+impl ProbeFile {
+    fn open(path: PathBuf) -> Self {
+        let file = Self { path, recorded: None };
+        for path in [&file.path, &file.temporary()] {
+            remove(path);
+        }
+        file
+    }
+
+    fn temporary(&self) -> PathBuf {
+        self.path.with_extension("tmp")
+    }
+
+    fn record(&mut self, result: Option<&'static str>, uptime: u64) {
+        let Some(result) = result else {
+            if self.recorded.take().is_some() {
+                remove(&self.path);
+                crate::log_info!("engine: Home Assistant probe cleared");
+            }
+            return;
+        };
+        if let Err(error) = self.write(&format!("time {uptime}\nresult {result}\n")) {
+            crate::log_warning!("engine: {}: {error}", self.path.display());
+            remove(&self.path);
+            self.recorded = None;
+            return;
+        }
+        if self.recorded.replace(result) != Some(result) {
+            crate::log_notice!("engine: Home Assistant probe: {result}");
+        }
+    }
+
+    fn write(&self, text: &str) -> io::Result<()> {
+        let temporary = self.temporary();
+        let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        fs::rename(&temporary, &self.path)
+    }
+}
+
+fn remove(path: &Path) {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => crate::log_warning!("engine: {}: {error}", path.display()),
     }
 }
 
@@ -504,6 +675,10 @@ fn read_events(id: u64, stream: &UnixStream, engine: &Engine) -> io::Result<()> 
         }
         for line in lines.push(&buffer[..count], Instant::now())? {
             match parse_line(&line) {
+                Some(Event::Held) => {
+                    engine.publish_from(id, Event::Held);
+                    crate::browser_grant::ensure();
+                }
                 Some(event) => engine.publish_from(id, event),
                 None => crate::log_notice!("engine: ignored a line it does not know"),
             }
@@ -807,7 +982,7 @@ mod tests {
     fn a_navigation_sent_by_the_agent_pushes_a_due_reload() {
         let engine = Engine::default();
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        *engine.inner.connection.lock().unwrap() = Some((0, ours));
+        engine.inner.connection.lock().unwrap().client = Some(Client { id: 0, stream: ours, engine: None });
         let before = Instant::now();
         engine.inner.health.lock().unwrap().next_reload = Some(before);
         assert!(engine.send(&Command::Navigate("http://ha.local:8123/lovelace/0".into())));
@@ -815,36 +990,146 @@ mod tests {
     }
 
     #[test]
-    fn an_https_error_page_is_probed_once_for_its_certificate() {
+    fn an_error_page_is_probed_every_fifteen_seconds() {
         let engine = Engine::default();
         let origin = "https://ha.local:8123";
+        let start = Instant::now();
+        engine.publish(Event::PageLoaded(page(PageClass::Dashboard, Some(origin))));
+        assert_eq!(engine.take_probe(start), None);
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some("http://ha.local:8123"))));
-        assert_eq!(engine.probe_due(), None);
+        assert_eq!(engine.take_probe(start).as_deref(), Some("http://ha.local:8123"));
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
-        assert_eq!(engine.probe_due().as_deref(), Some(origin));
-        assert_eq!(engine.probe_due().as_deref(), Some(origin));
+        assert_eq!(engine.take_probe(start).as_deref(), Some(origin));
+        assert_eq!(engine.take_probe(start + Duration::from_secs(14)), None);
+        assert_eq!(engine.take_probe(start + PROBE_INTERVAL).as_deref(), Some(origin));
         assert!(!engine.certificate_error());
-        assert!(!engine.probed("https://other.local:8123", true));
+        assert_eq!(engine.probed("https://other.local:8123", Reach::Certificate), None);
         assert!(!engine.certificate_error());
-        assert_eq!(engine.probe_due().as_deref(), Some(origin));
-        assert!(engine.probed(origin, true));
+        assert_eq!(engine.probed(origin, Reach::Certificate), Some(true));
         assert!(engine.certificate_error());
-        assert_eq!(engine.probe_due(), None);
+        assert_eq!(engine.probed(origin, Reach::Certificate), Some(false));
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
         assert!(engine.certificate_error());
-        assert_eq!(engine.probe_due().as_deref(), Some(origin));
-        assert!(!engine.probed(origin, true));
-        assert!(engine.probed(origin, false));
+        assert_eq!(engine.take_probe(start + PROBE_INTERVAL).as_deref(), Some(origin));
+        assert_eq!(engine.probed(origin, Reach::Answered), Some(true));
         assert!(!engine.certificate_error());
-        assert!(engine.probed(origin, true));
+        assert_eq!(engine.probed(origin, Reach::Certificate), Some(true));
+        assert_eq!(engine.probed(origin, Reach::Unknown), Some(false));
+        assert!(engine.certificate_error());
+        assert_eq!(engine.probed(origin, Reach::Unreachable), Some(true));
+        assert!(!engine.certificate_error());
         engine.publish(Event::PageLoaded(page(PageClass::Error, Some("https://other.local:8123"))));
         assert!(!engine.certificate_error());
         engine.publish(Event::PageLoaded(page(PageClass::CertificateError, Some(origin))));
         assert!(engine.certificate_error());
-        assert_eq!(engine.probe_due(), None);
+        assert_eq!(engine.take_probe(start + PROBE_INTERVAL * 4), None);
         engine.publish(Event::BrowserExited);
         assert_eq!(engine.page(), None);
         assert!(!engine.certificate_error());
+        assert_eq!(engine.take_probe(start + PROBE_INTERVAL * 4), None);
+    }
+
+    fn probe_file(name: &str) -> (PathBuf, ProbeFile) {
+        let directory = directory(name);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ha-probe");
+        (path.clone(), ProbeFile::open(path))
+    }
+
+    #[test]
+    fn the_probe_file_records_only_an_unreachable_origin_or_a_refused_certificate() {
+        let (path, mut file) = probe_file("probe-file");
+        let engine = Engine::default();
+        let origin = "http://ha.local:8123";
+        let calls = std::cell::Cell::new(0);
+        let reach = std::cell::Cell::new(Some(Reach::Unreachable));
+        let probe = |probed: &str| {
+            assert_eq!(probed, origin);
+            calls.set(calls.get() + 1);
+            reach.get()
+        };
+        let start = Instant::now();
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start, &probe, &mut file, || 100);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "time 100\nresult unreachable\n");
+        assert!(!path.with_extension("tmp").exists());
+        probe_tick(&engine, start + Duration::from_secs(14), &probe, &mut file, || 114);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "time 100\nresult unreachable\n");
+        probe_tick(&engine, start + PROBE_INTERVAL, &probe, &mut file, || 115);
+        assert_eq!(calls.get(), 2);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "time 115\nresult unreachable\n");
+        reach.set(Some(Reach::Answered));
+        probe_tick(&engine, start + PROBE_INTERVAL * 2, &probe, &mut file, || 130);
+        assert!(!path.exists());
+        reach.set(Some(Reach::Certificate));
+        probe_tick(&engine, start + PROBE_INTERVAL * 3, &probe, &mut file, || 145);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "time 145\nresult certificate\n");
+        assert!(engine.certificate_error());
+        reach.set(Some(Reach::Unknown));
+        probe_tick(&engine, start + PROBE_INTERVAL * 4, &probe, &mut file, || 160);
+        assert!(!path.exists());
+        assert!(engine.certificate_error());
+        reach.set(Some(Reach::Unreachable));
+        probe_tick(&engine, start + PROBE_INTERVAL * 5, &probe, &mut file, || 175);
+        assert!(path.exists());
+        reach.set(None);
+        probe_tick(&engine, start + PROBE_INTERVAL * 6, &probe, &mut file, || 190);
+        assert!(!path.exists());
+        assert_eq!(calls.get(), 7);
+    }
+
+    #[test]
+    fn the_probe_file_goes_when_the_page_leaves_the_error() {
+        let (path, mut file) = probe_file("probe-leave");
+        let engine = Engine::default();
+        let origin = "http://ha.local:8123";
+        let probe = |_: &str| Some(Reach::Unreachable);
+        let start = Instant::now();
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start, &probe, &mut file, || 100);
+        assert!(path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Dashboard, Some(origin))));
+        probe_tick(&engine, start + Duration::from_secs(1), &probe, &mut file, || 101);
+        assert!(!path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start + Duration::from_secs(2), &probe, &mut file, || 102);
+        assert!(path.exists());
+        engine.publish(Event::Disconnected);
+        probe_tick(&engine, start + Duration::from_secs(3), &probe, &mut file, || 103);
+        assert!(!path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        probe_tick(&engine, start + PROBE_INTERVAL, &probe, &mut file, || 115);
+        assert!(path.exists());
+        engine.publish(Event::PageLoaded(page(PageClass::Error, None)));
+        probe_tick(&engine, start + PROBE_INTERVAL + Duration::from_secs(1), &probe, &mut file, || 116);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_page_that_leaves_the_error_during_the_probe_is_not_recorded() {
+        let (path, mut file) = probe_file("probe-race");
+        let engine = Engine::default();
+        let origin = "http://ha.local:8123";
+        engine.publish(Event::PageLoaded(page(PageClass::Error, Some(origin))));
+        let probe = |_: &str| {
+            engine.publish(Event::PageLoaded(page(PageClass::Error, Some("http://other.local:8123"))));
+            Some(Reach::Unreachable)
+        };
+        probe_tick(&engine, Instant::now(), &probe, &mut file, || 100);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn the_probe_file_is_removed_at_start() {
+        let directory = directory("probe-start");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ha-probe");
+        fs::write(&path, "time 1\nresult unreachable\n").unwrap();
+        fs::write(path.with_extension("tmp"), "time").unwrap();
+        let _file = ProbeFile::open(path.clone());
+        assert!(!path.exists());
+        assert!(!path.with_extension("tmp").exists());
     }
 
     #[test]
@@ -999,6 +1284,83 @@ mod tests {
         BufReader::new(&second).read_line(&mut line).unwrap();
         assert_eq!(line, "reload\n");
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_pending_restart_goes_only_to_chromium_and_a_plain_one_only_to_the_same_supervisor() {
+        let plain = |supervisor| Some(Restart { fresh: false, supervisor });
+        let fresh = |supervisor| Some(Restart { fresh: true, supervisor });
+        assert_eq!(Command::RestartBrowser { fresh: false }.line().as_deref(), Some("restart-browser\n"));
+        assert_eq!(Command::RestartBrowser { fresh: true }.line().as_deref(), Some("restart-browser fresh\n"));
+        assert_eq!(restart_on_hello(None, "chromium", Some(5)), None);
+        assert_eq!(restart_on_hello(plain(Some(5)), "chromium", Some(5)), Some(Command::RestartBrowser { fresh: false }));
+        assert_eq!(restart_on_hello(plain(Some(5)), "chromium", Some(6)), None);
+        assert_eq!(restart_on_hello(plain(None), "chromium", Some(6)), None);
+        assert_eq!(restart_on_hello(fresh(Some(5)), "chromium", Some(6)), Some(Command::RestartBrowser { fresh: true }));
+        assert_eq!(restart_on_hello(fresh(None), "webkit", None), None);
+        assert_eq!(restart_on_hello(plain(None), "webkit", None), None);
+    }
+
+    fn read_line(reader: &mut BufReader<UnixStream>) -> String {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        line
+    }
+
+    #[test]
+    fn a_restart_waits_for_the_hello_of_chromium_and_is_sent_once() {
+        let (engine, events, directory) = start("restart", uid());
+        engine.restart_browser(Restart { fresh: false, supervisor: kiosk::supervisor() });
+        engine.restart_browser(Restart { fresh: true, supervisor: kiosk::supervisor() });
+        engine.restart_browser(Restart { fresh: false, supervisor: kiosk::supervisor() });
+        let client = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        wait_until(|| engine.connected());
+        assert_eq!(engine.name(), None);
+        engine.restart_browser(Restart { fresh: false, supervisor: kiosk::supervisor() });
+        (&client).write_all(b"hello chromium\n").unwrap();
+        next(&events);
+        assert_eq!(engine.name().as_deref(), Some("chromium"));
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        assert_eq!(read_line(&mut reader), "restart-browser fresh\n");
+        engine.restart_browser(Restart { fresh: false, supervisor: kiosk::supervisor() });
+        assert_eq!(read_line(&mut reader), "restart-browser\n");
+        (&client).write_all(b"hello chromium\n").unwrap();
+        next(&events);
+        assert!(engine.send(&Command::Ping(9)));
+        assert_eq!(read_line(&mut reader), "ping 9\n", "nothing else was pending");
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_restart_forgotten_for_webkit_is_not_sent_to_a_later_chromium() {
+        let (engine, events, directory) = start("restart-forget", uid());
+        engine.restart_browser(Restart { fresh: true, supervisor: kiosk::supervisor() });
+        engine.forget_restart();
+        let chromium = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        (&chromium).write_all(b"hello chromium\n").unwrap();
+        next(&events);
+        assert!(engine.send(&Command::Ping(5)));
+        let mut reader = BufReader::new(chromium.try_clone().unwrap());
+        assert_eq!(read_line(&mut reader), "ping 5\n");
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn webkit_or_a_new_supervisor_drops_a_pending_plain_restart() {
+        let (engine, events, directory) = start("restart-webkit", uid());
+        engine.restart_browser(Restart { fresh: true, supervisor: None });
+        let webkit = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        (&webkit).write_all(b"hello webkit\n").unwrap();
+        next(&events);
+        assert_eq!(engine.name().as_deref(), Some("webkit"));
+        engine.restart_browser(Restart { fresh: false, supervisor: Some(u32::MAX) });
+        let chromium = UnixStream::connect(directory.join(SOCKET_NAME)).unwrap();
+        (&chromium).write_all(b"hello chromium\n").unwrap();
+        assert_eq!(next(&events), Event::Connected { engine: "chromium".into(), page: None });
+        assert!(engine.send(&Command::Ping(4)));
+        let mut reader = BufReader::new(chromium.try_clone().unwrap());
+        assert_eq!(read_line(&mut reader), "ping 4\n");
         fs::remove_dir_all(&directory).unwrap();
     }
 

@@ -1,6 +1,5 @@
 use std::fs;
 use std::io;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,19 +8,19 @@ use std::sync::Arc;
 use crate::bluetooth::Bluetooth;
 use crate::command;
 use crate::engine::Engine;
+use crate::kiosk::{self, Restart, Running};
 use crate::brightness::{Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
 use crate::storage::write_durably;
-use crate::tokens::{self, Tokens};
+use crate::tokens::{self, ApiLink, Tokens};
 use crate::update::Update;
 use crate::media::Media;
 use crate::voice::Voice;
+use crate::webkit;
 
 const BACKLIGHT: &str = "/sys/class/backlight/backlight";
 const URL_FILE: &str = "/data/wallview/url";
-const SIGN_IN_FILE: &str = "/data/wallview/sign-in";
-const PAIRING_FILE: &str = "/data/wallview/pairing";
 const PAIRING_SECRET_LENGTH: std::ops::RangeInclusive<usize> = 16..=128;
 const DEFAULT_URL: &str = "http://homeassistant.local:8123";
 const BL_POWER_ON: &str = "0";
@@ -88,6 +87,26 @@ pub struct Device {
 
 fn valid_pairing_secret(secret: &str) -> bool {
     PAIRING_SECRET_LENGTH.contains(&secret.len()) && secret.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn browser_restart(running: Running, fresh: bool) -> Option<Restart> {
+    let supervisor = match running {
+        Running::WebKit => return None,
+        Running::Chromium(pid) => Some(pid),
+        Running::Neither => None,
+    };
+    Some(Restart { fresh, supervisor })
+}
+
+fn runs_webkit(engine: Option<&str>, running: impl FnOnce() -> Running) -> bool {
+    match engine {
+        Some(name) => name != kiosk::CHROMIUM,
+        None => running() == Running::WebKit,
+    }
+}
+
+fn sign_in_restarts(invalidated: bool, running: Running) -> bool {
+    invalidated || running != Running::WebKit
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -182,12 +201,29 @@ impl Device {
     }
 
     pub fn restart_kiosk(&self) {
-        let _ = Command::new("killall").args(["wallview-browser", "cog"]).status();
+        self.restart(kiosk::running(), false);
+    }
+
+    pub fn restart_kiosk_signed_out(&self) {
+        self.restart(kiosk::running(), true);
+    }
+
+    fn restart(&self, running: Running, fresh: bool) {
+        match browser_restart(running, fresh) {
+            Some(restart) => self.engine.restart_browser(restart),
+            None => {
+                self.engine.forget_restart();
+                webkit::restart();
+            }
+        }
+    }
+
+    pub fn kiosk_runs_webkit(&self) -> bool {
+        runs_webkit(self.engine.name().as_deref(), kiosk::running)
     }
 
     pub fn invalidate_sign_in(&self) -> io::Result<()> {
-        let generation = read_number(SIGN_IN_FILE).unwrap_or(0.0) as u64 + 1;
-        write_durably(SIGN_IN_FILE, format!("{generation}\n").as_bytes())
+        webkit::invalidate_sign_in()
     }
 
     pub fn sign_in_again(&self) {
@@ -195,8 +231,10 @@ impl Device {
     }
 
     pub fn request_sign_in(&self) {
-        if self.invalidate_sign_in().is_ok() {
-            self.restart_kiosk();
+        let invalidated = self.invalidate_sign_in().is_ok();
+        let running = kiosk::running();
+        if sign_in_restarts(invalidated, running) {
+            self.restart(running, true);
         }
         self.count_sign_in_request();
     }
@@ -209,15 +247,15 @@ impl Device {
         self.sign_in_requests.load(Ordering::SeqCst)
     }
 
-    pub fn start_pairing(&self, secret: &str, local: Option<IpAddr>) {
+    pub fn start_pairing(&self, secret: &str, link: ApiLink) {
         if valid_pairing_secret(secret) {
-            self.tokens.pair(secret, local);
+            self.tokens.pair(secret, link);
         }
     }
 
     pub fn start_pairing_in_launcher(&self, secret: &str) {
-        if valid_pairing_secret(secret) && write_durably(PAIRING_FILE, format!("{secret}\n").as_bytes()).is_ok() {
-            self.restart_kiosk();
+        if valid_pairing_secret(secret) {
+            webkit::hand_over_pairing(secret);
         }
     }
 
@@ -329,5 +367,32 @@ mod tests {
         assert_eq!(unescape_ssid("Dom\\xc3\\xa1c\\xc3\\xad s\\xc3\\xad\\xc5\\xa5"), "Domácí síť");
         assert_eq!(unescape_ssid("\\x20lead\\x5cslash"), " lead\\slash");
         assert_eq!(unescape_ssid("plain\\xzz"), "plain\\xzz");
+    }
+
+    #[test]
+    fn a_restart_goes_to_webkit_or_to_the_engine_with_the_running_supervisor() {
+        assert_eq!(browser_restart(Running::WebKit, false), None);
+        assert_eq!(browser_restart(Running::WebKit, true), None);
+        assert_eq!(browser_restart(Running::Chromium(812), false), Some(Restart { fresh: false, supervisor: Some(812) }));
+        assert_eq!(browser_restart(Running::Chromium(812), true), Some(Restart { fresh: true, supervisor: Some(812) }));
+        assert_eq!(browser_restart(Running::Neither, true), Some(Restart { fresh: true, supervisor: None }));
+    }
+
+    #[test]
+    fn the_engine_that_said_hello_decides_webkit_before_the_processes() {
+        let unused = || -> Running { panic!("the processes are not looked at") };
+        assert!(!runs_webkit(Some("chromium"), unused));
+        assert!(runs_webkit(Some("webkit"), unused));
+        assert!(runs_webkit(None, || Running::WebKit));
+        assert!(!runs_webkit(None, || Running::Chromium(812)));
+        assert!(!runs_webkit(None, || Running::Neither));
+    }
+
+    #[test]
+    fn a_sign_in_request_restarts_webkit_only_after_invalidating_its_sign_in() {
+        assert!(sign_in_restarts(true, Running::WebKit));
+        assert!(!sign_in_restarts(false, Running::WebKit));
+        assert!(sign_in_restarts(false, Running::Chromium(812)));
+        assert!(sign_in_restarts(false, Running::Neither));
     }
 }
