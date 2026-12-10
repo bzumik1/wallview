@@ -60,6 +60,11 @@ jobs:
       - name: Build and check the kexec shim
         run: sh tools/obc/test-kexec-shim.sh
 
+      - name: Test the BOOT key gesture
+        run: |
+          sh tools/obc/test-boot-key.sh
+          sh tools/obc/test-boot-key-mutants.sh
+
       - name: Fetch rkbin
         run: |
           git init -q "$HOME/rkbin"
@@ -105,7 +110,14 @@ jobs:
           $nm "$ub/tpl/u-boot-tpl" > "$syms/tpl"
           $nm "$ub/spl/u-boot-spl" > "$syms/spl"
           grep -q ' T board_init_f$' "$syms/u-boot"
-          if grep -E ' (mmc_bwrite|mmc_berase|mmc_hwpart_config|mmc_rpmb_[a-z_]*|dw_wdt_[a-z_]*|wdt_[a-z_]*|setup_boot_mode|rockchip_dnl_key_pressed)$' "$syms/u-boot"; then exit 1; fi
+          if grep -E ' (mmc_bwrite|mmc_berase|mmc_hwpart_config|mmc_rpmb_[a-z_]*|dw_wdt_[a-z_]*|wdt_[a-z_]*)$' "$syms/u-boot"; then exit 1; fi
+          grep -q ' T board_late_init$' "$syms/u-boot"
+          grep -q ' T setup_boot_mode$' "$syms/u-boot"
+          grep -q ' T rockchip_dnl_key_pressed$' "$syms/u-boot"
+          grep -q ' T wv_key_gesture$' "$syms/u-boot"
+          if grep -E ' (rockusb_[a-z_]*|fastboot_[a-z_]*|ums_[a-z_]*|usb_gadget_register_driver)$' "$syms/u-boot"; then exit 1; fi
+          if grep -E ' wv_key_[a-z_]*$' "$syms/tpl" "$syms/spl"; then exit 1; fi
+          sh tools/obc/test-boot-key.sh "$ub"
           grep -q ' T tpl_board_init$' "$syms/tpl"
           grep -q ' T tpl_board_dram_done$' "$syms/tpl"
           grep -q ' T px30_sdram_use_666$' "$syms/tpl"
@@ -149,6 +161,9 @@ jobs:
 
       - name: Test obc-stage.sh on loop disks
         run: sudo sh tools/obc/test-obc-stage.sh "$HOME/out/a/idbloader.img" "$HOME/out/a/u-boot.itb"
+
+      - name: Test that test-obc-stage.sh catches mutants
+        run: sudo sh tools/obc/test-obc-stage-mutants.sh "$HOME/out/a/idbloader.img" "$HOME/out/a/u-boot.itb"
 
       - name: Upload images
         uses: actions/upload-artifact@v4

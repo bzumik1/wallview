@@ -1,0 +1,187 @@
+diff --git a/board/itead/nspanel_pro_86/Makefile b/board/itead/nspanel_pro_86/Makefile
+index fbd9cb9f..21c21153 100644
+--- a/board/itead/nspanel_pro_86/Makefile
++++ b/board/itead/nspanel_pro_86/Makefile
+@@ -1,5 +1,9 @@
+ # SPDX-License-Identifier: GPL-2.0+
+ 
++ifndef CONFIG_XPL_BUILD
++obj-y	+= boot_key.o
++endif
++
+ obj-y	+= nspanel_pro_86.o
+ obj-$(CONFIG_XPL_BUILD)	+= boot_guard.o
+ obj-$(CONFIG_TPL_BUILD)	+= tpl_watchdog.o
+diff --git a/board/itead/nspanel_pro_86/boot_key.c b/board/itead/nspanel_pro_86/boot_key.c
+new file mode 100644
+index 0000000..82214ee5
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/boot_key.c
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include <adc.h>
++#include <time.h>
++#include <asm/io.h>
++#include <linux/delay.h>
++#include <linux/kernel.h>
++#include "boot_key.h"
++#include "boot_regs.h"
++
++static const struct {
++	enum wv_key_level level;
++	unsigned int ms;
++} wv_key_steps[] = {
++	{ WV_KEY_DOWN, WV_KEY_HOLD_MS },
++	{ WV_KEY_UP, WV_KEY_DEBOUNCE_MS },
++	{ WV_KEY_DOWN, WV_KEY_DEBOUNCE_MS },
++	{ WV_KEY_UP, WV_KEY_REST_MS },
++};
++
++int wv_key_start_ok(unsigned int glb_rst_st, unsigned int os_reg7)
++{
++	return !(glb_rst_st & WV_GLB_RST_ST_MASK) && os_reg7 == WV_KEY_FIRST_START;
++}
++
++enum wv_key_level wv_key_level(int ret, unsigned int raw)
++{
++	if (ret)
++		return WV_KEY_FAULT;
++	if (raw <= WV_KEY_DOWN_MAX)
++		return WV_KEY_DOWN;
++	if (raw >= WV_KEY_UP_MIN)
++		return WV_KEY_UP;
++
++	return WV_KEY_BETWEEN;
++}
++
++enum wv_key_outcome wv_key_gesture(struct wv_key_trace *trace)
++{
++	unsigned long start = get_timer(0);
++	unsigned long since = start;
++	bool matching = false;
++	bool released = false;
++	bool first = true;
++
++	while (get_timer(start) < WV_KEY_WINDOW_MS) {
++		enum wv_key_level level;
++		unsigned int raw = 0;
++		unsigned long now;
++		int ret;
++
++		ret = adc_channel_single_shot(WV_KEY_ADC, WV_KEY_CHANNEL, &raw);
++		level = wv_key_level(ret, raw);
++		if (first)
++			trace->raw = raw;
++		first = false;
++
++		if (level == WV_KEY_FAULT) {
++			trace->error = -ret;
++			return WV_KEY_ADC_ERROR;
++		}
++		now = get_timer(0);
++
++		if (level != wv_key_steps[trace->step].level) {
++			if (trace->step == 0)
++				return WV_KEY_NOT_HELD;
++			if (released && level == WV_KEY_DOWN)
++				return WV_KEY_PRESSED_AGAIN;
++			matching = false;
++		} else if (!matching) {
++			matching = true;
++			since = now;
++		} else if (now - since >= wv_key_steps[trace->step].ms) {
++			if (++trace->step == ARRAY_SIZE(wv_key_steps))
++				return WV_KEY_DOWNLOAD;
++			matching = false;
++		} else if (trace->step == ARRAY_SIZE(wv_key_steps) - 1 &&
++			   now - since >= WV_KEY_DEBOUNCE_MS) {
++			released = true;
++		}
++
++		mdelay(WV_KEY_PERIOD_MS);
++	}
++
++	return WV_KEY_WINDOW_OVER;
++}
++
++static void wv_key_report(enum wv_key_outcome outcome, unsigned long start_ms,
++			  const struct wv_key_trace *trace)
++{
++	writel(min(start_ms, 0xffffUL) | trace->step << 16 |
++	       (trace->error & 0xff) << 24, WV_OS_REG9);
++	writel(WV_KEY_STATUS_MAGIC | outcome << 12 | (trace->raw & 0xfff),
++	       WV_OS_REG8);
++}
++
++int rockchip_dnl_key_pressed(void)
++{
++	struct wv_key_trace trace = { 0 };
++	enum wv_key_outcome outcome;
++	unsigned long start_ms;
++
++	if (!wv_key_start_ok(readl(WV_CRU_GLB_RST_ST), readl(WV_OS_REG7)))
++		return 0;
++
++	start_ms = get_timer(0);
++	wv_key_report(WV_KEY_STARTED, start_ms, &trace);
++	outcome = wv_key_gesture(&trace);
++	wv_key_report(outcome, start_ms, &trace);
++
++	return outcome == WV_KEY_DOWNLOAD;
++}
+diff --git a/board/itead/nspanel_pro_86/boot_key.h b/board/itead/nspanel_pro_86/boot_key.h
+new file mode 100644
+index 0000000..78f23e35
+--- /dev/null
++++ b/board/itead/nspanel_pro_86/boot_key.h
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++
++#ifndef __NSPANEL_PRO_86_BOOT_KEY_H
++#define __NSPANEL_PRO_86_BOOT_KEY_H
++
++#define WV_OS_REG8		0xff010220UL
++#define WV_OS_REG9		0xff010224UL
++#define WV_CRU_GLB_RST_ST	0xff2b00b4UL
++#define WV_GLB_RST_ST_MASK	0x3fu
++#define WV_KEY_FIRST_START	0x57565401u
++#define WV_KEY_STATUS_MAGIC	0x574b0000u
++
++#define WV_KEY_ADC		"saradc@ff288000"
++#define WV_KEY_CHANNEL		2
++#define WV_KEY_DOWN_MAX		30
++#define WV_KEY_UP_MIN		768
++#define WV_KEY_PERIOD_MS	10
++#define WV_KEY_HOLD_MS		1000
++#define WV_KEY_DEBOUNCE_MS	50
++#define WV_KEY_REST_MS		1000
++#define WV_KEY_WINDOW_MS	8000
++
++enum wv_key_level {
++	WV_KEY_FAULT,
++	WV_KEY_DOWN,
++	WV_KEY_UP,
++	WV_KEY_BETWEEN,
++};
++
++enum wv_key_outcome {
++	WV_KEY_STARTED,
++	WV_KEY_NOT_HELD,
++	WV_KEY_ADC_ERROR,
++	WV_KEY_WINDOW_OVER,
++	WV_KEY_DOWNLOAD,
++	WV_KEY_PRESSED_AGAIN,
++};
++
++struct wv_key_trace {
++	unsigned int raw;
++	unsigned int step;
++	unsigned int error;
++};
++
++int wv_key_start_ok(unsigned int glb_rst_st, unsigned int os_reg7);
++enum wv_key_level wv_key_level(int ret, unsigned int raw);
++enum wv_key_outcome wv_key_gesture(struct wv_key_trace *trace);
++
++#endif
