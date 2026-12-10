@@ -191,6 +191,12 @@ The values at 333 MHz did not change: the model prints the same registers as for
 
 Not compared yet: the CRU (DPLL `con0`-`con4`, the mode register and `clksel_con2`, the DDR clock select), the DDR GRF (`con0`, `con1`, `LP_CON`) and `soc_noc_con1`, which are not in the dump. E0 reads them with `extra` under the vendor chain, E1b and E3 under the open one, and `dram-regs-diff.py MODEL VENDOR_EXTRA extra OPEN_EXTRA` compares them with the model and with E0. The open TPL writes the same DDR GRF values at both rates. The order of the steps also differs: the vendor enters 666 MHz from self-refresh, the TPL initialises the DRAM at 666 MHz.
 
+**Rule for E3 and E4**, set after E1b and before any 666 MHz start. "0 bad" in both comparisons with the 666 MHz model means:
+- `grf 0x534` bits 13:0 = `0x0000` (vendor `0x3FFF`) is allowed, the only exception. The vendor's BL31 writes these bits for DDR standby after training (`trust.img` 0x8224). Our TF-A never does, and 0 is the conservative state. Any other value there is a FAIL.
+- `phy 0x3e4` and `phy 0x3e8` are reported, not counted. They are DLL status registers that nobody writes; at 333 MHz the DLL is bypassed.
+- `msch 0x1000`, which E1b showed at 333 MHz, must not appear: the field has 3 bits, the 333 MHz table writes `0xff` and the 666 MHz model `7`.
+- Every other `BAD` line is a FAIL.
+
 ### The trial tools
 
 `tools/obc/dram-trial.sh` runs on the panel:
@@ -200,9 +206,10 @@ Not compared yet: the CRU (DPLL `con0`-`con4`, the mode register and `clksel_con
   - the booted slot is good, `tries` is 0 and the uptime is at least 120 s;
   - exactly one `wallview-guard` runs;
   - the SoC is below 70 °C, so the GPU is not throttled;
-  - with the GPU governor set to `performance` the GPU is at its highest rate, `vdd_log` is at least 1.1 V and RK809 `0xbb` at least `0x30`.
+  - the GPU can only run at its highest rate, so nothing lowers `vdd_log` during the trial: with the governor set to `performance`, or, when the kernel does not offer that governor, only if the GPU has exactly one rate and it is also the minimum, maximum and current rate. The governor is not written then. This is the case on the panel (6.18.63: 480 MHz, `userspace` and `simple_ondemand`);
+  - `vdd_log` is at least 1.1 V and RK809 `0xbb` at least `0x30`.
 
-  It clears `OS_REG5` and `OS_REG6`, writes the request, reads it back and kills the guard. If the panel has not reset after 150 s, or the script gets HUP, INT or TERM, it clears the request and prints `STOP`. Then `reboot`. Every refusal and every `STOP` puts the GPU governor back.
+  It clears `OS_REG5` and `OS_REG6`, writes the request, reads it back and kills the guard. If the panel has not reset after 150 s, or the script gets HUP, INT or TERM, it clears the request and prints `STOP`. Then `reboot`. Every refusal and every `STOP` puts the GPU governor back if it was changed.
 - `disarm` clears the request.
 - `read` prints the status registers, the meaning of the result, whether every gate byte is within ±4 of the vendor's (`0x33 0x34 0x34 0x34`), the DPLL rate and `vdd_log`.
 - `dump` reads the 355 registers of the vendor dump and no others. `extra` reads the 11 CRU, DDR GRF and GRF registers named above. Only their low 16 bits count: the high 16 are write masks.
@@ -242,7 +249,7 @@ The scripts of this plan, checked in step 3 and before every `--write` or `arm`:
 | File | SHA-256 |
 |---|---|
 | `tools/obc/obc-stage.sh` | `2e5c13fd8535159ffd8b62a8f3ae97a201aeb3b29e75af39713078dc719a356d` |
-| `tools/obc/dram-trial.sh` | `9d91ff4038445b0c471207f1211b05df992d6b0b7a8ff21e8fc6b77329d39afd` |
+| `tools/obc/dram-trial.sh` | `d00ccc0cae14efc350b7b5cb79e38a18a670ae5dff5b08d5742ea5a5bbb1a216` |
 
 This plan writes one new image, `idbloader.img`. `u-boot.itb` stays the one S2-S5 ran (`7239bcde…`). No OTA install, no `wallview-boot promote` and no `obc-stage.sh --write` during a 666 MHz start.
 
@@ -293,7 +300,7 @@ This plan writes one new image, `idbloader.img`. `u-boot.itb` stays the one S2-S
 4. `memtester 1200M 1`: one full loop, however long it takes. Do not cut it: the last tests (bit flip, walking ones and zeroes, 8- and 16-bit writes) stress the data eye and the byte masks most.
 5. Always before any restart, the **eMMC check**: `obc-stage.sh --no-sync verify` (it covers the GPT and copy 2) and the hash of the last 33 sectors read with `dd … iflag=direct`, against the value from before the trigger. No `sync` and no `drop_caches`: they would force the page cache from suspect DRAM out to `/data` and `/userdata`. This does not protect them: the kernel writes dirty pages back by itself within about 30 s. All reads are direct, so they show the eMMC, not the cache.
 
-- PASS: `OS_REG5` `02`, `was 0x57565401`, `dpll` 1332 MHz, marker `WTRY`, `MemTotal` 1994872 kB, the comparison with 0 bad (gate bytes within ±4 of the vendor's), both tests clean.
+- PASS: `OS_REG5` `02`, `was 0x57565401`, `dpll` 1332 MHz, marker `WTRY`, `MemTotal` 1994872 kB, the comparison with 0 bad by the rule for E3 and E4 above (gate bytes within ±4 of the vendor's), both tests clean.
 - FAIL: any difference or error. Run the eMMC check at once. If it is clean: the plug cycle, not `reboot`, because `reboot` would flush the page cache from suspect DRAM.
 - On a FAIL every `obc-stage.sh` command below runs with `--no-sync`.
 - **Check after a write:** every `s1` or `disarm` below is a write from suspect DRAM and may land elsewhere, so repeat the whole eMMC check before the plug cycle: `verify` and the backup GPT's hash, or the read-out to the Mac if `verify` stops. The row says what it must show. If `s1` or `disarm` stops, or one value differs: no restart, tell Jakub.
