@@ -1220,7 +1220,7 @@ class WaitProfile:
         return out
 
 
-def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
+def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, irq_latency_ps=None, attach=None):
     _, _, _, system = sim_imports()
     from host import mainline_driver
     _, fingers, duration_ms, driver = scenario
@@ -1237,6 +1237,8 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
     profile.settled = log.settled
     scan = mainscan.ScanLog(sim, profile, log)
     events.rows = lambda: len(profile.row_counts)
+    if attach:
+        attach(sim, events, profile, log)
     at_end = {}
 
     def snapshot():
@@ -1246,7 +1248,8 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False):
         at_end["rom_frames"] = list(profile.rom_frames)
     sim.chip.schedule(end_ps, snapshot, owner="accept")
     if driver:
-        sim.host.start("driver", mainline_driver)
+        sim.host.start("driver", mainline_driver,
+                       **({} if irq_latency_ps is None else {"irq_latency_ps": irq_latency_ps}))
     sim.run_ms(duration_ms + extra_ms)
     return {"events": {kind: [t for t in times if t <= end_ps] for kind, times in events.events.items()},
             "events_all": events.events, "irq4": events.irq4, "regions": at_end["regions"], "marks": at_end["marks"],
