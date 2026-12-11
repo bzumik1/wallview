@@ -111,11 +111,9 @@ TICK = 0x20000AA0
 TIMER_STATUS = 0x40000202
 AFE_IRQ_STATUS = 0x40001084
 TICK_CYCLES = {"feed": 27, "stopped": 25, "full": 19}
-AFE_CYCLES = {"asleep": 30, "window": 30, "elsewhere": 29}
-WAIT_LOOP_WFI, WAIT_LOOP_LOAD, WAIT_LOOP_BRANCH = 0xC24E, 0xC250, 0xC272
+AFE_CYCLES = {"asleep": 24, "wfi ahead": 27, "mask not read": 24, "mask read": 27, "elsewhere": 27}
+WAIT_LOOP_WFI, WAIT_LOOP_LOAD, WAIT_LOOP_MASK_READ, WAIT_LOOP_BRANCH = 0xC24E, 0xC250, 0xC25A, 0xC272
 STACKED_PC = 24
-EXC_RETURN_THREAD = 0xFFFFFFF9
-EXCEPTIONS = {"irq3_afe": 19}
 I2C_FLASH_WINDOWS = (0x1DC0, 0x2000)
 I2C_REGISTERS = (0xD100, 0xD101, 0xD109, 0xD10B, 0xD10E, 0xD120, 0xD121, 0xD040, 0xD041, 0xD1F0, 0xD213, 0xD214,
                  0xD220, 0xD240, 0xD241, 0xD000, 0xD001, 0xD050, 0xD051, 0x0000, 0xFF00, 0xD0FF, 0xD1EF, 0xD21F, 0xCFFF)
@@ -389,10 +387,7 @@ class Target:
         mu.reg_write(arm.UC_ARM_REG_SP, STACK_TOP)
         for k, value in enumerate(args):
             mu.reg_write(getattr(arm, f"UC_ARM_REG_R{k}"), value & U32)
-        exception = EXCEPTIONS.get(name)
-        ch.active = [] if exception is None else [(exception, 0xC0)]
-        mu.reg_write(arm.UC_ARM_REG_IPSR, exception or 0)
-        mu.reg_write(arm.UC_ARM_REG_LR, self.symbols["irq_spin"] | 1 if exception is None else EXC_RETURN_THREAD)
+        mu.reg_write(arm.UC_ARM_REG_LR, self.symbols["irq_spin"] | 1)
         mu.reg_write(arm.UC_ARM_REG_PC, entry)
         out = {}
 
@@ -408,11 +403,7 @@ class Target:
                 c.mu.emu_stop()
 
         ch.add_call_watch(entry, Watch())
-        try:
-            ch.run(ch.t + CALL_LIMIT_PS)
-        finally:
-            ch.active = []
-            mu.reg_write(arm.UC_ARM_REG_IPSR, 0)
+        ch.run(ch.t + CALL_LIMIT_PS)
         if "cycles" not in out:
             raise AssertionError(f"{name}{args}: did not return, findings {ch.findings}")
         if ch.findings:
@@ -1073,13 +1064,15 @@ class TargetAsm(unittest.TestCase):
         t = self.target
         stacked = STACK_TOP + STACKED_PC
         for status in (0, 0x80, 0x7F, 0x1234, 0xFFFF):
-            for pc, path, after in ((WAIT_LOOP_LOAD, "asleep", WAIT_LOOP_LOAD), (WAIT_LOOP_WFI, "window", WAIT_LOOP_LOAD),
-                                    (WAIT_LOOP_BRANCH, "window", WAIT_LOOP_LOAD), (0xCB9A, "elsewhere", 0xCB9A)):
+            for pc, path, after in ((WAIT_LOOP_LOAD, "asleep", WAIT_LOOP_LOAD), (WAIT_LOOP_WFI, "wfi ahead", WAIT_LOOP_LOAD),
+                                    (WAIT_LOOP_MASK_READ, "mask not read", WAIT_LOOP_MASK_READ),
+                                    (WAIT_LOOP_MASK_READ + 2, "mask read", WAIT_LOOP_LOAD),
+                                    (WAIT_LOOP_BRANCH, "mask read", WAIT_LOOP_LOAD), (0xCB9A, "elsewhere", 0xCB9A)):
                 t.reset()
                 t.set_io(AFE_IRQ_STATUS, status, 2)
                 t.put(stacked, struct.pack("<I", pc))
                 got, seen = self.accesses_of("irq3_afe")
-                frame = [("read", stacked, 4)] + [("write", stacked, 4)] * (path != "elsewhere")
+                frame = [("read", stacked, 4)] + [("write", stacked, 4)] * (after != pc)
                 self.assertEqual((t.io(AFE_IRQ_STATUS, 2), seen, [name for name, _, _ in t.calls], got["cycles"]),
                                  (status | 0x80, frame + [("read", AFE_IRQ_STATUS, 2), ("write", AFE_IRQ_STATUS, 2)],
                                   ["rom_irq3_line_done"], AFE_CYCLES[path]), (hex(status), hex(pc)))
@@ -1101,7 +1094,7 @@ class TargetAsm(unittest.TestCase):
             if after[6] != pc:
                 self.assertEqual(after[6], WAIT_LOOP_LOAD, hex(pc))
                 moved.append(pc)
-        self.assertEqual(moved, [pc for pc in range(WAIT_LOOP_WFI, WAIT_LOOP_BRANCH + 2, 2) if pc != WAIT_LOOP_LOAD])
+        self.assertEqual(moved, [WAIT_LOOP_WFI, *range(WAIT_LOOP_MASK_READ + 2, WAIT_LOOP_BRANCH + 2, 2)])
 
     def test_irq4_i2c(self):
         t = self.target

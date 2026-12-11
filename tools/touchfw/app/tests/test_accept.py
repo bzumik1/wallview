@@ -1194,8 +1194,8 @@ class InjectedLostWakeUps(unittest.TestCase):
 @unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
 @support.needs_clang
 class Exposure(unittest.TestCase):
-    OURS = {17: {0: 11, 1: 19, 2: 27}, 19: {0: 5, 1: 8, 2: 11}, 20: {0: 29, 1: 48, 2: 67}}
-    LIMITS = {17: {0: 11, 1: 19, 2: 27}, 19: {0: 5, 1: 9, 2: 13}, 20: {0: 30, 1: 49, 2: 68}}
+    OURS = {17: {0: {11}, 1: {19}, 2: {27}}, 19: {0: {6, 7}, 1: {11, 13}, 2: {16, 19}}, 20: {0: 29, 1: 48, 2: 67}}
+    LIMITS = {17: {0: 11, 1: 19, 2: 27}, 20: {0: 30, 1: 49, 2: 68}}
 
     def runs(self, scenario, corners):
         import tempfile
@@ -1211,14 +1211,13 @@ class Exposure(unittest.TestCase):
         for corner, run in self.runs(("driver", (), 500, True), corners).items():
             log, n = run["log"]["handlers"], corners[corner]
             outer = {id(handler["outer"]) for handler in log if handler["outer"]}
-            for exc, pick in ((17, max), (19, max), (20, min)):
+            for exc, pick in ((17, set), (19, set), (20, min)):
                 handlers = [handler for handler in log if handler["exc"] == exc and handler["to"]]
                 nested += exc == 19 and sum(id(handler) in outer for handler in handlers)
                 found = {round(handler["exposure"], 2) for handler in handlers}
                 self.assertEqual(pick(found), self.OURS[exc][n], (corner, exc, found))
-                self.assertLessEqual(pick(found), self.LIMITS[exc][n], (corner, exc))
-                if exc != 20:
-                    self.assertEqual(len(found), 1, (corner, exc, found))
+                if exc in self.LIMITS:
+                    self.assertLessEqual(max(found) if exc == 17 else min(found), self.LIMITS[exc][n], (corner, exc))
         self.assertGreater(nested, 0)
 
     def test_without_the_word_model_no_exposure_is_known_and_no_word_is_credited(self):
@@ -1226,16 +1225,13 @@ class Exposure(unittest.TestCase):
             self.assertEqual({handler["exposure"] for handler in run["log"]["handlers"]}, {None})
             self.assertFalse(accept.exposed_no_more(*run["log"]["handlers"][:2]))
 
-    def test_the_word_of_a_preempted_returning_instruction_is_recorded_as_fetched_again(self):
+    def test_no_handler_of_ours_returns_through_a_flash_pop_so_none_is_fetched_again(self):
         corner = "word N=2 b=1 p=1"
         corners = corner, corner + accept.RETURN_CORNER + "tail_chain"
-        fingers = accept.WAIT_THREE_FINGERS
-        preempted, chained = self.runs(("three", fingers, 600, True), corners).values()
-        for run, again in ((preempted, True), (chained, False)):
-            self.assertGreater(run["return_counts"]["pop"], 0)
-            handlers = [handler for handler in run["log"]["handlers"] if handler["again"]]
-            self.assertEqual(len(handlers), run["return_counts"]["pop"] * again)
-            self.assertEqual({handler["refetched"] for handler in handlers}, {1} if again else set())
+        for run in self.runs(("three", accept.WAIT_THREE_FINGERS, 600, True), corners).values():
+            self.assertEqual((run["return_counts"]["pop"], run["return_counts"]["branch"]), (0, 0))
+            self.assertGreater(run["return_counts"]["unstacking"], 0)
+            self.assertEqual([handler for handler in run["log"]["handlers"] if handler["again"]], [])
 
 
 if __name__ == "__main__":

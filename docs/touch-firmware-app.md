@@ -1112,6 +1112,19 @@ of the frames check, one switch each at the top of `accept.py`:
 Not built yet: the host phase sweep for the lost wake-ups of `main_scan`, and the tick sweep in steps of one cycle around
 the end of the row work. Until then every lost wake-up fails as before.
 
+`irq3_afe` rewinds the stacked PC to 0xC250 only where a wake-up would be lost: 0xC24E (the `wfi` not yet executed) and
+0xC25C to 0xC272 (the mask was read at 0xC25A). Asleep (0xC250) and 0xC252 to 0xC25A, where the pass still reads the
+mask, keep their PC, so no partial pass is repeated there. The first test (PC - 0xC250 at most 10) branches past the
+store for asleep and the unread mask, the second (PC - 0xC24E at most 0x24) branches past it for every PC outside the
+loop; the rewind falls through to the store. N = 0: asleep 24, rewind 27, elsewhere 27 cycles in `test_irq3_afe`.
+The exposure of exception 19 has two values, one per path (`driver`, 500 ms): 6/7 at N = 0, 11/13 at `word` N = 1 b1 p1
+and 16/19 at N = 2, above the vendor's 5/9/13. Jakub's grant allows that only with no lost wake-up and no corner in which
+the handler is longer than the vendor's, so `Exposure` pins the values and checks the limit for exceptions 17 and 20
+only. The handler grew to 44 bytes (A: 28) and is now placed before `irq1_tick`; against A, `irq1_tick` and `irq2_gpio`
+moved by 44 bytes and the sections from `cb_div` to `__aeabi_uidivmod` by 12, each address mod 4 kept: the word timing
+is the same, the line corners may differ. No handler of ours returns
+through a `pop` in flash any more, so no returning word is fetched again in a run of our image.
+
 First vendor runs of `GATE_MAIN_SCAN` (2026-12-10, reviewer, numbers only; 38 pairs: every `word` corner at N > 0 in
 `three`, `palm` and `driver`, `three` at N = 0 and `line` 8, `palm` at `line` 16, three of `touch` and `idle`, eight
 without a host; image `264cac22...`; without the second run with early events and the `tail_chain` variant):
