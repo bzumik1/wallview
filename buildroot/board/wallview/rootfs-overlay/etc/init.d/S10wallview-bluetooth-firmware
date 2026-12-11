@@ -1,0 +1,284 @@
+#!/bin/sh
+
+FIRMWARE=${WALLVIEW_BTFW_FIRMWARE:-/lib/firmware}
+STORE=${WALLVIEW_BTFW_STORE:-/data/wallview/bluetooth}
+VENDOR_DEVICE=${WALLVIEW_BTFW_VENDOR_DEVICE:-}
+SYS_BLOCK=${WALLVIEW_BTFW_SYS_BLOCK:-/sys/class/block}
+DRIVER=${WALLVIEW_BTFW_DRIVER:-/sys/bus/serial/drivers/hci_uart_h5}
+RUN=${WALLVIEW_BTFW_RUN:-/run/wallview}
+KMSG=${WALLVIEW_BTFW_KMSG:-/dev/kmsg}
+BACKGROUND=${WALLVIEW_BTFW_BACKGROUND:-yes}
+
+PATCH=rtl8723ds_fw.bin
+CONFIG=rtl8723ds_config.bin
+VENDOR_PATCH=etc/firmware/rtl8723ds_fw
+VENDOR_CONFIG=etc/firmware/rtl8723ds_config
+VENDOR_OPTIONS=ro,noload,nodev,nosuid,noexec
+PATCH_MIN=64
+PATCH_LIMIT=262144
+CONFIG_MIN=9
+CONFIG_LIMIT=1024
+REALTECH=5265616c74656368
+PATCH_TAIL=0901005104fd77
+SUMS=SHA256SUMS
+KNOWN="e4d891489337086e61a6be5d4544b918fabf199e2261550c208d5a2a2d2cdcd0  $PATCH
+a12573a959e852e1d2dce8a583b6ffa68191e70ca4e15e204c48c28d859998fc  $PATCH
+6ddeb15f23588053e00cb08d25588bd7cf98d60fa93d9478efcef4ae8064a7ac  $CONFIG"
+
+STORAGE_READY=$RUN/storage-ready
+STAGE=$RUN/bluetooth-firmware.stage
+VENDOR_MOUNT=$RUN/vendor
+STATE=$RUN/bluetooth-firmware
+
+log() {
+	echo "bluetooth-firmware: $*"
+	echo "wallview-bluetooth-firmware: $*" >> "$KMSG" 2>/dev/null
+}
+
+size_of() {
+	wc -c < "$1" 2>/dev/null | tr -d ' '
+}
+
+hex_at() {
+	dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | od -An -tx1 | tr -d ' \n'
+}
+
+regular() {
+	[ -f "$1" ] && [ ! -L "$1" ]
+}
+
+patch_valid() {
+	local size
+	regular "$1" || return 1
+	size=$(size_of "$1")
+	[ -n "$size" ] && [ "$size" -ge "$PATCH_MIN" ] && [ "$size" -le "$PATCH_LIMIT" ] || return 1
+	[ "$(hex_at "$1" 0 8)" = "$REALTECH" ] || return 1
+	[ "$(hex_at "$1" $((size - 7)) 7)" = "$PATCH_TAIL" ]
+}
+
+config_valid() {
+	local size
+	regular "$1" || return 1
+	size=$(size_of "$1")
+	[ -n "$size" ] && [ "$size" -ge "$CONFIG_MIN" ] && [ "$size" -le "$CONFIG_LIMIT" ] || return 1
+	od -An -v -tu1 "$1" | awk '
+		{ for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
+		END {
+			if (n < 6 || b[0] != 85 || b[1] != 171 || b[2] != 35 || b[3] != 135) exit 1
+			if (b[4] + 256 * b[5] != n - 6) exit 1
+			p = 6
+			uart = 0
+			while (p + 3 <= n) {
+				offset = b[p] + 256 * b[p + 1]
+				len = b[p + 2]
+				if (p + 3 + len > n) exit 1
+				if (offset == 12 && len >= 4) uart = 1
+				p += 3 + len
+			}
+			if (p != n || !uart) exit 1
+			exit 0
+		}'
+}
+
+pair_valid() {
+	patch_valid "$1/$PATCH" && config_valid "$1/$CONFIG"
+}
+
+sums() {
+	(cd "$1" && sha256sum "$PATCH" "$CONFIG")
+}
+
+fw_version() {
+	local bytes
+	bytes=$(hex_at "$1/$PATCH" 8 4)
+	echo "0x$(echo "$bytes" | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/')"
+}
+
+describe() {
+	local sum name
+	sums "$1" | while read -r sum name; do
+		if printf '%s\n' "$KNOWN" | grep -qx "$sum  $name"; then
+			log "$name $sum (known)"
+		else
+			log "$name $sum (not seen before; the header checks passed)"
+		fi
+	done
+	log "patch fw_version $(fw_version "$1")"
+}
+
+store_valid() {
+	[ -d "$STORE" ] && [ ! -L "$STORE" ] || return 1
+	pair_valid "$STORE" || return 1
+	regular "$STORE/$SUMS" || return 1
+	[ "$(sums "$STORE")" = "$(cat "$STORE/$SUMS")" ]
+}
+
+vendor_partition() {
+	local uevent name found
+	found=
+	for uevent in "$SYS_BLOCK"/*/uevent; do
+		grep -qx "PARTNAME=vendor" "$uevent" 2>/dev/null || continue
+		name=$(sed -n 's/^DEVNAME=//p' "$uevent")
+		case $name in
+		mmcblk*p*) ;;
+		*) continue ;;
+		esac
+		[ -z "$found" ] || return 1
+		found=$name
+	done
+	[ -n "$found" ] || return 1
+	echo "/dev/$found"
+}
+
+copy_bounded() {
+	regular "$1" || return 1
+	head -c $(($3 + 1)) "$1" > "$2"
+}
+
+read_vendor() {
+	local device loop try copied
+	if [ -n "$VENDOR_DEVICE" ]; then
+		device=$VENDOR_DEVICE
+	else
+		device=$(vendor_partition) || { log "no single vendor partition found"; return 1; }
+	fi
+	[ -r "$device" ] || { log "the vendor partition $device cannot be read"; return 1; }
+	loop=
+	for try in 1 2 3; do
+		loop=$(timeout 10 losetup -f) && timeout 10 losetup -r "$loop" "$device" && break
+		loop=
+		sleep 1
+	done
+	[ -n "$loop" ] || { log "no read-only loop device for $device"; return 1; }
+	mkdir -p "$VENDOR_MOUNT"
+	if ! timeout 30 mount -t ext4 -o "$VENDOR_OPTIONS" "$loop" "$VENDOR_MOUNT" 2>/dev/null; then
+		losetup -d "$loop" 2>/dev/null
+		log "the vendor partition $device cannot be mounted"
+		return 1
+	fi
+	rm -rf "$1"
+	mkdir -p "$1"
+	copied=no
+	copy_bounded "$VENDOR_MOUNT/$VENDOR_PATCH" "$1/$PATCH" "$PATCH_LIMIT" &&
+		copy_bounded "$VENDOR_MOUNT/$VENDOR_CONFIG" "$1/$CONFIG" "$CONFIG_LIMIT" &&
+		copied=yes
+	timeout 30 umount "$VENDOR_MOUNT" 2>/dev/null || log "the vendor partition stays mounted on $VENDOR_MOUNT"
+	mountpoint -q "$VENDOR_MOUNT" || { losetup -d "$loop" 2>/dev/null; rmdir "$VENDOR_MOUNT" 2>/dev/null; }
+	if [ "$copied" = no ]; then
+		log "/$VENDOR_PATCH or /$VENDOR_CONFIG is missing on the vendor partition"
+		return 1
+	fi
+	if ! pair_valid "$1"; then
+		log "the vendor partition's Bluetooth files fail the header checks"
+		return 1
+	fi
+	describe "$1"
+}
+
+save_store() {
+	local new=$STORE.new
+	rm -rf "$new"
+	mkdir -p "$new" && chmod 0700 "$new" &&
+		cp "$1/$PATCH" "$1/$CONFIG" "$new/" &&
+		sums "$1" > "$new/$SUMS" &&
+		sync &&
+		store_valid_at "$new" "$1" || { rm -rf "$new"; return 1; }
+	rm -rf "$STORE" && mv "$new" "$STORE" && sync
+}
+
+store_valid_at() {
+	pair_valid "$1" && [ "$(sums "$1")" = "$(sums "$2")" ] && [ "$(sums "$1")" = "$(cat "$1/$SUMS")" ]
+}
+
+install_firmware() {
+	local target=$FIRMWARE/rtl_bt
+	mkdir -p "$target" 2>/dev/null &&
+		cp "$1/$CONFIG" "$target/$CONFIG.new" 2>/dev/null &&
+		cp "$1/$PATCH" "$target/$PATCH.new" 2>/dev/null &&
+		mv "$target/$CONFIG.new" "$target/$CONFIG" &&
+		mv "$target/$PATCH.new" "$target/$PATCH" && return 0
+	rm -f "$target/$CONFIG.new" "$target/$PATCH.new" 2>/dev/null
+	return 1
+}
+
+installed() {
+	regular "$FIRMWARE/rtl_bt/$PATCH" && regular "$FIRMWARE/rtl_bt/$CONFIG"
+}
+
+reprobe() {
+	local link name found
+	found=no
+	for link in "$DRIVER"/serial*; do
+		[ -e "$link" ] || continue
+		found=yes
+		name=${link##*/}
+		if echo "$name" > "$DRIVER/unbind" && echo "$name" > "$DRIVER/bind"; then
+			log "Bluetooth $name probed again with the firmware"
+		else
+			log "Bluetooth $name could not be probed again"
+		fi
+	done
+	[ "$found" = yes ] || log "hci_uart_h5 has no device bound yet: it finds the firmware when it probes"
+}
+
+find_source() {
+	SOURCE=
+	if [ ! -e "$STORAGE_READY" ]; then
+		log "/data is not available: reading the vendor partition without keeping a copy"
+		read_vendor "$STAGE" && SOURCE=$STAGE
+		return
+	fi
+	if store_valid; then
+		SOURCE=$STORE
+		return
+	fi
+	[ -e "$STORE" ] && log "the copy in $STORE is damaged or incomplete"
+	read_vendor "$STAGE" || return
+	if save_store "$STAGE"; then
+		log "copied from the vendor partition to $STORE"
+		SOURCE=$STORE
+	else
+		log "cannot keep a copy in $STORE"
+		SOURCE=$STAGE
+	fi
+}
+
+start() {
+	local present
+	mkdir -p "$RUN"
+	[ -e "$STATE" ] && return 0
+	present=no
+	installed && present=yes
+	find_source
+	if [ "$present" = yes ]; then
+		echo image > "$STATE"
+		log "the image brings its own Bluetooth firmware"
+		rm -rf "$STAGE"
+		return 0
+	fi
+	if [ -z "$SOURCE" ]; then
+		echo none > "$STATE"
+		log "no Bluetooth firmware: Bluetooth stays off"
+		rm -rf "$STAGE"
+		return 0
+	fi
+	if ! install_firmware "$SOURCE"; then
+		echo none > "$STATE"
+		log "cannot install the firmware into $FIRMWARE/rtl_bt: Bluetooth stays off"
+		rm -rf "$STAGE"
+		return 0
+	fi
+	echo "$SOURCE" > "$STATE"
+	rm -rf "$STAGE"
+	log "installed from $SOURCE"
+	if [ "$BACKGROUND" = yes ]; then
+		reprobe < /dev/null > /dev/null 2>&1 &
+	else
+		reprobe
+	fi
+}
+
+case "$1" in
+start) start ;;
+esac
+exit 0
