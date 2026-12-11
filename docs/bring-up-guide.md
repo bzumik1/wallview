@@ -73,7 +73,7 @@ Local files (never committed, `local/` is in `.gitignore`):
 | `local/ssh/authorized_keys` | public SSH key(s) allowed to log in as root |
 | `local/firmware/` | firmware for the image: everything in it is copied to `/lib/firmware` in the initramfs, subdirectories included; the Bluetooth firmware below goes here |
 
-Bluetooth firmware is not in linux-firmware for the RTL8723DS. Take it from your own backup (vendor partition, LBA 4538368, 786432 sectors):
+Bluetooth firmware is not in linux-firmware for the RTL8723DS. The image takes it from the panel's own `vendor` partition at boot ([Bluetooth firmware](wallview-os.md#bluetooth-firmware)), so this is optional; to build it into a local image, take it from your own backup (vendor partition, LBA 4538368, 786432 sectors):
 
 ```
 dd if=nspanel-emmc-full.img of=vendor.img bs=512 skip=4538368 count=786432
