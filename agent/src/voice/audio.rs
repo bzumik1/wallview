@@ -544,6 +544,10 @@ pub fn error_tone() -> Vec<u8> {
     tones(&[(440.0, 120), (330.0, 200)])
 }
 
+pub fn tick() -> Vec<u8> {
+    tones(&[(1320.0, 25)])
+}
+
 pub fn duration(sound_bytes: usize) -> Duration {
     duration_in(VOICE_FORMAT, sound_bytes)
 }

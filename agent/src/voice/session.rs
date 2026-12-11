@@ -318,12 +318,14 @@ struct Worker {
     run: Option<Run>,
     pending_press: Option<Instant>,
     levels_run: Option<u64>,
+    mutings: u64,
 }
 
 impl Worker {
     fn new(sender: Sender, device: Device, inbox: Inbox, control: Arc<Control>) -> Self {
         let now = Instant::now();
         let listen_requests = device.voice.open_session();
+        let mutings = device.voice.mutings();
         Worker {
             sender,
             device,
@@ -365,6 +367,7 @@ impl Worker {
             run: None,
             pending_press: None,
             levels_run: None,
+            mutings,
         }
     }
 
@@ -386,6 +389,7 @@ impl Worker {
             if self.playback.is_some() {
                 self.levels_held_until = now + LEVEL_HOLD_OFF;
             }
+            let muted = muted_this_turn(self.device.voice.muted(), &mut self.mutings, self.device.voice.mutings());
             let mut actions = match message.map(|message| self.receive(now, message)) {
                 Some(Ok(actions)) => actions,
                 Some(Err(_)) => {
@@ -394,7 +398,7 @@ impl Worker {
                 }
                 None => Vec::new(),
             };
-            let mode = self.device.voice.mode();
+            let mode = if muted { Mode::Off } else { self.device.voice.mode() };
             actions.extend(self.pipeline.set_follow_up(now, self.device.voice.follow_up()));
             if self.mode.replace(mode) != Some(mode) {
                 self.microphone_failed = false;
@@ -405,6 +409,9 @@ impl Worker {
                 if started.iter().any(|action| matches!(action, Action::Start { .. })) {
                     self.chime_held = false;
                     self.pending_press = Some(self.device.voice.last_listen().unwrap_or(now));
+                } else if muted {
+                    crate::log_notice!("voice: Listen refused while muted");
+                    self.error_tone();
                 } else if mode == Mode::Off {
                     crate::log_info!("voice: Listen ignored while off");
                 } else if self.pipeline.announcing() {
@@ -636,7 +643,7 @@ impl Worker {
                 Ok(Vec::new())
             }
             Inbound::Microphone(generation, mut chunk) => {
-                if generation != self.capture_generation || self.capture.is_none() {
+                if generation != self.capture_generation || self.capture.is_none() || self.device.voice.muted() {
                     return Ok(Vec::new());
                 }
                 self.capture_ready = true;
@@ -756,7 +763,7 @@ impl Worker {
     }
 
     fn wake_word_heard(&mut self, now: Instant, detection: Detection) -> Vec<Action> {
-        let actions = self.pipeline.wake_word(now, self.device.voice.mode());
+        let actions = self.pipeline.wake_word(now, self.device.voice.active_mode());
         if !actions.iter().any(|action| matches!(action, Action::Start { .. })) {
             return actions;
         }
@@ -1123,7 +1130,7 @@ impl Worker {
     }
 
     fn manage_microphone(&mut self, now: Instant, mode: Mode) -> Vec<Action> {
-        let wanted = mode == Mode::WakeWord || (mode == Mode::PanelWakeWord && self.listener.is_some()) || self.pipeline.wants_microphone();
+        let wanted = microphone_wanted(self.device.voice.muted(), mode, self.listener.is_some(), self.pipeline.wants_microphone());
         let injected_for_another_mode = self.capture_mode != mode && self.capture.as_ref().is_some_and(|capture| capture.injected());
         if !wanted || injected_for_another_mode {
             self.capture = None;
@@ -1145,7 +1152,8 @@ impl Worker {
         let voice = self.device.voice.clone();
         let chunks = self.inbox.clone();
         let ends = self.inbox.clone();
-        let deliver = move |chunk: Vec<u8>| chunks.microphone(generation, chunk);
+        let gate = self.device.voice.clone();
+        let deliver = move |chunk: Vec<u8>| gate.muted() || chunks.microphone(generation, chunk);
         let ended = move |_: &AtomicBool| ends.post(Inbound::MicrophoneEnded(generation));
         let echo_cancellation = voice.echo_cancellation();
         let injection = match mode {
@@ -1153,8 +1161,10 @@ impl Worker {
             Mode::PanelWakeWord if self.listener.is_some() => Some(Injection::WakeWord),
             _ => None,
         };
-        match Capture::open(move || voice.gain(), echo_cancellation, injection, deliver, ended) {
-            Ok(capture) => {
+        let opened = self.device.voice.unless_muted(|| Capture::open(move || voice.gain(), echo_cancellation, injection, deliver, ended));
+        match opened {
+            None => Vec::new(),
+            Some(Ok(capture)) => {
                 if let Some(run) = &mut self.run {
                     run.set_injected(capture.injected());
                 }
@@ -1165,7 +1175,7 @@ impl Worker {
                 self.capture = Some(capture);
                 Vec::new()
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 self.fail_run("microphone");
                 crate::log_warning!("voice: cannot open the microphone: {error}");
                 self.microphone_failed = true;
@@ -1176,14 +1186,25 @@ impl Worker {
     }
 }
 
+fn muted_this_turn(muted: bool, seen: &mut u64, mutings: u64) -> bool {
+    muted || std::mem::replace(seen, mutings) != mutings
+}
+
+fn microphone_wanted(muted: bool, mode: Mode, listener: bool, run_wants_it: bool) -> bool {
+    !muted && (mode == Mode::WakeWord || (mode == Mode::PanelWakeWord && listener) || run_wants_it)
+}
+
 pub fn play_error_tone(device: &Device) {
+    play_aside(device, audio::error_tone());
+}
+
+pub fn play_aside(device: &Device, sound: Vec<u8>) {
     let speaker = device.media.speaker().clone();
     let spawned = thread::Builder::new().name("voice-tone".into()).spawn(move || {
         let Some(claim) = speaker.claim_unless_busy() else {
-            crate::log_info!("voice: error tone skipped, another voice sound is playing");
+            crate::log_info!("voice: a sound was skipped, another voice sound is playing");
             return;
         };
-        let sound = audio::error_tone();
         let deadline = Instant::now() + audio::duration(sound.len()) + PLAYBACK_GRACE;
         let (done, finished) = mpsc::channel();
         match Playback::start(claim, audio::VOICE_FORMAT, None, move |_: &AtomicBool, _: bool| {
@@ -1202,7 +1223,7 @@ pub fn play_error_tone(device: &Device) {
         }
     });
     if let Err(error) = spawned {
-        crate::log_notice!("voice: cannot play the error tone: {error}");
+        crate::log_notice!("voice: cannot play a sound: {error}");
     }
 }
 
@@ -1229,6 +1250,112 @@ fn cue_plays(follow_up: bool, wake_sound: bool) -> bool {
 mod tests {
     use super::*;
     use crate::api::VoiceAssistantEventData;
+
+    fn listening(mode: Mode, now: Instant) -> Pipeline {
+        let mut pipeline = Pipeline::new(now);
+        pipeline.set_follow_up(now, true);
+        assert!(!pipeline.listen(now, mode).is_empty());
+        assert!(pipeline.response(now, false).is_empty());
+        pipeline.event(now, Event::RunStart);
+        assert!(pipeline.wants_microphone());
+        pipeline
+    }
+
+    fn turn(pipeline: &mut Pipeline, now: Instant, voice: &Voice, seen: &mut u64, mode: Mode) -> (Vec<Action>, bool) {
+        let muted = muted_this_turn(voice.muted(), seen, voice.mutings());
+        let mode = if muted { Mode::Off } else { mode };
+        let actions = pipeline.tick(now, mode);
+        (actions, microphone_wanted(voice.muted(), mode, true, pipeline.wants_microphone()))
+    }
+
+    #[test]
+    fn a_mute_stops_a_listen_run_and_closes_the_microphone_in_every_mode() {
+        let now = Instant::now();
+        for mode in [Mode::Button, Mode::WakeWord, Mode::PanelWakeWord] {
+            let voice = Voice::unmuted();
+            let mut seen = voice.mutings();
+            let mut pipeline = listening(mode, now);
+            assert!(turn(&mut pipeline, now, &voice, &mut seen, mode).1);
+            voice.choose_mute(true);
+            assert_eq!(turn(&mut pipeline, now, &voice, &mut seen, mode), (vec![Action::Stop], false));
+            assert_eq!(turn(&mut pipeline, now + Duration::from_secs(10), &voice, &mut seen, mode), (vec![], false));
+            for listener in [false, true] {
+                for run_wants_it in [false, true] {
+                    assert!(!microphone_wanted(true, mode, listener, run_wants_it));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_quick_mute_and_unmute_between_two_turns_still_stops_the_run() {
+        let now = Instant::now();
+        let voice = Voice::unmuted();
+        let mut seen = voice.mutings();
+        let mut pipeline = listening(Mode::Button, now);
+        voice.choose_mute(true);
+        voice.choose_mute(false);
+        assert!(!voice.muted());
+        assert_eq!(turn(&mut pipeline, now, &voice, &mut seen, Mode::Button), (vec![Action::Stop], false));
+        assert_eq!(turn(&mut pipeline, now, &voice, &mut seen, Mode::Button), (vec![], false));
+        assert!(!pipeline.wants_microphone());
+    }
+
+    #[test]
+    fn a_mute_ends_a_follow_up_and_no_new_one_starts() {
+        let now = Instant::now();
+        let voice = Voice::unmuted();
+        let mut seen = voice.mutings();
+        let mut pipeline = listening(Mode::Button, now);
+        pipeline.event(now, Event::SpeechEnd);
+        pipeline.event(now, Event::IntentEnd { conversation_id: "c1".into(), continue_conversation: true });
+        pipeline.event(now, Event::RunEnd);
+        voice.choose_mute(true);
+        assert_eq!(turn(&mut pipeline, now, &voice, &mut seen, Mode::Button), (vec![], false));
+        voice.choose_mute(false);
+        assert_eq!(turn(&mut pipeline, now + Duration::from_secs(10), &voice, &mut seen, Mode::Button), (vec![], false));
+    }
+
+    #[test]
+    fn listen_while_muted_starts_no_run() {
+        let now = Instant::now();
+        let voice = Voice::unmuted();
+        let mut seen = voice.mutings();
+        voice.choose_mute(true);
+        let mode = if muted_this_turn(voice.muted(), &mut seen, voice.mutings()) { Mode::Off } else { Mode::Button };
+        let mut pipeline = Pipeline::new(now);
+        assert!(pipeline.listen(now, mode).is_empty());
+        assert!(!pipeline.wants_microphone());
+    }
+
+    #[test]
+    fn a_mute_waits_for_an_open_in_progress_and_the_next_open_is_refused() {
+        let voice = Voice::unmuted();
+        let (opening, opened) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let opener = {
+            let voice = voice.clone();
+            thread::spawn(move || {
+                voice.unless_muted(|| {
+                    opening.send(()).unwrap();
+                    released.recv().unwrap();
+                })
+            })
+        };
+        opened.recv().unwrap();
+        let muter = {
+            let voice = voice.clone();
+            thread::spawn(move || voice.choose_mute(true))
+        };
+        thread::sleep(Duration::from_millis(100));
+        assert!(!voice.muted());
+        release.send(()).unwrap();
+        assert_eq!(opener.join().unwrap(), Some(()));
+        assert!(muter.join().unwrap());
+        assert!(voice.muted());
+        assert_eq!(voice.mutings(), 1);
+        assert_eq!(voice.unless_muted(|| ()), None);
+    }
 
     fn response(event_type: i32, data: &[(&str, &str)]) -> VoiceAssistantEventResponse {
         VoiceAssistantEventResponse {
@@ -1376,7 +1503,7 @@ mod tests {
 
     #[test]
     fn a_reconnect_starts_the_new_session_only_after_the_one_holding_the_microphone_ended() {
-        let voice = Voice::load();
+        let voice = Voice::unmuted();
         let microphone = Arc::new(AtomicBool::new(false));
         let (old_report, old_reports) = mpsc::channel();
         let (old_exit, old_exits) = mpsc::channel::<()>();
@@ -1419,7 +1546,7 @@ mod tests {
 
     #[test]
     fn sessions_replaced_in_a_row_start_in_order() {
-        let voice = Voice::load();
+        let voice = Voice::unmuted();
         let microphone = Arc::new(AtomicBool::new(false));
         let (first_report, first_reports) = mpsc::channel();
         let (first_exit, first_exits) = mpsc::channel::<()>();
@@ -1443,7 +1570,7 @@ mod tests {
 
     #[test]
     fn a_session_stopped_while_it_waits_for_its_predecessor_never_runs() {
-        let voice = Voice::load();
+        let voice = Voice::unmuted();
         let microphone = Arc::new(AtomicBool::new(false));
         let (first_report, first_reports) = mpsc::channel();
         let (first_exit, first_exits) = mpsc::channel::<()>();
@@ -1461,7 +1588,7 @@ mod tests {
 
     #[test]
     fn launch_tells_a_session_stopped_before_it_ran_that_it_may_not_run() {
-        let voice = Voice::load();
+        let voice = Voice::unmuted();
         let microphone = Arc::new(AtomicBool::new(false));
         let (first_report, first_reports) = mpsc::channel();
         let (first_exit, first_exits) = mpsc::channel::<()>();
@@ -1478,7 +1605,7 @@ mod tests {
 
     #[test]
     fn a_session_that_ended_on_its_own_is_not_stopped_again() {
-        let voice = Voice::load();
+        let voice = Voice::unmuted();
         let report = voice.clone();
         let (first, worker) = launch(&voice, move |control, _| report.report_session(&control, STATUS_BUTTON, false)).unwrap();
         worker.join().unwrap();
@@ -1491,7 +1618,7 @@ mod tests {
 
     #[test]
     fn only_the_current_session_reports_the_voice_state() {
-        let voice = Voice::load();
+        let voice = Voice::unmuted();
         let old = Arc::new(Control::default());
         assert!(voice.replace_session(old.clone()).is_none());
         voice.report_session(&old, STATUS_WAKE_WORD, true);

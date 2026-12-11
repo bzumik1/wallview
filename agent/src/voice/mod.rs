@@ -10,11 +10,13 @@ mod session;
 mod wake;
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
 use prost::Message;
 
 use crate::api::{VoiceAssistantConfigurationResponse, VoiceAssistantSetConfiguration, VoiceAssistantWakeWord};
@@ -28,6 +30,8 @@ use session::Control;
 pub use session::Session;
 
 const SETTINGS_FILE: &str = "/data/wallview/voice";
+const MUTE_FILE: &str = "/data/wallview/microphone-mute";
+const MUTE_WARNING_EVERY: Duration = Duration::from_secs(60);
 pub const MINIMUM_GAIN: i32 = 0;
 pub const MAXIMUM_GAIN: i32 = 30;
 pub const DEFAULT_GAIN: i32 = 12;
@@ -49,6 +53,9 @@ pub const STATUS_NO_WAKE_WORD: &str = "Wake word not working in Home Assistant";
 pub const STATUS_WAKE_WORD: &str = "Listening for the wake word";
 pub const STATUS_NO_PANEL_WAKE_WORD: &str = "No wake word chosen on the panel";
 pub const STATUS_BUTTON: &str = "Waiting for the Listen button";
+pub const STATUS_MUTED: &str = "Microphone off";
+pub const STATUS_MUTE_NOT_SAVED: &str = "Mute not saved";
+pub const STATUS_SETTINGS_NOT_SAVED: &str = "Settings not saved";
 
 const FEATURE_VOICE_ASSISTANT: u32 = 1;
 const FEATURE_SPEAKER: u32 = 1 << 1;
@@ -85,7 +92,7 @@ impl Mode {
         Mode::ALL.into_iter().find(|mode| mode.label() == label)
     }
 
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Mode::Off => "off",
             Mode::PanelWakeWord => "panel-wake-word",
@@ -109,6 +116,7 @@ struct Settings {
     echo_cancellation: Option<Preset>,
     follow_up: bool,
     wake_words: Vec<String>,
+    wake_word_mode: Option<Mode>,
 }
 
 impl Default for Settings {
@@ -122,6 +130,16 @@ impl Default for Settings {
             echo_cancellation: None,
             follow_up: false,
             wake_words: vec![DEFAULT_WAKE_WORD.to_string()],
+            wake_word_mode: None,
+        }
+    }
+}
+
+impl Settings {
+    fn choose(&mut self, mode: Mode) {
+        self.mode = mode;
+        if mode.listens_continuously() {
+            self.wake_word_mode = Some(mode);
         }
     }
 }
@@ -164,8 +182,12 @@ fn parse_settings(text: &str) -> Settings {
             "echo-cancellation" => settings.echo_cancellation = echo_cancellation_from_key(value.trim()),
             "follow-up" => settings.follow_up = value.trim() == "on",
             "wake-words" => settings.wake_words = clean_wake_words(value.split(',')),
+            "wake-word-mode" => settings.wake_word_mode = Mode::from_key(value.trim()).filter(|mode| mode.listens_continuously()),
             _ => {}
         }
+    }
+    if settings.wake_word_mode.is_none() && settings.mode.listens_continuously() {
+        settings.wake_word_mode = Some(settings.mode);
     }
     if version < SETTINGS_VERSION && settings.gain == DEFAULT_GAIN_BEFORE_VERSION_2 {
         settings.gain = DEFAULT_GAIN;
@@ -175,7 +197,7 @@ fn parse_settings(text: &str) -> Settings {
 
 fn format_settings(settings: &Settings) -> String {
     format!(
-        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\necho-cancellation={}\nfollow-up={}\nwake-words={}\n",
+        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\necho-cancellation={}\nfollow-up={}\nwake-words={}\nwake-word-mode={}\n",
         SETTINGS_VERSION,
         settings.mode.key(),
         settings.gain,
@@ -184,8 +206,23 @@ fn format_settings(settings: &Settings) -> String {
         if settings.speaker_tuning { "on" } else { "off" },
         echo_cancellation_key(settings.echo_cancellation),
         if settings.follow_up { "on" } else { "off" },
-        settings.wake_words.join(",")
+        settings.wake_words.join(","),
+        settings.wake_word_mode.map_or("", Mode::key)
     )
+}
+
+fn parse_mute(read: io::Result<String>) -> bool {
+    match read {
+        Ok(text) => text.trim() != "off",
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MuteFile {
+    Unread,
+    Chosen,
+    Read,
 }
 
 #[derive(Default)]
@@ -197,7 +234,16 @@ struct Presses {
 
 struct Shared {
     settings: Mutex<Settings>,
-    store: Mutex<()>,
+    stored: Mutex<Settings>,
+    mixer: Mutex<()>,
+    muted: AtomicBool,
+    mutings: AtomicU64,
+    mute_gate: Mutex<MuteFile>,
+    mute_store: Mutex<Option<Instant>>,
+    mute_unsaved: AtomicBool,
+    settings_unsaved: AtomicBool,
+    outside_choices: Mutex<u64>,
+    panel_wake_word: OnceLock<bool>,
     status: Mutex<&'static str>,
     changes: AtomicU64,
     presses: Mutex<Presses>,
@@ -213,10 +259,45 @@ pub struct Voice {
 impl Voice {
     pub fn load() -> Self {
         let settings = fs::read_to_string(SETTINGS_FILE).map_or_else(|_| Settings::default(), |text| parse_settings(&text));
+        if !storage::ready() {
+            crate::log_notice!("voice: the microphone counts as muted until storage is ready");
+            let voice = Voice::new(settings, true, MuteFile::Unread);
+            let waiting = voice.clone();
+            let spawned = thread::Builder::new().name("voice-mute".into()).spawn(move || {
+                storage::wait_until_ready("voice: the microphone mute");
+                waiting.storage_ready(fs::read_to_string(MUTE_FILE));
+            });
+            if let Err(error) = spawned {
+                crate::log_warning!("voice: cannot wait for storage, the microphone stays muted: {error}");
+            }
+            return voice;
+        }
+        let muted = parse_mute(fs::read_to_string(MUTE_FILE));
+        if muted {
+            crate::log_info!("voice: the microphone is muted");
+        }
+        Voice::new(settings, muted, MuteFile::Read)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unmuted() -> Self {
+        Voice::new(Settings::default(), false, MuteFile::Read)
+    }
+
+    fn new(settings: Settings, muted: bool, file: MuteFile) -> Self {
         Voice {
             shared: Arc::new(Shared {
-                settings: Mutex::new(settings),
-                store: Mutex::new(()),
+                settings: Mutex::new(settings.clone()),
+                stored: Mutex::new(settings),
+                mixer: Mutex::new(()),
+                muted: AtomicBool::new(muted),
+                mutings: AtomicU64::new(0),
+                mute_gate: Mutex::new(file),
+                mute_store: Mutex::new(None),
+                mute_unsaved: AtomicBool::new(false),
+                settings_unsaved: AtomicBool::new(false),
+                outside_choices: Mutex::new(0),
+                panel_wake_word: OnceLock::new(),
                 status: Mutex::new(STATUS_DISCONNECTED),
                 changes: AtomicU64::new(0),
                 presses: Mutex::new(Presses::default()),
@@ -228,6 +309,113 @@ impl Voice {
 
     pub fn mode(&self) -> Mode {
         self.shared.settings.lock().unwrap().mode
+    }
+
+    pub fn active_mode(&self) -> Mode {
+        if self.muted() {
+            Mode::Off
+        } else {
+            self.mode()
+        }
+    }
+
+    pub fn wake_word_mode(&self) -> Option<Mode> {
+        let remembered = self.shared.settings.lock().unwrap().wake_word_mode;
+        remembered.or_else(|| self.panel_wake_word_installed().then_some(Mode::PanelWakeWord))
+    }
+
+    fn panel_wake_word_installed(&self) -> bool {
+        *self.shared.panel_wake_word.get_or_init(|| !installed_wake_words(Path::new(listener::MODEL_DIRECTORY)).is_empty())
+    }
+
+    pub fn muted(&self) -> bool {
+        self.shared.muted.load(Ordering::SeqCst)
+    }
+
+    pub fn outside_choices(&self) -> u64 {
+        *self.shared.outside_choices.lock().unwrap()
+    }
+
+    pub fn choose_unless_overtaken<T>(&self, seen: u64, choose: impl FnOnce(&Voice) -> T) -> Option<T> {
+        let choices = self.shared.outside_choices.lock().unwrap();
+        (*choices == seen).then(|| choose(self))
+    }
+
+    fn choose_from_outside<T>(&self, choose: impl FnOnce(&Voice) -> T) -> T {
+        let mut choices = self.shared.outside_choices.lock().unwrap();
+        *choices += 1;
+        choose(self)
+    }
+
+    pub fn mutings(&self) -> u64 {
+        self.shared.mutings.load(Ordering::SeqCst)
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        if self.choose_from_outside(|voice| voice.choose_mute(muted)) {
+            self.store_mute();
+        }
+        self.changed();
+    }
+
+    pub fn choose_mute(&self, muted: bool) -> bool {
+        let mut gate = self.shared.mute_gate.lock().unwrap();
+        let changed = self.shared.muted.swap(muted, Ordering::SeqCst) != muted;
+        if changed && muted {
+            self.shared.mutings.fetch_add(1, Ordering::SeqCst);
+        }
+        let chosen_first = *gate == MuteFile::Unread;
+        if chosen_first {
+            *gate = MuteFile::Chosen;
+        }
+        drop(gate);
+        if changed {
+            crate::log_info!("voice: microphone {}", if muted { "muted" } else { "unmuted" });
+            self.changed();
+        }
+        changed || chosen_first || self.shared.mute_unsaved.load(Ordering::SeqCst)
+    }
+
+    pub fn store_mute(&self) {
+        let mut store = self.shared.mute_store.lock().unwrap();
+        let unsaved = if *self.shared.mute_gate.lock().unwrap() == MuteFile::Read {
+            let stored = storage::write_durably(MUTE_FILE, if self.muted() { b"on\n" } else { b"off\n" });
+            if let Err(error) = &stored {
+                let now = Instant::now();
+                if store.is_none_or(|warned_at| now.duration_since(warned_at) >= MUTE_WARNING_EVERY) {
+                    *store = Some(now);
+                    crate::log_warning!("voice: cannot store the microphone mute: {error}");
+                }
+            }
+            stored.is_err()
+        } else {
+            true
+        };
+        let was_unsaved = self.shared.mute_unsaved.swap(unsaved, Ordering::SeqCst);
+        drop(store);
+        if was_unsaved != unsaved {
+            self.changed();
+        }
+    }
+
+    fn storage_ready(&self, read: io::Result<String>) {
+        let mut gate = self.shared.mute_gate.lock().unwrap();
+        let file = std::mem::replace(&mut *gate, MuteFile::Read);
+        if file == MuteFile::Unread {
+            let muted = parse_mute(read);
+            self.shared.muted.store(muted, Ordering::SeqCst);
+            crate::log_info!("voice: storage is ready, the microphone is {}", if muted { "muted" } else { "unmuted" });
+        }
+        drop(gate);
+        if file == MuteFile::Chosen {
+            self.store_mute();
+        }
+        self.changed();
+    }
+
+    pub fn unless_muted<T>(&self, open: impl FnOnce() -> T) -> Option<T> {
+        let _gate = self.shared.mute_gate.lock().unwrap();
+        (!self.muted()).then(open)
     }
 
     pub fn gain(&self) -> i32 {
@@ -260,7 +448,7 @@ impl Voice {
 
     pub fn set_wake_words<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
         let wake_words = clean_wake_words(ids);
-        self.update(|settings| settings.wake_words = wake_words);
+        self.update(|settings| settings.wake_words = wake_words.clone());
     }
 
     pub fn streaming(&self) -> bool {
@@ -268,19 +456,32 @@ impl Voice {
     }
 
     fn set_streaming(&self, streaming: bool) {
-        self.shared.streaming.store(streaming, Ordering::SeqCst);
+        if self.shared.streaming.swap(streaming, Ordering::SeqCst) != streaming {
+            crate::push::notify();
+        }
     }
 
     pub fn status(&self) -> &'static str {
-        *self.shared.status.lock().unwrap()
+        match (self.muted(), self.shared.mute_unsaved.load(Ordering::SeqCst)) {
+            (true, true) => STATUS_MUTE_NOT_SAVED,
+            (true, false) => STATUS_MUTED,
+            (false, _) if self.settings_unsaved() => STATUS_SETTINGS_NOT_SAVED,
+            (false, _) => *self.shared.status.lock().unwrap(),
+        }
     }
 
     fn set_status(&self, status: &'static str) {
         let mut current = self.shared.status.lock().unwrap();
         if *current != status {
             *current = status;
-            self.shared.changes.fetch_add(1, Ordering::SeqCst);
+            drop(current);
+            self.changed();
         }
+    }
+
+    fn changed(&self) {
+        self.shared.changes.fetch_add(1, Ordering::SeqCst);
+        crate::push::notify();
     }
 
     pub fn set_wake_sound(&self, on: bool) {
@@ -296,11 +497,18 @@ impl Voice {
     }
 
     pub fn set_volume(&self, volume: u32) {
-        self.update(|settings| settings.volume = volume.min(MAXIMUM_VOLUME));
+        self.drag_volume(volume);
+        self.store_settings();
+    }
+
+    pub fn drag_volume(&self, volume: u32) {
+        self.shared.settings.lock().unwrap().volume = volume.min(MAXIMUM_VOLUME);
+        self.changed();
         self.apply_volume();
     }
 
     pub fn apply_volume(&self) {
+        let _mixer = self.shared.mixer.lock().unwrap();
         let level = master_level(self.volume()).to_string();
         match Command::new("amixer").args(["-q", "-c", "Pro", "sset", "Master", "playback", &level]).status() {
             Ok(status) if status.success() => {}
@@ -360,35 +568,73 @@ impl Voice {
     }
 
     pub fn set_mode(&self, mode: Mode) {
-        self.update(|settings| settings.mode = mode);
+        self.choose_from_outside(|voice| voice.choose_mode(mode));
+        self.store_settings();
+    }
+
+    pub fn choose_mode(&self, mode: Mode) {
+        self.shared.settings.lock().unwrap().choose(mode);
+        self.changed();
+    }
+
+    pub fn store_settings(&self) {
+        self.update(|_| {});
+    }
+
+    pub fn settings_unsaved(&self) -> bool {
+        self.shared.settings_unsaved.load(Ordering::SeqCst)
     }
 
     pub fn set_gain(&self, gain: i32) {
         self.update(|settings| settings.gain = gain.clamp(MINIMUM_GAIN, MAXIMUM_GAIN));
     }
 
-    fn update(&self, change: impl FnOnce(&mut Settings)) {
-        let _store = self.shared.store.lock().unwrap();
-        let current = self.shared.settings.lock().unwrap().clone();
-        let mut next = current.clone();
+    fn update(&self, change: impl Fn(&mut Settings)) {
+        let mut stored = self.shared.stored.lock().unwrap();
+        let mut next = self.shared.settings.lock().unwrap().clone();
         change(&mut next);
-        if next != current {
-            let stored = storage::write_durably(SETTINGS_FILE, format_settings(&next).as_bytes());
-            match stored {
-                Ok(()) => *self.shared.settings.lock().unwrap() = next,
-                Err(error) => {
-                    crate::log_warning!("voice: cannot store the settings: {error}");
+        let written = match next != *stored {
+            false => true,
+            true => match storage::write_durably(SETTINGS_FILE, format_settings(&next).as_bytes()) {
+                Ok(()) => {
+                    *stored = next;
+                    true
                 }
-            }
+                Err(error) => {
+                    if !self.settings_unsaved() {
+                        crate::log_warning!("voice: cannot store the settings: {error}");
+                    }
+                    false
+                }
+            },
+        };
+        if written {
+            change(&mut self.shared.settings.lock().unwrap());
         }
-        self.shared.changes.fetch_add(1, Ordering::SeqCst);
+        let unsaved = !written && *self.shared.settings.lock().unwrap() != *stored;
+        self.shared.settings_unsaved.store(unsaved, Ordering::SeqCst);
+        drop(stored);
+        self.changed();
     }
 }
 
 pub fn listen(device: &Device) {
-    if !device.voice.request_listen() && device.voice.mode() != Mode::Off {
+    if device.voice.request_listen() {
+        return;
+    }
+    if device.voice.muted() {
+        crate::log_notice!("voice: Listen refused while muted");
+        session::play_error_tone(device);
+    } else if device.voice.mode() != Mode::Off {
         crate::log_notice!("voice: Listen while Home Assistant has no voice session, playing the error tone");
         session::play_error_tone(device);
+    }
+}
+
+pub fn play_volume_tick(device: &Device) {
+    let media_playing = matches!(device.media.state(), crate::media::State::Playing | crate::media::State::Announcing);
+    if !media_playing && !device.media.speaker().voice_active() {
+        session::play_aside(device, audio::tick());
     }
 }
 
@@ -434,6 +680,7 @@ fn master_level(volume: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
 
     #[test]
     fn volume_follows_the_vendor_speaker_curve() {
@@ -461,10 +708,11 @@ mod tests {
                 speaker_tuning: true,
                 echo_cancellation: None,
                 follow_up: false,
-                wake_words: vec!["okay_nabu".to_string()]
+                wake_words: vec!["okay_nabu".to_string()],
+                wake_word_mode: None,
             }
         );
-        assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, ..defaults.clone() });
+        assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, wake_word_mode: Some(Mode::WakeWord), ..defaults.clone() });
         assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults.clone() });
         assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults.clone() });
         assert_eq!(parse_settings("speaker-tuning=off\n"), Settings { speaker_tuning: false, ..defaults.clone() });
@@ -486,12 +734,102 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         for mode in Mode::ALL {
-            let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None, follow_up: true, wake_words: vec!["hey_jarvis".into(), "okay_nabu".into()] };
-            assert_eq!(parse_settings(&format_settings(&settings)), settings);
+            for wake_word_mode in [Some(Mode::WakeWord), Some(Mode::PanelWakeWord)] {
+                let wake_words = vec!["hey_jarvis".into(), "okay_nabu".into()];
+                let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None, follow_up: true, wake_words, wake_word_mode };
+                assert_eq!(parse_settings(&format_settings(&settings)), settings);
+            }
         }
         for (preset, _) in ECHO_CANCELLATION {
             let settings = Settings { echo_cancellation: preset, ..Settings::default() };
             assert_eq!(parse_settings(&format_settings(&settings)), settings);
+        }
+    }
+
+    #[test]
+    fn the_wake_word_mode_is_the_last_one_chosen_and_comes_from_an_older_file() {
+        assert_eq!(parse_settings("").wake_word_mode, None);
+        assert_eq!(parse_settings("mode=button\n").wake_word_mode, None);
+        assert_eq!(parse_settings("mode=panel-wake-word\n").wake_word_mode, Some(Mode::PanelWakeWord));
+        assert_eq!(parse_settings("mode=button\nwake-word-mode=wake-word\n").wake_word_mode, Some(Mode::WakeWord));
+        assert_eq!(parse_settings("mode=off\nwake-word-mode=button\n").wake_word_mode, None);
+        assert_eq!(parse_settings("mode=wake-word\nwake-word-mode=panel-wake-word\n").wake_word_mode, Some(Mode::PanelWakeWord));
+        let mut settings = Settings::default();
+        for (mode, remembered) in [(Mode::WakeWord, Mode::WakeWord), (Mode::Off, Mode::WakeWord), (Mode::PanelWakeWord, Mode::PanelWakeWord), (Mode::Button, Mode::PanelWakeWord)] {
+            settings.choose(mode);
+            assert_eq!((settings.mode, settings.wake_word_mode), (mode, Some(remembered)));
+        }
+        assert!(format_settings(&Settings::default()).ends_with("\nwake-word-mode=\n"));
+    }
+
+    #[test]
+    fn no_mute_file_is_unmuted_and_anything_but_off_is_muted() {
+        let missing = || Err(io::Error::from(io::ErrorKind::NotFound));
+        assert!(!parse_mute(missing()));
+        assert!(!parse_mute(Ok("off\n".into())));
+        assert!(!parse_mute(Ok("off".into())));
+        for text in ["on\n", "", "\n", "of", "OFF", "yes", "off\noff"] {
+            assert!(parse_mute(Ok(text.into())), "{text:?}");
+        }
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::InvalidData, io::ErrorKind::Other] {
+            assert!(parse_mute(Err(io::Error::from(kind))), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_microphone_counts_as_muted_until_storage_is_ready_and_then_follows_the_file() {
+        let after_storage = |read: io::Result<String>| {
+            let voice = Voice::new(Settings::default(), true, MuteFile::Unread);
+            assert!(voice.muted());
+            assert_eq!(voice.status(), STATUS_MUTED);
+            voice.storage_ready(read);
+            voice.muted()
+        };
+        assert!(!after_storage(Err(io::Error::from(io::ErrorKind::NotFound))));
+        assert!(!after_storage(Ok("off\n".into())));
+        assert!(after_storage(Ok("on\n".into())));
+        assert!(after_storage(Err(io::Error::from(io::ErrorKind::PermissionDenied))));
+    }
+
+    #[test]
+    fn a_mode_from_home_assistant_is_in_memory_before_its_write_so_a_later_panel_choice_wins() {
+        let voice = Voice::unmuted();
+        let writing = voice.shared.stored.lock().unwrap();
+        let home_assistant = {
+            let voice = voice.clone();
+            thread::spawn(move || voice.set_mode(Mode::WakeWord))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while voice.mode() != Mode::WakeWord && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(voice.mode(), Mode::WakeWord);
+        voice.choose_mode(Mode::Off);
+        drop(writing);
+        home_assistant.join().unwrap();
+        assert_eq!(voice.mode(), Mode::Off);
+    }
+
+    #[test]
+    fn unsaved_settings_show_in_the_status_after_the_mute() {
+        let voice = Voice::unmuted();
+        voice.shared.settings_unsaved.store(true, Ordering::SeqCst);
+        assert_eq!(voice.status(), STATUS_SETTINGS_NOT_SAVED);
+        voice.choose_mute(true);
+        assert_eq!(voice.status(), STATUS_MUTED);
+    }
+
+    #[test]
+    fn a_mute_chosen_before_storage_is_ready_wins_over_the_file() {
+        for (chosen, file) in [(true, "off\n"), (false, "on\n")] {
+            let voice = Voice::new(Settings::default(), true, MuteFile::Unread);
+            let changes = voice.changes();
+            voice.set_muted(chosen);
+            assert_eq!(voice.muted(), chosen);
+            assert!(voice.shared.mute_unsaved.load(Ordering::SeqCst));
+            voice.storage_ready(Ok(file.into()));
+            assert_eq!(voice.muted(), chosen);
+            assert!(voice.changes() > changes);
         }
     }
 
@@ -562,7 +900,7 @@ mod tests {
 
     #[test]
     fn a_press_without_a_session_is_refused_and_one_after_the_last_look_is_seen_at_close() {
-        let voice = Voice::load();
+        let voice = Voice::unmuted();
         assert!(!voice.request_listen());
         let seen = voice.open_session();
         assert_eq!(seen, 1);

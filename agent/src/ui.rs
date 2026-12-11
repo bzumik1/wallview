@@ -1,21 +1,26 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::brightness::Facts;
 use crate::clock;
+use crate::control_centre::{self, Event};
 use crate::device::Device;
 use crate::esphome::{self, KeyStore};
+use crate::push;
 use crate::storage;
+use crate::voice::Mode;
 use crate::wifi;
 
 const SOCKET: &str = "/run/wallview/ui.sock";
@@ -23,12 +28,13 @@ const PASSWD: &str = "/etc/passwd";
 const GROUP: &str = "/etc/group";
 const UI_USER: &str = "wallview-ui";
 const TICK: Duration = Duration::from_secs(1);
+const PUSH_GAP: Duration = Duration::from_millis(100);
 const POLL_MS: i32 = 1000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_CLIENTS: usize = 4;
 const MAX_LINE: usize = 64 * 1024;
-const MAX_LINES_PER_SECOND: u32 = 20;
+const MAX_LINES_PER_SECOND: u32 = 60;
 const MAX_ORIGIN: usize = 255;
 const HEAT_HOLD: Duration = Duration::from_secs(60);
 
@@ -39,12 +45,14 @@ struct Latest {
 }
 
 impl Latest {
-    fn publish(&self, line: String) {
+    fn publish(&self, line: String) -> bool {
         let mut current = self.line.lock().unwrap();
-        if *current != line {
-            *current = line;
-            self.version.fetch_add(1, Ordering::SeqCst);
+        if *current == line {
+            return false;
         }
+        *current = line;
+        self.version.fetch_add(1, Ordering::SeqCst);
+        true
     }
 
     fn get(&self) -> (u64, String) {
@@ -53,7 +61,76 @@ impl Latest {
     }
 }
 
-type Clients = Arc<Mutex<VecDeque<(u64, UnixStream)>>>;
+struct Wake(OwnedFd);
+
+impl Wake {
+    fn new() -> io::Result<Wake> {
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Wake(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn signal(&self) {
+        let one = 1u64;
+        unsafe { libc::write(self.0.as_raw_fd(), &one as *const u64 as *const libc::c_void, 8) };
+    }
+
+    fn clear(&self) {
+        let mut count = 0u64;
+        unsafe { libc::read(self.0.as_raw_fd(), &mut count as *mut u64 as *mut libc::c_void, 8) };
+    }
+}
+
+struct Client {
+    id: u64,
+    stream: UnixStream,
+    wake: Arc<Wake>,
+}
+
+type Clients = Arc<Mutex<VecDeque<Client>>>;
+
+fn publish(latest: &Latest, clients: &Clients, line: String) {
+    if latest.publish(line) {
+        for client in clients.lock().unwrap().iter() {
+            client.wake.signal();
+        }
+    }
+}
+
+fn publisher(device: Device, keys: KeyStore, latest: Arc<Latest>, clients: Clients) {
+    let mut heat = Heat::default();
+    let mut watch = wifi::Watch::start();
+    let mut general: Option<(Instant, Value)> = None;
+    let mut seen = push::current();
+    loop {
+        let now = Instant::now();
+        if clients.lock().unwrap().is_empty() {
+            general = None;
+            latest.publish(String::new());
+            seen = push::wait(seen, now + TICK);
+            continue;
+        }
+        if general.as_ref().is_none_or(|(at, _)| now.duration_since(*at) >= TICK) {
+            let overheating = heat.update(device.frequency_at_minimum(), now);
+            general = Some((now, state(&device, &keys, overheating, &mut watch)));
+        }
+        let Some((built_at, general_state)) = &general else {
+            continue;
+        };
+        let mut line = general_state.clone();
+        line["display"] = display(device.backlight_on(), device.dark_room.get(), device.brightness_control.facts(&device.backlight()));
+        line["voice"] = voice(&device);
+        publish(&latest, &clients, line.to_string());
+        let published_at = Instant::now();
+        let current = push::wait(seen, *built_at + TICK);
+        if current != seen {
+            seen = current;
+            thread::sleep((published_at + PUSH_GAP).saturating_duration_since(Instant::now()));
+        }
+    }
+}
 
 pub fn run(device: Device, keys: KeyStore) {
     let listener = match bind() {
@@ -65,17 +142,17 @@ pub fn run(device: Device, keys: KeyStore) {
     };
     let latest = Arc::new(Latest::default());
     let clients: Clients = Arc::default();
-    let (publisher, watched) = (latest.clone(), clients.clone());
-    thread::spawn(move || {
-        let mut heat = Heat::default();
-        let mut watch = wifi::Watch::start();
-        loop {
-            let overheating = heat.update(device.frequency_at_minimum(), Instant::now());
-            let line = if watched.lock().unwrap().is_empty() { String::new() } else { state(&device, &keys, overheating, &mut watch).to_string() };
-            publisher.publish(line);
-            thread::sleep(TICK);
-        }
-    });
+    let (events, received) = mpsc::channel();
+    let (centre_device, centre_keys) = (device.clone(), keys.clone());
+    let (published, watched) = (latest.clone(), clients.clone());
+    let started = thread::Builder::new()
+        .name("ui-settings".into())
+        .spawn(move || control_centre::run(centre_device, centre_keys, received))
+        .and_then(|_| thread::Builder::new().name("ui-state".into()).spawn(move || publisher(device, keys, published, watched)));
+    if let Err(error) = started {
+        crate::log_warning!("ui: cannot start a thread: {error}");
+        return;
+    }
     let mut next_id = 0u64;
     loop {
         let stream = match listener.accept() {
@@ -99,15 +176,18 @@ pub fn run(device: Device, keys: KeyStore) {
         }
         next_id += 1;
         let id = next_id;
-        if !register(&clients, id, &stream) {
+        let Some(wake) = register(&clients, id, &stream) else {
             continue;
-        }
-        let (latest, clients_for_thread) = (latest.clone(), clients.clone());
+        };
+        let (latest, clients_for_thread, events) = (latest.clone(), clients.clone(), events.clone());
         let spawned = thread::Builder::new().name("ui-client".into()).spawn(move || {
-            if let Err(error) = serve(&stream, &latest) {
+            if let Err(error) = serve(&stream, &latest, &wake, |message| {
+                let _ = events.send(Event::Message(id, message));
+            }) {
                 crate::log_notice!("ui: {error}");
             }
             unregister(&clients_for_thread, id);
+            let _ = events.send(Event::Left(id));
         });
         if let Err(error) = spawned {
             crate::log_warning!("ui: cannot start a client thread: {error}");
@@ -116,25 +196,32 @@ pub fn run(device: Device, keys: KeyStore) {
     }
 }
 
-fn register(clients: &Clients, id: u64, stream: &UnixStream) -> bool {
-    let Ok(handle) = stream.try_clone() else {
-        return false;
+fn register(clients: &Clients, id: u64, stream: &UnixStream) -> Option<Arc<Wake>> {
+    let stream = stream.try_clone().ok()?;
+    let wake = match Wake::new() {
+        Ok(wake) => Arc::new(wake),
+        Err(error) => {
+            crate::log_warning!("ui: cannot make a wake: {error}");
+            return None;
+        }
     };
     let mut clients = clients.lock().unwrap();
     while clients.len() >= MAX_CLIENTS {
-        if let Some((_, oldest)) = clients.pop_front() {
-            let _ = oldest.shutdown(std::net::Shutdown::Both);
+        if let Some(oldest) = clients.pop_front() {
+            let _ = oldest.stream.shutdown(std::net::Shutdown::Both);
         }
     }
-    clients.push_back((id, handle));
-    true
+    clients.push_back(Client { id, stream, wake: wake.clone() });
+    drop(clients);
+    push::notify();
+    Some(wake)
 }
 
 fn unregister(clients: &Clients, id: u64) {
     let mut clients = clients.lock().unwrap();
-    if let Some(index) = clients.iter().position(|(client, _)| *client == id) {
-        if let Some((_, stream)) = clients.remove(index) {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+    if let Some(index) = clients.iter().position(|client| client.id == id) {
+        if let Some(client) = clients.remove(index) {
+            let _ = client.stream.shutdown(std::net::Shutdown::Both);
         }
     }
 }
@@ -217,7 +304,7 @@ fn allowed(uid: u32, ui_uid: Option<u32>) -> bool {
     uid == 0 || Some(uid) == ui_uid
 }
 
-fn serve(stream: &UnixStream, latest: &Latest) -> io::Result<()> {
+fn serve(stream: &UnixStream, latest: &Latest, wake: &Wake, mut received: impl FnMut(Value)) -> io::Result<()> {
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut writer = stream;
     let mut reader = stream;
@@ -231,8 +318,11 @@ fn serve(stream: &UnixStream, latest: &Latest) -> io::Result<()> {
             writer.write_all(b"\n")?;
             sent = Some(version);
         }
-        let mut poll = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN | libc::POLLRDHUP, revents: 0 };
-        let ready = unsafe { libc::poll(&mut poll, 1, POLL_MS) };
+        let mut polls = [
+            libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN | libc::POLLRDHUP, revents: 0 },
+            libc::pollfd { fd: wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, POLL_MS) };
         if ready < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
@@ -240,15 +330,19 @@ fn serve(stream: &UnixStream, latest: &Latest) -> io::Result<()> {
             }
             return Err(error);
         }
-        if poll.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        if polls[1].revents & libc::POLLIN != 0 {
+            wake.clear();
+        }
+        let socket = polls[0].revents;
+        if socket & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
             return Ok(());
         }
-        if poll.revents & (libc::POLLIN | libc::POLLRDHUP) != 0 {
+        if socket & (libc::POLLIN | libc::POLLRDHUP) != 0 {
             let count = reader.read(&mut buffer)?;
             if count == 0 {
                 return Ok(());
             }
-            incoming.push(&buffer[..count], Instant::now())?;
+            incoming.push(&buffer[..count], Instant::now())?.into_iter().for_each(&mut received);
         }
     }
 }
@@ -322,8 +416,31 @@ pub(crate) fn origin(url: &str) -> Option<String> {
     (!host.is_empty() && origin.len() <= MAX_ORIGIN).then_some(origin)
 }
 
-fn display(on: bool, dark_room: Option<bool>) -> Value {
-    json!({"on": on, "dark_room": dark_room})
+fn display(on: bool, dark_room: Option<bool>, facts: Facts) -> Value {
+    json!({
+        "on": on,
+        "dark_room": dark_room,
+        "brightness": facts.brightness,
+        "auto": facts.auto,
+        "auto_level": facts.auto_level,
+        "adjustment": facts.adjustment.key(),
+        "minimum": facts.minimum,
+        "maximum": facts.maximum,
+        "curve": facts.curve.key(),
+    })
+}
+
+fn voice(device: &Device) -> Value {
+    let voice = &device.voice;
+    json!({
+        "streaming": voice.streaming(),
+        "mode": voice.mode().key(),
+        "wake_word_mode": voice.wake_word_mode().map(Mode::key),
+        "muted": voice.muted(),
+        "status": voice.status(),
+        "volume": voice.volume(),
+        "media_muted": device.media.muted(),
+    })
 }
 
 fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::Watch) -> Value {
@@ -363,10 +480,6 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
             "source": time_source,
             "boot_epoch": (time_source == Some("home_assistant")).then(clock::boot_epoch).flatten(),
             "zone": clock::zone(),
-        },
-        "display": display(device.backlight_on(), device.dark_room.get()),
-        "voice": {
-            "streaming": device.voice.streaming(),
         },
         "update": {
             "state": update.phase.text(),
@@ -452,25 +565,62 @@ mod tests {
         assert!(!heat.update(false, start + Duration::from_secs(123)));
     }
 
+    const FACTS: Facts = Facts {
+        brightness: 42,
+        auto: true,
+        auto_level: Some(35),
+        adjustment: crate::brightness::Adjustment::Up,
+        minimum: 10,
+        maximum: 70,
+        curve: crate::brightness::Curve::Perceptual,
+    };
+
     #[test]
     fn sends_the_dark_room_as_true_false_or_null() {
-        assert_eq!(display(true, Some(true)).to_string(), r#"{"dark_room":true,"on":true}"#);
-        assert_eq!(display(true, Some(false)).to_string(), r#"{"dark_room":false,"on":true}"#);
-        assert_eq!(display(false, None).to_string(), r#"{"dark_room":null,"on":false}"#);
+        assert_eq!(display(true, Some(true), FACTS)["dark_room"], json!(true));
+        assert_eq!(display(true, Some(false), FACTS)["dark_room"], json!(false));
+        assert_eq!(display(false, None, FACTS)["dark_room"], Value::Null);
     }
 
     #[test]
-    fn a_client_thread_ends_when_the_client_leaves() {
+    fn sends_the_brightness_facts_the_control_centre_needs() {
+        assert_eq!(
+            display(true, None, FACTS).to_string(),
+            r#"{"adjustment":"up","auto":true,"auto_level":35,"brightness":42,"curve":"perceptual","dark_room":null,"maximum":70,"minimum":10,"on":true}"#
+        );
+        let before_a_reading = Facts { auto_level: None, adjustment: crate::brightness::Adjustment::None, curve: crate::brightness::Curve::Linear, ..FACTS };
+        assert_eq!(
+            display(true, Some(false), before_a_reading).to_string(),
+            r#"{"adjustment":"none","auto":true,"auto_level":null,"brightness":42,"curve":"linear","dark_room":false,"maximum":70,"minimum":10,"on":true}"#
+        );
+    }
+
+    #[test]
+    fn a_client_gets_each_new_state_at_once_and_its_thread_ends_when_it_leaves() {
         let (server, client) = UnixStream::pair().unwrap();
         let latest = Arc::new(Latest::default());
+        let wake = Arc::new(Wake::new().unwrap());
+        let clients: Clients = Arc::default();
+        clients.lock().unwrap().push_back(Client { id: 1, stream: server.try_clone().unwrap(), wake: wake.clone() });
         latest.publish("{\"type\":\"state\"}".into());
+        let (sent, received) = mpsc::channel();
         let worker = {
             let latest = latest.clone();
-            thread::spawn(move || serve(&server, &latest))
+            thread::spawn(move || serve(&server, &latest, &wake, |message| sent.send(message).unwrap()))
         };
+        let mut reader = std::io::BufReader::new(&client);
         let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(&client), &mut line).unwrap();
+        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
         assert_eq!(line, "{\"type\":\"state\"}\n");
+        let start = Instant::now();
+        publish(&latest, &clients, "{\"type\":\"state\",\"n\":2}".into());
+        line.clear();
+        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        assert_eq!(line, "{\"type\":\"state\",\"n\":2}\n");
+        assert!(start.elapsed() < Duration::from_millis(500));
+        (&client).write_all(b"{\"type\":\"screen\",\"name\":\"control-centre\"}\n").unwrap();
+        assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap()["name"], "control-centre");
+        drop(reader);
         drop(client);
         let start = Instant::now();
         while !worker.is_finished() {

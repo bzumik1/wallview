@@ -81,22 +81,27 @@ impl Detector {
 
 struct Nightfall {
     dark: bool,
+    light_since: Option<Instant>,
 }
 
 impl Nightfall {
     fn new() -> Nightfall {
-        Nightfall { dark: true }
+        Nightfall { dark: true, light_since: None }
     }
 
-    fn update(&mut self, dark: Option<bool>, lux: Option<f64>) -> bool {
-        match dark {
-            Some(true) => !std::mem::replace(&mut self.dark, true),
-            Some(false) => {
-                self.dark &= lux.is_none_or(|lux| lux <= LEAVE_LUX);
-                false
+    fn update(&mut self, dark: Option<bool>, lux: Option<f64>, now: Instant) -> bool {
+        match (dark, lux) {
+            (None, _) => self.light_since = None,
+            (Some(_), Some(lux)) if lux <= LEAVE_LUX => self.light_since = None,
+            (Some(dark), Some(_)) => {
+                let since = *self.light_since.get_or_insert(now);
+                if !dark && now.duration_since(since) >= LIGHT_HOLD {
+                    self.dark = false;
+                }
             }
-            None => false,
+            (Some(_), None) => {}
         }
+        dark == Some(true) && !std::mem::replace(&mut self.dark, true)
     }
 }
 
@@ -111,7 +116,10 @@ impl DarkRoom {
     }
 
     fn set(&self, dark: Option<bool>) {
-        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = dark;
+        let before = std::mem::replace(&mut *self.state.lock().unwrap_or_else(PoisonError::into_inner), dark);
+        if before != dark {
+            crate::push::notify();
+        }
     }
 }
 
@@ -124,9 +132,10 @@ pub fn run(device: Device) {
     let mut nightfall = Nightfall::new();
     loop {
         let lux = read(&device);
-        let dark = detector.update(lux, Instant::now());
+        let now = Instant::now();
+        let dark = detector.update(lux, now);
         device.dark_room.set(dark);
-        if nightfall.update(dark, lux) {
+        if nightfall.update(dark, lux, now) {
             device.brightness_control.clear_adjustment();
         }
         thread::sleep(TICK);
@@ -366,7 +375,7 @@ mod tests {
     fn nightfalls(periods: &[(Option<f64>, u64)]) -> Vec<usize> {
         let mut room = Room::new();
         let mut nightfall = Nightfall::new();
-        let mut count = |lux, seconds| (0..seconds).filter(|_| nightfall.update(room.after(1, lux), lux)).count();
+        let mut count = |lux, seconds| (0..seconds).filter(|_| nightfall.update(room.after(1, lux), lux, room.now)).count();
         periods.iter().map(|(lux, seconds)| count(*lux, *seconds)).collect()
     }
 
@@ -395,6 +404,21 @@ mod tests {
     fn night_does_not_fall_after_a_start_in_a_dark_room() {
         assert_eq!(nightfalls(&[(DARK, 600), (LIT, 600), (DARK, 600)]), [0, 0, 1]);
         assert_eq!(nightfalls(&[(None, 5), (DARK, 600)]), [0, 0]);
+    }
+
+    #[test]
+    fn night_does_not_fall_again_after_a_flash_of_light_at_night() {
+        for flash in 1..=5 {
+            assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (None, 60), (LIT, flash), (DARK, 600)]), [0, 1, 0, 0, 0], "{flash}");
+            assert_eq!(nightfalls(&[(LIT, flash), (DARK, 600)]), [0, 0], "{flash}");
+            assert_eq!(nightfalls(&[(DARK, 3), (LIT, flash), (DARK, 1), (LIT, flash), (DARK, 600)]), [0, 0, 0, 0, 0], "{flash}");
+        }
+    }
+
+    #[test]
+    fn night_falls_again_after_five_seconds_of_light() {
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (None, 60), (LIT, 6), (DARK, 600)]), [0, 1, 0, 0, 1]);
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (LIT, 6), (DARK, 600)]), [0, 1, 0, 1]);
     }
 
     #[test]

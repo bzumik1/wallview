@@ -1,5 +1,6 @@
 use std::fs;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ const SMOOTHING: f64 = 0.12;
 const HYSTERESIS: f64 = 0.03;
 const RAMP_STEP: f64 = 0.02;
 const DRAG_TIMEOUT: Duration = Duration::from_secs(1);
+const RAMP_PUSH_STEPS: u32 = 4;
 pub const DARK_LUX: f64 = 1.0;
 const BRIGHT_LUX: f64 = 300.0;
 pub const DEFAULT_MINIMUM: u32 = 5;
@@ -170,7 +172,6 @@ impl Level {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Set,
@@ -195,11 +196,53 @@ impl Backlight {
         percent_of_duty(duty, self.max_brightness)
     }
 
-    fn in_eight_bits(&self, duty: u32) -> u32 {
-        let max_brightness = self.max_brightness.max(1) as f64;
-        let eight_bits = (duty as f64 * 255.0 / max_brightness).round();
-        (eight_bits * max_brightness / 255.0).round() as u32
+    fn in_eight_bits(&self, duty: u32) -> RangeInclusive<u64> {
+        let max_brightness = u64::from(self.max_brightness.max(1));
+        let doubled = u64::from(duty) * 255 * 2;
+        (doubled + max_brightness - 1) / (max_brightness * 2)..=(doubled + max_brightness) / (max_brightness * 2)
     }
+
+    fn same_in_eight_bits(&self, one: u32, other: u32) -> bool {
+        let (one, other) = (self.in_eight_bits(one), self.in_eight_bits(other));
+        one.start() <= other.end() && other.start() <= one.end()
+    }
+}
+
+impl Curve {
+    pub fn key(self) -> &'static str {
+        match self {
+            Curve::Linear => "linear",
+            Curve::Perceptual => "perceptual",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Adjustment {
+    Up,
+    Down,
+    None,
+}
+
+impl Adjustment {
+    pub fn key(self) -> &'static str {
+        match self {
+            Adjustment::Up => "up",
+            Adjustment::Down => "down",
+            Adjustment::None => "none",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Facts {
+    pub brightness: u32,
+    pub auto: bool,
+    pub auto_level: Option<u32>,
+    pub adjustment: Adjustment,
+    pub minimum: u32,
+    pub maximum: u32,
+    pub curve: Curve,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -289,8 +332,11 @@ impl State {
     fn difference(&self, level: Level, automatic: f64, backlight: &Backlight) -> f64 {
         let wanted = level.duty(backlight.max_brightness);
         let plain = self.limited_duty(automatic, backlight);
-        let means_plain = |duty| backlight.percent(wanted) == backlight.percent(duty);
-        if means_plain(plain) || (matches!(level, Level::Duty(_)) && means_plain(backlight.in_eight_bits(plain))) {
+        let means_plain = match level {
+            Level::Percent(_) => backlight.percent(wanted) == backlight.percent(plain),
+            Level::Duty(_) => backlight.same_in_eight_bits(wanted, plain),
+        };
+        if means_plain {
             0.0
         } else {
             backlight.perceived(wanted) - automatic
@@ -319,6 +365,29 @@ impl State {
             Phase::End => self.drag = None,
         }
         self.goal(followed, backlight).map(|goal| self.limited_duty(goal, backlight))
+    }
+
+    fn facts(&self, backlight: &Backlight) -> Facts {
+        let followed = self.drag.map_or(self.followed, |drag| drag.followed);
+        let automatic = self.automatic(followed, backlight.curve).filter(|_| self.settings.auto);
+        let adjustment = match self.adjustment {
+            up if up > 0.0 => Adjustment::Up,
+            down if down < 0.0 => Adjustment::Down,
+            _ => Adjustment::None,
+        };
+        Facts {
+            brightness: backlight.percent(backlight.duty),
+            auto: self.settings.auto,
+            auto_level: automatic.map(|automatic| backlight.percent(self.limited_duty(automatic, backlight))),
+            adjustment,
+            minimum: self.settings.minimum,
+            maximum: self.settings.maximum,
+            curve: backlight.curve,
+        }
+    }
+
+    fn end_drag(&mut self) -> bool {
+        self.drag.take().is_some()
     }
 
     fn end_silent_drag(&mut self, now: Instant) {
@@ -367,6 +436,7 @@ impl State {
 struct Shared {
     state: Mutex<State>,
     store: Mutex<()>,
+    unsaved: AtomicBool,
     changes: AtomicU64,
 }
 
@@ -396,17 +466,36 @@ impl Brightness {
 
     fn changed(&self) {
         self.shared.changes.fetch_add(1, Ordering::SeqCst);
+        crate::push::notify();
+    }
+
+    pub fn backlight_changed(&self) {
+        self.changed();
+    }
+
+    pub fn facts(&self, backlight: &Backlight) -> Facts {
+        self.lock().facts(backlight)
+    }
+
+    pub fn end_drag(&self) {
+        if self.lock().end_drag() {
+            self.changed();
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.shared.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn persist(&self) {
+    pub fn persist(&self) {
         let _store = self.shared.store.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(error) = store(&self.settings()) {
-            crate::log_warning!("brightness: cannot store settings: {error}");
+        let stored = store(&self.settings());
+        if let Err(error) = &stored {
+            if !self.unsaved() {
+                crate::log_warning!("brightness: cannot store settings: {error}");
+            }
         }
+        self.shared.unsaved.store(stored.is_err(), Ordering::SeqCst);
     }
 
     fn update(&self, change: impl FnOnce(&mut State)) {
@@ -423,6 +512,20 @@ impl Brightness {
 
     pub fn set_auto(&self, auto: bool) {
         self.update(|state| state.set_auto(auto));
+    }
+
+    pub fn choose_auto(&self, auto: bool) -> bool {
+        let mut state = self.lock();
+        let before = state.settings;
+        state.set_auto(auto);
+        let changed = state.settings != before;
+        drop(state);
+        self.changed();
+        changed || self.unsaved()
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.shared.unsaved.load(Ordering::SeqCst)
     }
 
     pub fn set_minimum(&self, minimum: u32) {
@@ -467,6 +570,7 @@ pub fn run(device: Device) {
     let brightness = device.brightness_control.clone();
     let mut ticks = 0;
     let mut ramping = false;
+    let mut steps = 0;
     loop {
         let State { settings, followed, .. } = *brightness.lock();
         if !settings.auto {
@@ -484,6 +588,10 @@ pub fn run(device: Device) {
         let next = state.ramp(&device.backlight(), Instant::now());
         if let Some(duty) = next {
             device.write_brightness(duty);
+            steps = (steps + 1) % RAMP_PUSH_STEPS;
+            if steps == 0 {
+                crate::push::notify();
+            }
         }
         let dragging = state.drag.is_some();
         drop(state);
@@ -859,15 +967,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_limit_takes_the_light_within_the_hysteresis() {
+        let mut panel = Panel::new(1, 100, Curve::Perceptual, 50);
+        panel.room(52);
+        assert_eq!(panel.settle(), 50);
+        panel.state.set_minimum(2);
+        assert_eq!(panel.settle(), 52);
+    }
+
+    #[test]
     fn home_assistants_eight_bit_echo_of_plain_auto_ends_an_adjustment() {
-        for max_brightness in [255, 1000, MAX] {
+        for max_brightness in [100, 255, 1000, 1023, MAX, 4095] {
             let backlight = Backlight { on: true, duty: 1, max_brightness, curve: Curve::Linear };
             let state = Panel::at(25).state;
             for plain in duty_of_percent(5, max_brightness)..=max_brightness {
-                let echo = (plain as f64 * 255.0 / max_brightness as f64).round() / 255.0;
-                let echo = Level::Duty((echo * max_brightness as f64).round() as u32);
-                assert_eq!(state.difference(echo, backlight.perceived(plain), &backlight), 0.0, "{plain} of {max_brightness}");
+                let shown = plain as f64 * 255.0 / max_brightness as f64;
+                for eight_bits in [shown.round_ties_even(), shown.round()] {
+                    let echo = Level::Duty((eight_bits / 255.0 * max_brightness as f64).round() as u32);
+                    assert_eq!(state.difference(echo, backlight.perceived(plain), &backlight), 0.0, "{plain} of {max_brightness}");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn home_assistants_next_eight_bit_level_adjusts_plain_auto() {
+        let echo = |eight_bits: u32| Level::Duty((eight_bits as f64 / 255.0 * MAX as f64).round() as u32);
+        for (plain, shown) in [(25, 64), (40, 102), (70, 178)] {
+            for (eight_bits, effect) in [(shown - 1, "Auto (adjusted)"), (shown, "Auto"), (shown + 1, "Auto (adjusted)")] {
+                let mut panel = Panel::at(plain);
+                panel.request(echo(eight_bits), Phase::Set);
+                assert_eq!(panel.state.effect(), effect, "{eight_bits} at {plain} %");
+            }
+        }
+    }
+
+    #[test]
+    fn both_eight_bit_levels_around_an_exact_half_mean_plain_auto() {
+        let mut panel = Panel::at(50);
+        assert_eq!(panel.backlight.in_eight_bits(panel.backlight.duty), 127..=128);
+        for (eight_bits, effect) in [(126, "Auto (adjusted)"), (127, "Auto"), (128, "Auto"), (129, "Auto (adjusted)")] {
+            panel.request(Level::Duty((eight_bits as f64 / 255.0 * MAX as f64).round() as u32), Phase::Set);
+            assert_eq!(panel.state.effect(), effect, "{eight_bits}");
         }
     }
 
@@ -1140,6 +1281,36 @@ mod tests {
             brightness.follow(panel.light(30), &panel.backlight);
             assert_eq!((brightness.changes(), brightness.effect()), (changes, effect));
         }
+    }
+
+    #[test]
+    fn the_facts_carry_the_plain_automatic_level_frozen_during_a_drag_and_the_direction() {
+        let mut panel = Panel::new(5, 90, Curve::Linear, 25);
+        let facts = panel.state.facts(&panel.backlight);
+        assert_eq!(facts, Facts { brightness: 25, auto: true, auto_level: Some(25), adjustment: Adjustment::None, minimum: 5, maximum: 90, curve: Curve::Linear });
+        panel.drag(49);
+        panel.room(64);
+        let facts = panel.state.facts(&panel.backlight);
+        assert_eq!((facts.brightness, facts.auto_level, facts.adjustment), (49, Some(25), Adjustment::Up));
+        panel.after(100).end(16);
+        let facts = panel.state.facts(&panel.backlight);
+        assert_eq!((facts.brightness, facts.auto_level, facts.adjustment), (16, Some(64), Adjustment::Down));
+        panel.state.set_auto(false);
+        let facts = panel.state.facts(&panel.backlight);
+        assert_eq!((facts.auto, facts.auto_level, facts.adjustment), (false, None, Adjustment::None));
+        assert_eq!(Panel::before_the_first_reading(40).state.facts(&panel.backlight).auto_level, None);
+    }
+
+    #[test]
+    fn ending_a_drag_gives_the_run_loop_back_its_ramp() {
+        let mut panel = Panel::at(25);
+        panel.drag(36);
+        panel.room(49);
+        assert!(!panel.step());
+        assert!(panel.state.end_drag());
+        assert!(!panel.state.end_drag());
+        assert_eq!(panel.settle(), 64);
+        panel.assert_adjustment(36, 25);
     }
 
     #[test]
