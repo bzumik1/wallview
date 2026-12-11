@@ -18,6 +18,7 @@ ZERO = base64.b64encode(bytes(32)).decode()
 STUBS = os.environ["STUBS"]
 AGENT_LOG = os.environ["AGENT_LOG"]
 SWITCH = "/data/wallview/control-centre"
+STORAGE_READY = "/run/wallview/storage-ready"
 MUTE_FILE = "/data/wallview/microphone-mute"
 VOICE_FILE = "/data/wallview/voice"
 DISPLAY_FACTS = {"on", "dark_room", "brightness", "auto", "auto_level", "adjustment", "minimum", "maximum", "curve"}
@@ -124,6 +125,11 @@ class Ui:
         await self.until(lambda _: False, seconds)
         return self.state
 
+    async def measure_from_now(self):
+        await self.drain(0.3)
+        self.gaps.clear()
+        self.received = None
+
     def send(self, message):
         self.writer.write(json.dumps(message).encode() + b"\n")
 
@@ -155,6 +161,7 @@ class HomeAssistant:
         self.api = api
         self.keys = {entity.object_id: entity.key for entity in entities}
         self.states = {}
+        self.stops = 0
         api.subscribe_states(lambda state: self.states.__setitem__(state.key, state))
 
     def value(self, object_id):
@@ -206,7 +213,7 @@ async def connect(key):
         return 0
 
     async def stop(abort):
-        pass
+        home_assistant.stops += 1
 
     async def audio(data):
         pass
@@ -248,7 +255,8 @@ async def facts_and_gates(panel):
 
 
 async def bad_input(panel, home_assistant):
-    for message in [
+    logged = log_count("a set command was dropped")
+    for message in 2 * [
         {"type": "set", "control": "brightness", "value": 500, "phase": "end"},
         {"type": "set", "control": "brightness", "value": "50", "phase": "end"},
         {"type": "set", "control": "brightness", "value": 50},
@@ -260,7 +268,7 @@ async def bad_input(panel, home_assistant):
     ]:
         panel.send(message)
     await never("values of the wrong type or out of range change nothing", lambda: duty() != 666 or panel.state["voice"]["muted"], 1.0)
-    check("dropped commands are logged once a minute", log_count("a set command was dropped") == 1, log_count("a set command was dropped"))
+    check("each reason for a drop is logged once a minute", log_count("a set command was dropped") - logged == 5, log_count("a set command was dropped") - logged)
     panel.set("brightness", 45, "end")
     check("the connection stays open after them", await panel.until(lambda state: state["display"]["brightness"] == 45) is not None)
     broken = await Ui.open()
@@ -342,11 +350,11 @@ async def a_dead_client(panel, home_assistant):
     dead.connect(SOCKET)
     panel.set("auto_brightness", True)
     await home_assistant.until("plain Auto before the dead client", lambda: home_assistant.value("auto_brightness") is True and round(home_assistant.value("display_brightness") or 0) == 37, 10)
-    panel.gaps.clear()
-    reading = asyncio.ensure_future(panel.drain(24))
+    await panel.measure_from_now()
+    values = [20 + (step * 7) % 60 for step in range(8 * 20)]
+    reading = asyncio.ensure_future(panel.drain(len(values) / 8))
     marks = {}
     start = time.monotonic()
-    values = [20 + (step * 7) % 60 for step in range(8 * 20)]
     for step, value in enumerate(values):
         panel.set("volume", value, "drag")
         elapsed = time.monotonic() - start
@@ -405,6 +413,21 @@ async def screens_and_switch(panel, home_assistant):
     await home_assistant.until("the light back on", lambda: home_assistant.value("display") is True)
 
 
+async def mute_during_listen(panel, home_assistant, api):
+    home_assistant.select("voice_assistant", "Button only")
+    await home_assistant.until("Button only before a Listen run", lambda: home_assistant.value("voice_assistant") == "Button only")
+    stops = home_assistant.stops
+    api.button_command(home_assistant.keys["listen"])
+    await until("Listen opens the microphone", lambda: live_recorders(), 3)
+    panel.set("microphone_mute", True)
+    await until("a mute during a Listen run closes the microphone", lambda: not live_recorders(), 1)
+    await until("the Listen run is stopped", lambda: home_assistant.stops > stops, 2)
+    await never("the stopped run does not open it again", lambda: live_recorders(), 1.5)
+    panel.set("microphone_mute", False)
+    await home_assistant.until("unmuted after the Listen run", lambda: home_assistant.value("microphone_mute") is False)
+    await never("the unmute does not restart the run", lambda: live_recorders(), 1.5)
+
+
 async def microphone_mute(panel, home_assistant, api):
     home_assistant.select("voice_assistant", WAKE_WORD_IN_HA)
     await until("the wake word in Home Assistant opens the microphone", lambda: live_recorders(), 5)
@@ -413,7 +436,7 @@ async def microphone_mute(panel, home_assistant, api):
     await home_assistant.until("the Microphone mute switch turns on", lambda: home_assistant.value("microphone_mute") is True)
     await home_assistant.until("Voice status says Microphone off", lambda: home_assistant.value("voice_status") == "Microphone off")
     check("the mute is stored", read(MUTE_FILE) == "on", read(MUTE_FILE))
-    voice = (await panel.until(lambda state: state["voice"]["muted"]) or panel.state)["voice"]
+    voice = (await panel.until(lambda state: state["voice"]["muted"] and state["voice"]["mode"] == "wake-word") or panel.state)["voice"]
     check("the panel sees the mute and the mode is kept", (voice["muted"], voice["mode"], voice["status"]) == (True, "wake-word", "Microphone off"), voice)
     started = recorders_started()
     home_assistant.select("voice_assistant", "Button only")
@@ -444,6 +467,7 @@ async def run():
     await home_assistant_during_a_drag(panel, home_assistant)
     await a_dead_client(panel, home_assistant)
     await screens_and_switch(panel, home_assistant)
+    await mute_during_listen(panel, home_assistant, api)
     await microphone_mute(panel, home_assistant, api)
     panel.close()
     await api.disconnect()
@@ -466,8 +490,25 @@ async def restarted():
     await api.disconnect()
 
 
+async def storage_not_ready():
+    api, home_assistant = await connect(read(f"{STUBS}/key"))
+    check("the stored mute is off", read(MUTE_FILE) == "off", read(MUTE_FILE))
+    await home_assistant.until("before storage is ready the microphone counts as muted", lambda: home_assistant.value("microphone_mute") is True)
+    await home_assistant.until("and Voice status says Microphone off", lambda: home_assistant.value("voice_status") == "Microphone off")
+    started = recorders_started()
+    home_assistant.select("voice_assistant", WAKE_WORD_IN_HA)
+    await never("the wake word opens no microphone before storage is ready", lambda: recorders_started() != started, 2)
+    write(STORAGE_READY, "")
+    await home_assistant.until("once storage is ready the stored mute applies", lambda: home_assistant.value("microphone_mute") is False, 8)
+    await until("and the wake word opens the microphone", lambda: live_recorders(), 5)
+    check("the file is unchanged", read(MUTE_FILE) == "off", read(MUTE_FILE))
+    home_assistant.select("voice_assistant", "Off")
+    await until("Off closes it", lambda: not live_recorders(), 3)
+    await api.disconnect()
+
+
 if sys.argv[1] == "prepare":
     prepare()
 else:
-    asyncio.run(run() if sys.argv[1] == "run" else restarted())
+    asyncio.run({"run": run, "restarted": restarted, "storage-not-ready": storage_not_ready}[sys.argv[1]]())
     sys.exit(0 if all(results) else 1)

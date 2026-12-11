@@ -1010,14 +1010,10 @@ fn number_setting(key: u32, state: f32) -> Option<Setting> {
     }
 }
 
-pub fn handle_switch(device: &Device, data: &[u8], encrypted: bool) {
+pub fn handle_switch(device: &Device, data: &[u8]) {
     let Ok(command) = SwitchCommandRequest::decode(data) else {
         return;
     };
-    if command.key == MICROPHONE_MUTE && !encrypted {
-        crate::log_notice!("voice: Microphone mute ignored on a connection without encryption");
-        return;
-    }
     if let Some(setting) = switch_setting(command.key, command.state) {
         settings::apply(device, setting, Phase::Set);
         return;

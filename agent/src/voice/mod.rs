@@ -15,6 +15,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
 use std::time::Instant;
 use prost::Message;
 
@@ -215,6 +216,13 @@ fn parse_mute(read: io::Result<String>) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MuteFile {
+    Unread,
+    Chosen,
+    Read,
+}
+
 #[derive(Default)]
 struct Presses {
     count: u64,
@@ -228,7 +236,7 @@ struct Shared {
     mixer: Mutex<()>,
     muted: AtomicBool,
     mutings: AtomicU64,
-    mute_gate: Mutex<()>,
+    mute_gate: Mutex<MuteFile>,
     mute_store: Mutex<()>,
     mute_unsaved: AtomicBool,
     panel_wake_word: OnceLock<bool>,
@@ -247,10 +255,32 @@ pub struct Voice {
 impl Voice {
     pub fn load() -> Self {
         let settings = fs::read_to_string(SETTINGS_FILE).map_or_else(|_| Settings::default(), |text| parse_settings(&text));
+        if !storage::ready() {
+            crate::log_notice!("voice: the microphone counts as muted until storage is ready");
+            let voice = Voice::new(settings, true, MuteFile::Unread);
+            let waiting = voice.clone();
+            let spawned = thread::Builder::new().name("voice-mute".into()).spawn(move || {
+                storage::wait_until_ready("voice: the microphone mute");
+                waiting.storage_ready(fs::read_to_string(MUTE_FILE));
+            });
+            if let Err(error) = spawned {
+                crate::log_warning!("voice: cannot wait for storage, the microphone stays muted: {error}");
+            }
+            return voice;
+        }
         let muted = parse_mute(fs::read_to_string(MUTE_FILE));
         if muted {
             crate::log_info!("voice: the microphone is muted");
         }
+        Voice::new(settings, muted, MuteFile::Read)
+    }
+
+    #[cfg(test)]
+    fn unmuted() -> Self {
+        Voice::new(Settings::default(), false, MuteFile::Read)
+    }
+
+    fn new(settings: Settings, muted: bool, file: MuteFile) -> Self {
         Voice {
             shared: Arc::new(Shared {
                 settings: Mutex::new(settings.clone()),
@@ -258,7 +288,7 @@ impl Voice {
                 mixer: Mutex::new(()),
                 muted: AtomicBool::new(muted),
                 mutings: AtomicU64::new(0),
-                mute_gate: Mutex::new(()),
+                mute_gate: Mutex::new(file),
                 mute_store: Mutex::new(()),
                 mute_unsaved: AtomicBool::new(false),
                 panel_wake_word: OnceLock::new(),
@@ -301,25 +331,60 @@ impl Voice {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        let gate = self.shared.mute_gate.lock().unwrap();
+        if self.choose_mute(muted) {
+            self.store_mute();
+        }
+        self.changed();
+    }
+
+    pub fn choose_mute(&self, muted: bool) -> bool {
+        let mut gate = self.shared.mute_gate.lock().unwrap();
         let changed = self.shared.muted.swap(muted, Ordering::SeqCst) != muted;
         if changed && muted {
             self.shared.mutings.fetch_add(1, Ordering::SeqCst);
         }
+        let chosen_first = *gate == MuteFile::Unread;
+        if chosen_first {
+            *gate = MuteFile::Chosen;
+        }
         drop(gate);
         if changed {
             crate::log_info!("voice: microphone {}", if muted { "muted" } else { "unmuted" });
+            self.changed();
         }
+        changed || chosen_first || self.shared.mute_unsaved.load(Ordering::SeqCst)
+    }
+
+    pub fn store_mute(&self) {
         let store = self.shared.mute_store.lock().unwrap();
-        if changed || self.shared.mute_unsaved.load(Ordering::SeqCst) {
-            let muted = self.muted();
-            let stored = storage::write_durably(MUTE_FILE, if muted { b"on\n" } else { b"off\n" });
+        let unsaved = if *self.shared.mute_gate.lock().unwrap() == MuteFile::Read {
+            let stored = storage::write_durably(MUTE_FILE, if self.muted() { b"on\n" } else { b"off\n" });
             if let Err(error) = &stored {
                 crate::log_warning!("voice: cannot store the microphone mute: {error}");
             }
-            self.shared.mute_unsaved.store(stored.is_err(), Ordering::SeqCst);
-        }
+            stored.is_err()
+        } else {
+            true
+        };
+        let was_unsaved = self.shared.mute_unsaved.swap(unsaved, Ordering::SeqCst);
         drop(store);
+        if was_unsaved != unsaved {
+            self.changed();
+        }
+    }
+
+    fn storage_ready(&self, read: io::Result<String>) {
+        let mut gate = self.shared.mute_gate.lock().unwrap();
+        let file = std::mem::replace(&mut *gate, MuteFile::Read);
+        if file == MuteFile::Unread {
+            let muted = parse_mute(read);
+            self.shared.muted.store(muted, Ordering::SeqCst);
+            crate::log_info!("voice: storage is ready, the microphone is {}", if muted { "muted" } else { "unmuted" });
+        }
+        drop(gate);
+        if file == MuteFile::Chosen {
+            self.store_mute();
+        }
         self.changed();
     }
 
@@ -671,6 +736,35 @@ mod tests {
     }
 
     #[test]
+    fn the_microphone_counts_as_muted_until_storage_is_ready_and_then_follows_the_file() {
+        let after_storage = |read: io::Result<String>| {
+            let voice = Voice::new(Settings::default(), true, MuteFile::Unread);
+            assert!(voice.muted());
+            assert_eq!(voice.status(), STATUS_MUTED);
+            voice.storage_ready(read);
+            voice.muted()
+        };
+        assert!(!after_storage(Err(io::Error::from(io::ErrorKind::NotFound))));
+        assert!(!after_storage(Ok("off\n".into())));
+        assert!(after_storage(Ok("on\n".into())));
+        assert!(after_storage(Err(io::Error::from(io::ErrorKind::PermissionDenied))));
+    }
+
+    #[test]
+    fn a_mute_chosen_before_storage_is_ready_wins_over_the_file() {
+        for (chosen, file) in [(true, "off\n"), (false, "on\n")] {
+            let voice = Voice::new(Settings::default(), true, MuteFile::Unread);
+            let changes = voice.changes();
+            voice.set_muted(chosen);
+            assert_eq!(voice.muted(), chosen);
+            assert!(voice.shared.mute_unsaved.load(Ordering::SeqCst));
+            voice.storage_ready(Ok(file.into()));
+            assert_eq!(voice.muted(), chosen);
+            assert!(voice.changes() > changes);
+        }
+    }
+
+    #[test]
     fn follow_up_defaults_to_off() {
         assert!(!Settings::default().follow_up);
         assert!(!parse_settings("version=3\nmode=button\nwake-sound=on\n").follow_up);
@@ -737,7 +831,7 @@ mod tests {
 
     #[test]
     fn a_press_without_a_session_is_refused_and_one_after_the_last_look_is_seen_at_close() {
-        let voice = Voice::load();
+        let voice = Voice::unmuted();
         assert!(!voice.request_listen());
         let seen = voice.open_session();
         assert_eq!(seen, 1);

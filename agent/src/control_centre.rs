@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -120,12 +121,14 @@ pub enum Act {
     Apply(Command),
     StoreVolume,
     EndBrightnessDrag,
+    StoreMute,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Screen {
     open: bool,
     closed_at: Option<Instant>,
+    left: bool,
 }
 
 #[derive(Default)]
@@ -178,8 +181,16 @@ impl ControlCentre {
         }
     }
 
-    pub fn left(&mut self, client: u64) -> Vec<Act> {
-        self.screens.remove(&client);
+    pub fn left(&mut self, client: u64, now: Instant) -> Vec<Act> {
+        let screen = self.screens.entry(client).or_default();
+        if screen.open {
+            screen.open = false;
+            screen.closed_at = Some(now);
+        }
+        screen.left = true;
+        for slot in self.slots.values_mut() {
+            slot.queue.retain(|(owner, command)| *owner != client || command.phase == Phase::End);
+        }
         self.end_drags_of(client)
     }
 
@@ -199,27 +210,18 @@ impl ControlCentre {
         acts
     }
 
-    fn accepts(&self, client: u64, command: &Command, now: Instant) -> bool {
-        let screen = self.screens.get(&client).copied().unwrap_or_default();
-        let ending = command.phase == Phase::End && screen.closed_at.is_some_and(|closed_at| now.duration_since(closed_at) < END_GRACE);
-        screen.open || ending
-    }
-
     pub fn set(&mut self, client: u64, command: Command, gate: Gate, now: Instant) -> Result<Vec<Act>, &'static str> {
-        if !self.accepts(client, &command, now) {
+        if self.screens.get(&client).is_some_and(|screen| screen.left) {
             return Err("the control centre is not shown");
         }
-        if !gate.provisioned {
-            return Err("no API key is provisioned");
-        }
-        if !gate.enabled {
-            return Err("the control centre is switched off");
-        }
+        check(&self.screens, client, &command, gate, now)?;
         let control = Control::of(command.setting);
-        if control == Control::Brightness && !gate.lit {
-            return Err("the display is off");
-        }
         let slot = self.slots.entry(control).or_default();
+        if command.setting == Setting::MicrophoneMute(true) {
+            slot.queue.clear();
+            slot.applied_at = Some(now);
+            return Ok(self.applied(client, command, now));
+        }
         if slot.queue.is_empty() && slot.ready(control, now) {
             slot.applied_at = Some(now);
             return Ok(self.applied(client, command, now));
@@ -239,14 +241,22 @@ impl ControlCentre {
         vec![Act::Apply(command)]
     }
 
-    pub fn due(&mut self, now: Instant) -> Vec<Act> {
+    pub fn due(&mut self, now: Instant, gate: impl Fn() -> Gate) -> (Vec<Act>, Vec<&'static str>) {
         let mut acts = Vec::new();
+        let mut dropped = Vec::new();
         let mut ready = Vec::new();
         for (control, slot) in &mut self.slots {
-            if slot.ready(*control, now) {
-                if let Some(queued) = slot.queue.pop_front() {
-                    slot.applied_at = Some(now);
-                    ready.push(queued);
+            if !slot.ready(*control, now) {
+                continue;
+            }
+            while let Some((client, command)) = slot.queue.pop_front() {
+                match check(&self.screens, client, &command, gate(), now) {
+                    Ok(()) => {
+                        slot.applied_at = Some(now);
+                        ready.push((client, command));
+                        break;
+                    }
+                    Err(reason) => dropped.push(reason),
                 }
             }
         }
@@ -257,7 +267,8 @@ impl ControlCentre {
             self.volume_drag = None;
             acts.push(Act::StoreVolume);
         }
-        acts
+        self.screens.retain(|_, screen| !screen.left || screen.closed_at.is_some_and(|closed_at| now.duration_since(closed_at) < END_GRACE));
+        (acts, dropped)
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -267,19 +278,45 @@ impl ControlCentre {
     }
 }
 
+fn check(screens: &HashMap<u64, Screen>, client: u64, command: &Command, gate: Gate, now: Instant) -> Result<(), &'static str> {
+    let screen = screens.get(&client).copied().unwrap_or_default();
+    let ending = command.phase == Phase::End && screen.closed_at.is_some_and(|closed_at| now.duration_since(closed_at) < END_GRACE);
+    if !screen.open && !ending {
+        return Err("the control centre is not shown");
+    }
+    if !gate.provisioned {
+        return Err("no API key is provisioned");
+    }
+    if !gate.enabled {
+        return Err("the control centre is switched off");
+    }
+    if Control::of(command.setting) == Control::Brightness && !gate.lit {
+        return Err("the display is off");
+    }
+    Ok(())
+}
+
 pub enum Event {
     Message(u64, Value),
     Left(u64),
 }
 
+#[derive(Default)]
 struct Throttle {
-    logged_at: Option<Instant>,
+    logged_at: HashMap<&'static str, Instant>,
 }
 
 impl Throttle {
-    fn log(&mut self, reason: &str, now: Instant) {
-        if self.logged_at.is_none_or(|logged_at| now.duration_since(logged_at) >= LOG_EVERY) {
-            self.logged_at = Some(now);
+    fn due(&mut self, reason: &'static str, now: Instant) -> bool {
+        let due = self.logged_at.get(reason).is_none_or(|logged_at| now.duration_since(*logged_at) >= LOG_EVERY);
+        if due {
+            self.logged_at.insert(reason, now);
+        }
+        due
+    }
+
+    fn log(&mut self, reason: &'static str, now: Instant) {
+        if self.due(reason, now) {
             crate::log_notice!("ui: a set command was dropped: {reason}");
         }
     }
@@ -289,18 +326,61 @@ fn enabled() -> bool {
     fs::read_to_string(SWITCH_FILE).map_or(true, |text| text.trim() != "off")
 }
 
-fn act(device: &Device, act: Act) {
+fn act(device: &Device, slow: &Sender<Act>, act: Act) {
     match act {
         Act::Apply(Command { setting: Setting::Brightness(_), .. }) if !device.backlight_on() => {}
+        Act::Apply(Command { setting: Setting::MicrophoneMute(muted), .. }) => {
+            if device.voice.choose_mute(muted) {
+                let _ = slow.send(Act::StoreMute);
+            }
+        }
+        Act::Apply(command @ Command { setting: Setting::Brightness(_) | Setting::Display(_), .. }) => settings::apply(device, command.setting, command.phase),
+        Act::EndBrightnessDrag => device.brightness_control.end_drag(),
+        Act::Apply(_) | Act::StoreVolume | Act::StoreMute => {
+            let _ = slow.send(act);
+        }
+    }
+}
+
+fn act_slowly(device: &Device, act: Act) {
+    match act {
         Act::Apply(command) => settings::apply(device, command.setting, command.phase),
         Act::StoreVolume => device.voice.store_volume(),
+        Act::StoreMute => device.voice.store_mute(),
         Act::EndBrightnessDrag => device.brightness_control.end_drag(),
     }
 }
 
+fn newest_volume_drag(batch: Vec<Act>) -> Vec<Act> {
+    let volume = |act: &Act| matches!(act, Act::Apply(Command { setting: Setting::Volume(_), .. }));
+    let last_volume = batch.iter().rposition(volume);
+    batch
+        .into_iter()
+        .enumerate()
+        .filter(|(index, act)| !matches!(act, Act::Apply(Command { setting: Setting::Volume(_), phase: Phase::Drag })) || Some(*index) == last_volume)
+        .map(|(_, act)| act)
+        .collect()
+}
+
+fn run_slowly(device: Device, acts: Receiver<Act>) {
+    while let Ok(first) = acts.recv() {
+        let batch: Vec<Act> = std::iter::once(first).chain(acts.try_iter()).collect();
+        for planned in newest_volume_drag(batch) {
+            act_slowly(&device, planned);
+        }
+    }
+}
+
 pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
+    let (slow, slow_acts) = mpsc::channel();
+    let slow_device = device.clone();
+    if let Err(error) = thread::Builder::new().name("ui-settings-io".into()).spawn(move || run_slowly(slow_device, slow_acts)) {
+        crate::log_warning!("ui: cannot start a thread: {error}");
+        return;
+    }
     let mut centre = ControlCentre::default();
-    let mut throttle = Throttle { logged_at: None };
+    let mut throttle = Throttle::default();
+    let gate = || Gate { provisioned: keys.current().is_some(), enabled: enabled(), lit: device.backlight_on() };
     loop {
         let timeout = centre.deadline().map_or(IDLE, |deadline| deadline.saturating_duration_since(Instant::now()));
         let event = match events.recv_timeout(timeout) {
@@ -311,24 +391,25 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
         let now = Instant::now();
         let acts = match event {
             None => Vec::new(),
-            Some(Event::Left(client)) => centre.left(client),
+            Some(Event::Left(client)) => centre.left(client, now),
             Some(Event::Message(client, message)) => match message.get("type").and_then(Value::as_str) {
                 Some("screen") => centre.screen(client, message.get("name").and_then(Value::as_str).unwrap_or_default(), now),
-                Some("set") => {
-                    let gate = || Gate { provisioned: keys.current().is_some(), enabled: enabled(), lit: device.backlight_on() };
-                    match parse(&message).and_then(|command| centre.set(client, command, gate(), now)) {
-                        Ok(acts) => acts,
-                        Err(reason) => {
-                            throttle.log(reason, now);
-                            Vec::new()
-                        }
+                Some("set") => match parse(&message).and_then(|command| centre.set(client, command, gate(), now)) {
+                    Ok(acts) => acts,
+                    Err(reason) => {
+                        throttle.log(reason, now);
+                        Vec::new()
                     }
-                }
+                },
                 _ => Vec::new(),
             },
         };
-        for planned in acts.into_iter().chain(centre.due(Instant::now())) {
-            act(&device, planned);
+        let (due, dropped) = centre.due(Instant::now(), gate);
+        for reason in dropped {
+            throttle.log(reason, now);
+        }
+        for planned in acts.into_iter().chain(due) {
+            act(&device, &slow, planned);
         }
     }
 }
@@ -451,12 +532,12 @@ mod tests {
         centre.set(1, brightness(40, Phase::Drag), OPEN, now).unwrap();
         centre.set(1, volume(40, Phase::Drag), OPEN, now).unwrap();
         assert!(centre.screen(1, SCREEN, now).is_empty());
-        assert!(centre.left(2).is_empty());
+        assert!(centre.left(2, now).is_empty());
         assert_eq!(centre.screen(1, "dashboard", now), [Act::StoreVolume, Act::EndBrightnessDrag]);
         assert!(centre.screen(1, "info", now).is_empty());
         let mut centre = opened(now);
         centre.set(1, volume(40, Phase::Drag), OPEN, now).unwrap();
-        assert_eq!(centre.left(1), [Act::StoreVolume]);
+        assert_eq!(centre.left(1, now), [Act::StoreVolume]);
         assert!(centre.set(1, volume(40, Phase::End), OPEN, now).is_err());
     }
 
@@ -468,9 +549,9 @@ mod tests {
         let next = now + Duration::from_millis(500);
         centre.set(1, volume(50, Phase::Drag), OPEN, next).unwrap();
         assert_eq!(centre.deadline(), Some(next + VOLUME_DRAG_TIMEOUT));
-        assert!(centre.due(next + Duration::from_millis(999)).is_empty());
-        assert_eq!(centre.due(next + VOLUME_DRAG_TIMEOUT), [Act::StoreVolume]);
-        assert!(centre.due(next + VOLUME_DRAG_TIMEOUT * 2).is_empty());
+        assert!(centre.due(next + Duration::from_millis(999), || OPEN).0.is_empty());
+        assert_eq!(centre.due(next + VOLUME_DRAG_TIMEOUT, || OPEN).0, [Act::StoreVolume]);
+        assert!(centre.due(next + VOLUME_DRAG_TIMEOUT * 2, || OPEN).0.is_empty());
         assert_eq!(centre.deadline(), None);
         centre.set(1, volume(60, Phase::Drag), OPEN, next + VOLUME_DRAG_TIMEOUT * 2).unwrap();
         centre.set(1, volume(60, Phase::End), OPEN, next + VOLUME_DRAG_TIMEOUT * 3).unwrap();
@@ -489,10 +570,10 @@ mod tests {
         assert_eq!(applied(centre.set(1, brightness(30, Phase::Drag), OPEN, now)), [Act::Apply(brightness(30, Phase::Drag))]);
         assert!(centre.set(1, brightness(31, Phase::Drag), OPEN, now + Duration::from_millis(20)).unwrap().is_empty());
         assert_eq!(centre.deadline(), Some(now + Duration::from_micros(33_333)));
-        assert_eq!(centre.due(now + Duration::from_millis(34)), [Act::Apply(brightness(31, Phase::Drag))]);
-        assert!(centre.due(now + gap - Duration::from_millis(1)).is_empty());
-        assert_eq!(centre.due(now + gap), [Act::Apply(volume(19, Phase::Drag))]);
-        assert!(centre.due(now + gap * 2).is_empty());
+        assert_eq!(centre.due(now + Duration::from_millis(34), || OPEN).0, [Act::Apply(brightness(31, Phase::Drag))]);
+        assert!(centre.due(now + gap - Duration::from_millis(1), || OPEN).0.is_empty());
+        assert_eq!(centre.due(now + gap, || OPEN).0, [Act::Apply(volume(19, Phase::Drag))]);
+        assert!(centre.due(now + gap * 2, || OPEN).0.is_empty());
     }
 
     #[test]
@@ -504,11 +585,11 @@ mod tests {
         centre.set(1, volume(20, Phase::End), OPEN, now).unwrap();
         centre.set(1, volume(30, Phase::Drag), OPEN, now).unwrap();
         centre.set(1, volume(40, Phase::Drag), OPEN, now).unwrap();
-        assert_eq!(centre.due(now + gap), [Act::Apply(volume(20, Phase::End))]);
-        assert_eq!(centre.due(now + gap * 2), [Act::Apply(volume(40, Phase::Drag))]);
+        assert_eq!(centre.due(now + gap, || OPEN).0, [Act::Apply(volume(20, Phase::End))]);
+        assert_eq!(centre.due(now + gap * 2, || OPEN).0, [Act::Apply(volume(40, Phase::Drag))]);
         centre.set(1, volume(50, Phase::Drag), OPEN, now + gap * 2).unwrap();
         centre.set(1, volume(60, Phase::End), OPEN, now + gap * 2).unwrap();
-        assert_eq!(centre.due(now + gap * 3), [Act::Apply(volume(60, Phase::End))]);
+        assert_eq!(centre.due(now + gap * 3, || OPEN).0, [Act::Apply(volume(60, Phase::End))]);
         centre.screen(1, "dashboard", now + gap * 3);
         centre.set(1, volume(70, Phase::Drag), OPEN, now + gap * 3).unwrap_err();
     }
@@ -520,28 +601,112 @@ mod tests {
         centre.set(1, volume(10, Phase::Drag), OPEN, now).unwrap();
         centre.set(1, volume(20, Phase::Drag), OPEN, now).unwrap();
         assert_eq!(centre.screen(1, "dashboard", now), [Act::StoreVolume]);
-        assert!(centre.due(now + Duration::from_secs(1)).is_empty());
+        assert!(centre.due(now + Duration::from_secs(1), || OPEN).0.is_empty());
         let mut centre = opened(now);
         centre.set(1, volume(10, Phase::Drag), OPEN, now).unwrap();
         centre.set(1, volume(20, Phase::End), OPEN, now).unwrap();
-        centre.left(1);
-        assert_eq!(centre.due(now + Duration::from_secs(1)), [Act::Apply(volume(20, Phase::End))]);
+        centre.left(1, now);
+        assert_eq!(centre.due(now + Duration::from_millis(125), || OPEN).0, [Act::Apply(volume(20, Phase::End))]);
+        let mut centre = opened(now);
+        centre.set(1, volume(10, Phase::Drag), OPEN, now).unwrap();
+        centre.set(1, volume(20, Phase::End), OPEN, now).unwrap();
+        centre.left(1, now);
+        assert_eq!(centre.due(now + END_GRACE, || OPEN), (vec![], vec!["the control centre is not shown"]));
+    }
+
+    #[test]
+    fn a_client_that_leaves_loses_its_queued_toggles() {
+        let now = Instant::now();
+        let mut centre = opened(now);
+        centre.screen(2, SCREEN, now);
+        let auto = |on| command(Setting::AutoBrightness(on), Phase::Set);
+        let mode = |mode| command(Setting::VoiceMode(mode), Phase::Set);
+        centre.set(2, auto(true), OPEN, now).unwrap();
+        centre.set(1, auto(false), OPEN, now).unwrap();
+        centre.set(2, mode(Mode::Button), OPEN, now).unwrap();
+        centre.set(1, mode(Mode::Off), OPEN, now).unwrap();
+        assert!(centre.left(1, now).is_empty());
+        assert_eq!(centre.due(now + Duration::from_secs(1), || OPEN), (vec![], vec![]));
+        assert_eq!(centre.deadline(), None);
+    }
+
+    #[test]
+    fn a_queued_command_is_checked_again_when_it_is_due() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(500);
+        let auto = |on| command(Setting::AutoBrightness(on), Phase::Set);
+        for (gate, reason) in [
+            (Gate { enabled: false, ..OPEN }, "the control centre is switched off"),
+            (Gate { provisioned: false, ..OPEN }, "no API key is provisioned"),
+        ] {
+            let mut centre = opened(now);
+            centre.set(1, auto(true), OPEN, now).unwrap();
+            centre.set(1, auto(false), OPEN, now).unwrap();
+            assert_eq!(centre.due(later, || gate), (vec![], vec![reason]));
+            assert_eq!(centre.deadline(), None);
+        }
+        let mut centre = opened(now);
+        centre.set(1, brightness(30, Phase::Drag), OPEN, now).unwrap();
+        centre.set(1, brightness(40, Phase::End), OPEN, now).unwrap();
+        assert_eq!(centre.due(later, || Gate { lit: false, ..OPEN }), (vec![], vec!["the display is off"]));
+        let mut centre = opened(now);
+        centre.set(1, auto(true), OPEN, now).unwrap();
+        centre.set(1, auto(false), OPEN, now).unwrap();
+        centre.screen(1, "dashboard", now);
+        assert_eq!(centre.due(later, || OPEN), (vec![], vec!["the control centre is not shown"]));
     }
 
     #[test]
     fn toggles_go_at_most_twice_a_second_and_the_last_value_wins() {
         let now = Instant::now();
         let mut centre = opened(now);
+        let on = command(Setting::AutoBrightness(true), Phase::Set);
+        let off = command(Setting::AutoBrightness(false), Phase::Set);
+        assert_eq!(applied(centre.set(1, on, OPEN, now)), [Act::Apply(on)]);
+        assert!(centre.set(1, off, OPEN, now).unwrap().is_empty());
+        assert!(centre.set(1, on, OPEN, now).unwrap().is_empty());
+        assert!(centre.due(now + Duration::from_millis(499), || OPEN).0.is_empty());
+        assert_eq!(centre.due(now + Duration::from_millis(500), || OPEN).0, [Act::Apply(on)]);
+        assert!(centre.due(now + Duration::from_secs(2), || OPEN).0.is_empty());
+        let mode = command(Setting::VoiceMode(Mode::Off), Phase::Set);
+        assert_eq!(applied(centre.set(1, mode, OPEN, now)), [Act::Apply(mode)]);
+    }
+
+    #[test]
+    fn a_mute_is_applied_at_once_and_drops_a_queued_unmute() {
+        let now = Instant::now();
+        let mut centre = opened(now);
         let on = command(Setting::MicrophoneMute(true), Phase::Set);
         let off = command(Setting::MicrophoneMute(false), Phase::Set);
         assert_eq!(applied(centre.set(1, on, OPEN, now)), [Act::Apply(on)]);
         assert!(centre.set(1, off, OPEN, now).unwrap().is_empty());
-        assert!(centre.set(1, on, OPEN, now).unwrap().is_empty());
-        assert!(centre.due(now + Duration::from_millis(499)).is_empty());
-        assert_eq!(centre.due(now + Duration::from_millis(500)), [Act::Apply(on)]);
-        assert!(centre.due(now + Duration::from_secs(2)).is_empty());
-        let auto = command(Setting::AutoBrightness(true), Phase::Set);
-        assert_eq!(applied(centre.set(1, auto, OPEN, now)), [Act::Apply(auto)]);
+        let soon = now + Duration::from_millis(10);
+        assert_eq!(applied(centre.set(1, on, OPEN, soon)), [Act::Apply(on)]);
+        assert_eq!(centre.deadline(), None);
+        assert!(centre.set(1, off, OPEN, soon).unwrap().is_empty());
+        assert!(centre.due(now + Duration::from_millis(500), || OPEN).0.is_empty());
+        assert_eq!(centre.due(soon + Duration::from_millis(500), || OPEN).0, [Act::Apply(off)]);
+    }
+
+    #[test]
+    fn the_slow_worker_applies_only_the_newest_volume_drag_of_a_batch() {
+        let drag = |value| Act::Apply(volume(value, Phase::Drag));
+        let end = Act::Apply(volume(20, Phase::End));
+        let auto = Act::Apply(command(Setting::AutoBrightness(true), Phase::Set));
+        assert_eq!(newest_volume_drag(vec![drag(10), auto, drag(20), Act::StoreMute, drag(30)]), [auto, Act::StoreMute, drag(30)]);
+        assert_eq!(newest_volume_drag(vec![drag(10), end, Act::StoreVolume]), [end, Act::StoreVolume]);
+        assert_eq!(newest_volume_drag(vec![end, drag(30)]), [end, drag(30)]);
+        assert!(newest_volume_drag(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn each_reason_for_a_drop_is_logged_once_a_minute() {
+        let now = Instant::now();
+        let mut throttle = Throttle::default();
+        assert!(throttle.due("the display is off", now));
+        assert!(throttle.due("a value is out of range", now));
+        assert!(!throttle.due("the display is off", now + Duration::from_secs(59)));
+        assert!(throttle.due("the display is off", now + LOG_EVERY));
     }
 
     #[test]
@@ -551,8 +716,8 @@ mod tests {
         centre.screen(2, SCREEN, now);
         centre.set(1, volume(10, Phase::Drag), OPEN, now).unwrap();
         assert!(centre.set(2, volume(90, Phase::Drag), OPEN, now).unwrap().is_empty());
-        assert_eq!(centre.left(1), [Act::StoreVolume]);
-        assert_eq!(centre.due(now + Duration::from_millis(125)), [Act::Apply(volume(90, Phase::Drag))]);
+        assert_eq!(centre.left(1, now), [Act::StoreVolume]);
+        assert_eq!(centre.due(now + Duration::from_millis(125), || OPEN).0, [Act::Apply(volume(90, Phase::Drag))]);
         assert_eq!(centre.screen(2, "dashboard", now), [Act::StoreVolume]);
     }
 }

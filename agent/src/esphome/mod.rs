@@ -877,7 +877,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 sender.send(state_type, &state)?;
             }
         }
-        SWITCH_COMMAND_REQUEST => entities::handle_switch(device, data, key_session.key.is_some()),
+        SWITCH_COMMAND_REQUEST => entities::handle_switch(device, data),
         SUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST => {
             if device.bluetooth.proxy_enabled() && subscriptions.advertisements.is_none() {
                 subscriptions.advertisements = Some(device.bluetooth.subscribe());
