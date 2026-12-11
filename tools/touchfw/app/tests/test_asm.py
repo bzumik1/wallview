@@ -111,7 +111,7 @@ TICK = 0x20000AA0
 TIMER_STATUS = 0x40000202
 AFE_IRQ_STATUS = 0x40001084
 TICK_CYCLES = {"feed": 27, "stopped": 25, "full": 19}
-AFE_CYCLES = {"asleep": 21, "window": 33, "elsewhere": 26}
+AFE_CYCLES = {"asleep": 25, "window": 25, "elsewhere": 24}
 WAIT_LOOP_WFI, WAIT_LOOP_LOAD, WAIT_LOOP_BRANCH = 0xC24E, 0xC250, 0xC272
 STACKED_PC = 24
 I2C_FLASH_WINDOWS = (0x1DC0, 0x2000)
@@ -1070,7 +1070,7 @@ class TargetAsm(unittest.TestCase):
                 t.set_io(AFE_IRQ_STATUS, status, 2)
                 t.put(stacked, struct.pack("<I", pc))
                 got, seen = self.accesses_of("irq3_afe")
-                frame = [("read", stacked, 4)] + [("write", stacked, 4)] * (path == "window")
+                frame = [("read", stacked, 4)] + [("write", stacked, 4)] * (path != "elsewhere")
                 self.assertEqual((t.io(AFE_IRQ_STATUS, 2), seen, [name for name, _, _ in t.calls], got["cycles"]),
                                  (status | 0x80, frame + [("read", AFE_IRQ_STATUS, 2), ("write", AFE_IRQ_STATUS, 2)],
                                   ["rom_irq3_line_done"], AFE_CYCLES[path]), (hex(status), hex(pc)))
