@@ -242,7 +242,7 @@ struct Shared {
     mute_store: Mutex<Option<Instant>>,
     mute_unsaved: AtomicBool,
     settings_unsaved: AtomicBool,
-    outside_choices: AtomicU64,
+    outside_choices: Mutex<u64>,
     panel_wake_word: OnceLock<bool>,
     status: Mutex<&'static str>,
     changes: AtomicU64,
@@ -296,7 +296,7 @@ impl Voice {
                 mute_store: Mutex::new(None),
                 mute_unsaved: AtomicBool::new(false),
                 settings_unsaved: AtomicBool::new(false),
-                outside_choices: AtomicU64::new(0),
+                outside_choices: Mutex::new(0),
                 panel_wake_word: OnceLock::new(),
                 status: Mutex::new(STATUS_DISCONNECTED),
                 changes: AtomicU64::new(0),
@@ -333,7 +333,18 @@ impl Voice {
     }
 
     pub fn outside_choices(&self) -> u64 {
-        self.shared.outside_choices.load(Ordering::SeqCst)
+        *self.shared.outside_choices.lock().unwrap()
+    }
+
+    pub fn choose_unless_overtaken<T>(&self, seen: u64, choose: impl FnOnce(&Voice) -> T) -> Option<T> {
+        let choices = self.shared.outside_choices.lock().unwrap();
+        (*choices == seen).then(|| choose(self))
+    }
+
+    fn choose_from_outside<T>(&self, choose: impl FnOnce(&Voice) -> T) -> T {
+        let mut choices = self.shared.outside_choices.lock().unwrap();
+        *choices += 1;
+        choose(self)
     }
 
     pub fn mutings(&self) -> u64 {
@@ -341,8 +352,7 @@ impl Voice {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.shared.outside_choices.fetch_add(1, Ordering::SeqCst);
-        if self.choose_mute(muted) {
+        if self.choose_from_outside(|voice| voice.choose_mute(muted)) {
             self.store_mute();
         }
         self.changed();
@@ -558,8 +568,7 @@ impl Voice {
     }
 
     pub fn set_mode(&self, mode: Mode) {
-        self.shared.outside_choices.fetch_add(1, Ordering::SeqCst);
-        self.choose_mode(mode);
+        self.choose_from_outside(|voice| voice.choose_mode(mode));
         self.store_settings();
     }
 

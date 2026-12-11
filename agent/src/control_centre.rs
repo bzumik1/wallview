@@ -358,7 +358,14 @@ fn enabled() -> bool {
     fs::read_to_string(SWITCH_FILE).map_or(true, |text| text.trim() != "off")
 }
 
-fn act_on_voice(voice: &Voice, setting: Setting) -> Option<Act> {
+fn act_on_voice(voice: &Voice, setting: Setting, seen: u64) -> Option<Act> {
+    match setting {
+        Setting::MicrophoneMute(true) => voice.choose_mute(true).then_some(Act::StoreMute),
+        setting => voice.choose_unless_overtaken(seen, |voice| choose_voice(voice, setting)).flatten(),
+    }
+}
+
+fn choose_voice(voice: &Voice, setting: Setting) -> Option<Act> {
     match setting {
         Setting::MicrophoneMute(muted) => voice.choose_mute(muted).then_some(Act::StoreMute),
         Setting::VoiceMode(mode) => {
@@ -379,10 +386,10 @@ fn act_on_voice(voice: &Voice, setting: Setting) -> Option<Act> {
     }
 }
 
-fn act(device: &Device, slow: &Sender<Act>, act: Act) {
+fn act(device: &Device, slow: &Sender<Act>, act: Act, seen: u64) {
     let later = match act {
         Act::Apply(Command { setting: Setting::Brightness(_), .. }) if !device.backlight_on() => None,
-        Act::Apply(Command { setting: setting @ (Setting::MicrophoneMute(_) | Setting::VoiceMode(_) | Setting::RememberedWakeWordMode), .. }) => act_on_voice(&device.voice, setting),
+        Act::Apply(Command { setting: setting @ (Setting::MicrophoneMute(_) | Setting::VoiceMode(_) | Setting::RememberedWakeWordMode), .. }) => act_on_voice(&device.voice, setting, seen),
         Act::Apply(Command { setting: Setting::AutoBrightness(auto), .. }) => device.brightness_control.choose_auto(auto).then_some(Act::StoreBrightness),
         Act::Apply(command @ Command { setting: Setting::Brightness(_) | Setting::Display(_), .. }) => {
             settings::apply(device, command.setting, command.phase);
@@ -458,7 +465,8 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let now = Instant::now();
-        centre.outside_voice_choices(device.voice.outside_choices());
+        let seen = device.voice.outside_choices();
+        centre.outside_voice_choices(seen);
         let acts = match event {
             None => Vec::new(),
             Some(Event::Left(client)) => centre.left(client, now),
@@ -479,7 +487,7 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
             throttle.log(reason, now);
         }
         for planned in acts.into_iter().chain(due) {
-            act(&device, &slow, planned);
+            act(&device, &slow, planned, seen);
         }
     }
 }
@@ -761,7 +769,7 @@ mod tests {
     fn run_on(voice: &Voice, acts: Vec<Act>) {
         for act in acts {
             if let Act::Apply(command) = act {
-                act_on_voice(voice, command.setting);
+                act_on_voice(voice, command.setting, voice.outside_choices());
             }
             assert_ne!(voice.active_mode(), Mode::WakeWord);
         }
@@ -863,6 +871,45 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_command_checked_before_an_outside_choice_is_not_applied_after_it() {
+        let voice = Voice::unmuted();
+        voice.choose_mode(Mode::WakeWord);
+        voice.choose_mute(true);
+        let seen = voice.outside_choices();
+        voice.set_mode(Mode::Off);
+        assert_eq!(act_on_voice(&voice, Setting::RememberedWakeWordMode, seen), None);
+        voice.set_muted(true);
+        assert_eq!(act_on_voice(&voice, Setting::MicrophoneMute(false), seen), None);
+        assert!(voice.muted());
+        assert_eq!(voice.mode(), Mode::Off);
+        assert_eq!(act_on_voice(&voice, Setting::MicrophoneMute(false), voice.outside_choices()), Some(Act::StoreMute));
+    }
+
+    #[test]
+    fn an_outside_choice_during_a_panel_apply_waits_and_comes_after_it() {
+        let voice = Voice::unmuted();
+        voice.choose_mute(true);
+        let seen = voice.outside_choices();
+        let (started, starting) = mpsc::channel();
+        let outside = voice
+            .choose_unless_overtaken(seen, |voice| {
+                let other = voice.clone();
+                let outside = thread::spawn(move || {
+                    started.send(()).unwrap();
+                    other.set_muted(true);
+                });
+                starting.recv().unwrap();
+                thread::sleep(Duration::from_millis(50));
+                assert_eq!(choose_voice(voice, Setting::MicrophoneMute(false)), Some(Act::StoreMute));
+                assert!(!voice.muted());
+                outside
+            })
+            .unwrap();
+        outside.join().unwrap();
+        assert!(voice.muted());
+    }
+
+    #[test]
     fn an_unmute_sent_after_a_mute_is_still_applied() {
         let now = Instant::now();
         let at = |millis| now + Duration::from_millis(millis);
@@ -912,9 +959,9 @@ mod tests {
         voice.choose_mode(Mode::WakeWord);
         voice.choose_mute(true);
         let mut waiting = Vec::new();
-        waiting.extend(act_on_voice(&voice, Setting::VoiceMode(Mode::Off)));
+        waiting.extend(act_on_voice(&voice, Setting::VoiceMode(Mode::Off), 0));
         assert_eq!(voice.active_mode(), Mode::Off);
-        waiting.extend(act_on_voice(&voice, Setting::MicrophoneMute(false)));
+        waiting.extend(act_on_voice(&voice, Setting::MicrophoneMute(false), 0));
         assert!(!voice.muted());
         assert_eq!(voice.active_mode(), Mode::Off);
         assert_eq!(waiting, [Act::StoreVoice, Act::StoreMute]);
