@@ -1112,6 +1112,24 @@ of the frames check, one switch each at the top of `accept.py`:
 Not built yet: the host phase sweep for the lost wake-ups of `main_scan`, and the tick sweep in steps of one cycle around
 the end of the row work. Until then every lost wake-up fails as before.
 
+Two corrections of the method, not relaxations, applied to both images alike (Opus expert, 2026-12-11,
+`opus/touchfw-q2-decision.md` section 1):
+- **Exception 20 from `wfi`.** An entry is in the class `wfi` only if the core was asleep when IRQ4 arrived: the sleep
+  began (end of the `wfi` instruction, the simulator's `sleep` event) at or before the first IRQ4 arrival that is still
+  pending, and no exception entry came between. An entry whose stacked PC follows a `wfi` that was still executing (or
+  had not begun) is an awake entry: it goes to the class of the region of that `wfi`, `rom` (per-event cap: wait at most
+  the vendor's longest ROM instruction - 1) or `flash thread` / `flash handler` (flash rules), and must pass there. The
+  rule "latency no longer than the vendor's latency from `wfi`" is for wake-ups from sleep only. Other exceptions keep
+  the class by stacked PC (`irq4_entry_class`, `asleep_at`).
+- **Longest stretch in which exception 20 cannot be taken.** A stretch ends when the architectural execution priority
+  drops, not at the next executed instruction: at the end of the unstacking on a return, at the vector choice of a tail
+  chain (the end of the returning instruction), and so at the start of a lower-priority entry. Before, priority was
+  sampled only at instructions, so a return of exception 20 followed by the entry of exception 19 counted about 20
+  cycles in which no instruction runs and an IRQ4 is taken as a late arrival (`driver` N = 2 b1 p1, host offset 680:
+  268 against 248). A tail chain into a handler that blocks IRQ4 continues the stretch. The start of a stretch is
+  unchanged (first instruction of the blocking handler). Blocked time is still judged in every point; whether it may be
+  judged over the host phase sweep is Jakub's question.
+
 `irq3_afe` rewinds the stacked PC to 0xC250 only where a wake-up would be lost: 0xC24E (the `wfi` not yet executed) and
 0xC25C to 0xC272 (the mask was read at 0xC25A). Asleep (0xC250) and 0xC252 to 0xC25A, where the pass still reads the
 mask, keep their PC, so no partial pass is repeated there. The first test (PC - 0xC250 at most 10) branches past the

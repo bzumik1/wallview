@@ -759,10 +759,13 @@ class FrameEvents:
         chip.add_call_watch(publish, self.watch("publish"))
         chip.listen(self.on_event)
         self.irq4 = []
+        self.asleep_since, self.irq4_pending_since, self.classified = None, None, (None, None)
         pend_irq = chip.pend_irq
 
         def pend(n):
             if n == IRQ4_LINE:
+                if self.irq4_pending_since is None:
+                    self.irq4_pending_since = chip.event_now()
                 self.events.setdefault("irq4 arrival", []).append(chip.event_now())
                 self.counts.setdefault("irq4 arrival", []).append(fetch_total(chip))
                 self.sleeps.setdefault("irq4 arrival", []).append(len(self.wfi_keys))
@@ -835,15 +838,18 @@ class FrameEvents:
         self.wfi_keys.append((frame,) + tuple(self.taken[exc] for exc in TAKEN_EXCEPTIONS) + (loop, row))
 
     def interrupted(self, data):
+        if self.classified[0] is data:
+            return self.classified[1]
         if data.get("tail_chain"):
-            return "chain"
-        sp = self.chip.mu.reg_read(self.sp)
-        pc = struct.unpack("<I", bytes(self.chip.read_ram(sp + 24, 4)))[0]
-        if self.chip._decode_insn(pc - 2).mnemonic == "wfi":
-            return "wfi"
-        if pc < FLASH_CODE_END:
-            return "flash handler" if len(self.chip.active) > 1 else "flash thread"
-        return "rom"
+            kind = "chain"
+        else:
+            sp = self.chip.mu.reg_read(self.sp)
+            pc = struct.unpack("<I", bytes(self.chip.read_ram(sp + 24, 4)))[0]
+            after_wfi = self.chip._decode_insn(pc - 2).mnemonic == "wfi"
+            asleep = data["exc"] != IRQ4_EXCEPTION or asleep_at(self.asleep_since, self.irq4_pending_since)
+            kind = irq4_entry_class(pc, after_wfi and asleep, after_wfi, len(self.chip.active))
+        self.classified = data, kind
+        return kind
 
     def watch(self, kind):
         events = self
@@ -862,8 +868,12 @@ class FrameEvents:
                 self.sources[data["exc"]].append(self.source(data["exc"]))
             if data["exc"] == IRQ4_EXCEPTION:
                 self.irq4.append(self.interrupted(data))
+                self.irq4_pending_since = None
+            self.interrupted(data)
+            self.asleep_since = None
         elif event == "sleep":
             self.add("wfi")
+            self.asleep_since = self.chip.now()
             self.slept()
         elif event == "int":
             self.add(f"int {data['level']}")
@@ -1129,6 +1139,11 @@ class WaitProfile:
         self.sleeps += event == "sleep"
         if event == "sleep":
             self.track_blocking(chip.now() - round(WFI_CYCLES * chip.cycle_ps))
+        elif event == "exception_return":
+            self.track_blocking(chip.now())
+        elif event == "exception" and data.get("tail_chain") and self.t_last is not None:
+            self.track_blocking(max(self.t_last, chip.now() - chip.config.tail_chain_cycles * chip.cycle_ps
+                                    - (chip.flash_read_ps if chip.fetch_model else 0)))
         if self.prev is None:
             return
         if event == "exception":
@@ -1396,6 +1411,19 @@ def wait_check(image_path, symbols):
     items["no findings"] = not findings
     return {"name": STEP0_WAIT_CHECK, "pass": all(items.values()), "items": items, "take_point": "instr",
             "wait": info, "findings": findings[:10]}
+
+
+def asleep_at(asleep_since, arrival):
+    return asleep_since is not None and arrival is not None and asleep_since <= arrival
+
+
+def irq4_entry_class(pc, woke, after_wfi, depth):
+    if woke:
+        return "wfi"
+    at = pc - 2 if after_wfi else pc
+    if at < FLASH_CODE_END:
+        return "flash handler" if depth > 1 else "flash thread"
+    return "rom"
 
 
 def irq4_cap(vendor, region):

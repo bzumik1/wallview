@@ -669,6 +669,18 @@ class Irq4Reports(unittest.TestCase):
         row = accept.frames_rows(run, run, 0.0)["exception 20"]
         self.assertEqual((row["rom"]["n"], row["return"]["n"]), (0, 1))
 
+    def test_an_entry_while_the_wfi_still_executes_is_in_the_class_of_its_region(self):
+        self.assertEqual([accept.asleep_at(since, 100) for since in (99, 100, 101, None)], [True, True, False, False])
+        self.assertFalse(accept.asleep_at(100, None))
+        last = accept.FLASH_CODE_END
+        cases = [(0xC250, 100, 1, "wfi"), (0xC250, 101, 1, "rom"), (0xC250, None, 1, "rom"),
+                 (0x0400, 101, 1, "flash thread"), (0x0400, 101, 2, "flash handler"), (0x0400, 90, 2, "wfi"),
+                 (last, 101, 1, "flash thread")]
+        for pc, since, depth, kind in cases:
+            self.assertEqual(accept.irq4_entry_class(pc, accept.asleep_at(since, 100), True, depth), kind, hex(pc))
+        self.assertEqual(accept.irq4_entry_class(last, False, False, 1), "rom")
+        self.assertEqual(accept.irq4_entry_class(0x0400, False, False, 1), "flash thread")
+
     def test_an_entry_after_the_end_is_not_counted(self):
         run = dict(self.behind_return(130), end_ps=150)
         self.assertEqual(accept.return_summary(run, 900)["n"], 0)
@@ -692,6 +704,59 @@ class Irq4Reports(unittest.TestCase):
         second = self.chained(157, handler(17, 50), handler(17, 90), behind=1)
         self.assertEqual(accept.chain_rows(second, vendor)["entries"][0]["bound"], 96)
         self.assertFalse(accept.chain_rows(self.chained(110, handler(20, 50)), vendor)["pass"])
+
+
+class BlockedStretch(unittest.TestCase):
+    class Chip:
+        cycle_ps, flash_read_ps, fetch_model = 1, 2, True
+        config = type("Config", (), {"tail_chain_cycles": 6, "exc_return_cycles": 16, "exc_entry_cycles": 16})
+        enabled = 1 << accept.IRQ4_LINE
+        irq_prio = {accept.IRQ4_LINE: 0x40}
+
+        def __init__(self):
+            self.t, self.active = 0, []
+
+        def now(self):
+            return self.t
+
+        def execution_priority(self):
+            return min((p for _, p in self.active), default=0x100)
+
+    def profile(self):
+        profile = accept.WaitProfile.__new__(accept.WaitProfile)
+        profile.chip, profile.prev, profile.sleeps = self.Chip(), None, 0
+        profile.blocked_ps = profile.stretch_ps = profile.longest_ps = 0
+        profile.blocked, profile.t_last = False, None
+        return profile
+
+    def walk(self, profile, steps):
+        chip = profile.chip
+        for t, step, value in steps:
+            chip.t = t
+            if step == "insn":
+                profile.track_blocking()
+            elif step == "enter":
+                chip.active.append(value)
+                profile.on_event("exception", t, {"exc": value[0]})
+            elif step == "chain":
+                chip.active[-1] = value
+                profile.on_event("exception", t, {"exc": value[0], "tail_chain": True})
+            elif step == "return":
+                chip.active.pop()
+                profile.on_event("exception_return", t, {"exc": value})
+        return profile.blocking()
+
+    def test_a_stretch_ends_where_the_priority_drops_not_at_the_next_instruction(self):
+        irq4, irq3, tick = (20, 0x40), (19, 0xC0), (17, 0x00)
+        body = [(100, "enter", irq4), (116, "insn", 0x1000), (200, "insn", 0x1002)]
+        chain = body + [(232, "chain", irq3), (240, "insn", 0x1100)]
+        self.assertEqual(self.walk(self.profile(), chain), {"cycles": 108, "longest": 108})
+        unstack = body + [(220, "return", 20), (236, "enter", irq3), (240, "insn", 0x1100)]
+        self.assertEqual(self.walk(self.profile(), unstack), {"cycles": 104, "longest": 104})
+        into_tick = body + [(232, "chain", tick), (240, "insn", 0x1100), (260, "return", 17), (270, "insn", 0x8000)]
+        self.assertEqual(self.walk(self.profile(), into_tick), {"cycles": 144, "longest": 144})
+        before = body + [(240, "insn", 0x1100)]
+        self.assertEqual(self.walk(self.profile(), before), {"cycles": 124, "longest": 124})
 
 
 class ReturnVariants(unittest.TestCase):
