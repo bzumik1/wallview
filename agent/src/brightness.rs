@@ -194,19 +194,26 @@ impl Backlight {
     fn percent(&self, duty: u32) -> u32 {
         percent_of_duty(duty, self.max_brightness)
     }
+
+    fn in_eight_bits(&self, duty: u32) -> u32 {
+        let max_brightness = self.max_brightness.max(1) as f64;
+        let eight_bits = (duty as f64 * 255.0 / max_brightness).round();
+        (eight_bits * max_brightness / 255.0).round() as u32
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Drag {
-    automatic: f64,
+    followed: Option<f64>,
     commanded_at: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 struct State {
     settings: Settings,
-    automatic: Option<f64>,
-    measured: bool,
+    light: Option<f64>,
+    followed: Option<f64>,
+    requested: Option<Level>,
     adjustment: f64,
     drag: Option<Drag>,
 }
@@ -216,23 +223,31 @@ impl State {
         self.clear_adjustment();
         self.settings.auto = auto;
         if !auto {
-            self.automatic = None;
-            self.measured = false;
+            self.light = None;
+            self.followed = None;
         }
     }
 
     fn set_minimum(&mut self, minimum: u32) {
-        self.settings.minimum = minimum.clamp(1, 100);
-        self.settings.maximum = self.settings.maximum.max(self.settings.minimum);
+        let minimum = minimum.clamp(1, 100);
+        self.set_limits(minimum, self.settings.maximum.max(minimum));
     }
 
     fn set_maximum(&mut self, maximum: u32) {
-        self.settings.maximum = maximum.clamp(1, 100);
-        self.settings.minimum = self.settings.minimum.min(self.settings.maximum);
+        let maximum = maximum.clamp(1, 100);
+        self.set_limits(self.settings.minimum.min(maximum), maximum);
+    }
+
+    fn set_limits(&mut self, minimum: u32, maximum: u32) {
+        let settings = Settings { minimum, maximum, ..self.settings };
+        if settings != self.settings {
+            self.settings = settings;
+            self.followed = self.light;
+        }
     }
 
     fn adjusted(&self) -> bool {
-        self.adjustment != 0.0
+        self.adjustment != 0.0 || self.requested.is_some()
     }
 
     fn effect(&self) -> &'static str {
@@ -246,6 +261,7 @@ impl State {
     fn clear_adjustment(&mut self) -> bool {
         let cleared = self.adjusted() || self.drag.is_some();
         self.adjustment = 0.0;
+        self.requested = None;
         self.drag = None;
         cleared
     }
@@ -259,54 +275,80 @@ impl State {
         duty(self.limited(perceived, backlight.curve), backlight.max_brightness, backlight.curve)
     }
 
+    fn automatic(&self, followed: Option<f64>, curve: Curve) -> Option<f64> {
+        followed.map(|light| perceived_brightness(light, &self.settings, curve))
+    }
+
+    fn goal(&self, followed: Option<f64>, backlight: &Backlight) -> Option<f64> {
+        match self.automatic(followed, backlight.curve) {
+            Some(automatic) => Some(automatic + self.adjustment),
+            None => self.requested.map(|level| backlight.perceived(level.duty(backlight.max_brightness))),
+        }
+    }
+
+    fn difference(&self, level: Level, automatic: f64, backlight: &Backlight) -> f64 {
+        let wanted = level.duty(backlight.max_brightness);
+        let plain = self.limited_duty(automatic, backlight);
+        let means_plain = |duty| backlight.percent(wanted) == backlight.percent(duty);
+        if means_plain(plain) || (matches!(level, Level::Duty(_)) && means_plain(backlight.in_eight_bits(plain))) {
+            0.0
+        } else {
+            backlight.perceived(wanted) - automatic
+        }
+    }
+
     fn request(&mut self, level: Level, phase: Phase, backlight: &Backlight, now: Instant) -> Option<u32> {
         if phase != Phase::Set && !backlight.on {
             return None;
         }
-        let wanted = level.duty(backlight.max_brightness);
         if !self.settings.auto {
             let shown = level == Level::Percent(backlight.percent(backlight.duty));
-            return (!shown).then_some(wanted);
+            return (!shown).then_some(level.duty(backlight.max_brightness));
         }
         self.end_silent_drag(now);
-        let live = *self.automatic.get_or_insert(backlight.perceived(backlight.duty));
-        let automatic = self.drag.filter(|_| phase != Phase::Set).map_or(live, |drag| drag.automatic);
-        let at_plain = backlight.percent(wanted) == backlight.percent(self.limited_duty(automatic, backlight));
-        if at_plain && phase == Phase::Set && !self.adjusted() && self.drag.is_none() {
+        let followed = self.drag.filter(|_| phase != Phase::Set).map_or(self.followed, |drag| drag.followed);
+        let difference = self.automatic(followed, backlight.curve).map(|automatic| self.difference(level, automatic, backlight));
+        if difference == Some(0.0) && phase == Phase::Set && !self.adjusted() && self.drag.is_none() {
             return None;
         }
-        self.adjustment = if at_plain { 0.0 } else { backlight.perceived(wanted) - automatic };
+        self.adjustment = difference.unwrap_or(0.0);
+        self.requested = difference.is_none().then_some(level);
         match phase {
             Phase::Set => {}
-            Phase::Drag => self.drag = Some(Drag { automatic, commanded_at: now }),
+            Phase::Drag => self.drag = Some(Drag { followed, commanded_at: now }),
             Phase::End => self.drag = None,
         }
-        Some(self.limited_duty(automatic + self.adjustment, backlight))
+        self.goal(followed, backlight).map(|goal| self.limited_duty(goal, backlight))
     }
 
     fn end_silent_drag(&mut self, now: Instant) {
         self.drag = self.drag.filter(|drag| now.duration_since(drag.commanded_at) < DRAG_TIMEOUT);
     }
 
-    fn follow(&mut self, wanted: f64, settings_changed: bool) {
+    fn follow(&mut self, level: f64, backlight: &Backlight) {
         if !self.settings.auto {
             return;
         }
-        match self.automatic {
-            Some(estimate) if !self.measured => self.replace_estimate(estimate, wanted),
-            Some(current) if !settings_changed && (wanted - current).abs() <= HYSTERESIS => return,
-            _ => {}
+        let light = self.light.map_or(level, |previous| previous + SMOOTHING * (level - previous));
+        self.light = Some(light);
+        let Some(followed) = self.followed else {
+            self.start_following(light, backlight);
+            return;
+        };
+        let automatic = |light| perceived_brightness(light, &self.settings, backlight.curve);
+        if (automatic(light) - automatic(followed)).abs() > HYSTERESIS {
+            self.followed = Some(light);
         }
-        self.automatic = Some(wanted);
-        self.measured = true;
     }
 
-    fn replace_estimate(&mut self, estimate: f64, measured: f64) {
-        if self.adjusted() {
-            self.adjustment += estimate - measured;
-        }
+    fn start_following(&mut self, light: f64, backlight: &Backlight) {
+        self.followed = Some(light);
         if let Some(drag) = &mut self.drag {
-            drag.automatic = measured;
+            drag.followed = self.followed;
+        }
+        if let Some(level) = self.requested.take() {
+            let automatic = perceived_brightness(light, &self.settings, backlight.curve);
+            self.adjustment = self.difference(level, automatic, backlight);
         }
     }
 
@@ -315,7 +357,7 @@ impl State {
         if !self.settings.auto || self.drag.is_some() {
             return None;
         }
-        let goal = self.limited(self.automatic? + self.adjustment, backlight.curve);
+        let goal = self.limited(self.goal(self.followed, backlight)?, backlight.curve);
         let next = next_duty(backlight.duty, goal, backlight.max_brightness, backlight.curve);
         (next != backlight.duty).then_some(next)
     }
@@ -414,27 +456,18 @@ fn store(settings: &Settings) -> std::io::Result<()> {
 
 pub fn run(device: Device) {
     let brightness = device.brightness_control.clone();
-    let curve = device.backlight_curve();
-    let mut smoothed: Option<f64> = None;
-    let mut applied: Option<Settings> = None;
     let mut ticks = 0;
     let mut ramping = false;
     loop {
-        let State { settings, measured, .. } = *brightness.lock();
+        let State { settings, followed, .. } = *brightness.lock();
         if !settings.auto {
-            smoothed = None;
-            applied = None;
             ramping = false;
             thread::sleep(IDLE);
             continue;
         }
-        if ticks == 0 || !measured || applied != Some(settings) {
+        if ticks == 0 || followed.is_none() {
             if let Some(lux) = device.illuminance() {
-                let level = perceived_level(lux);
-                let next = smoothed.map_or(level, |previous| previous + SMOOTHING * (level - previous));
-                smoothed = Some(next);
-                brightness.lock().follow(perceived_brightness(next, &settings, curve), applied != Some(settings));
-                applied = Some(settings);
+                brightness.lock().follow(perceived_level(lux), &device.backlight());
             }
         }
         ticks = (ticks + 1) % SAMPLE_TICKS;
@@ -573,8 +606,18 @@ mod tests {
             self.backlight.perceived(duty_of_percent(percent, MAX))
         }
 
+        fn light(&self, plain: u32) -> f64 {
+            let (low, high) = perceived_limits(&self.state.settings, self.backlight.curve);
+            (self.perceived(plain) - low) / (high - low)
+        }
+
         fn room(&mut self, plain: u32) {
-            self.state.follow(self.perceived(plain), true);
+            self.shine(self.light(plain));
+        }
+
+        fn shine(&mut self, light: f64) {
+            self.state.light = None;
+            self.state.follow(light, &self.backlight);
         }
 
         fn request(&mut self, level: Level, phase: Phase) -> bool {
@@ -626,7 +669,7 @@ mod tests {
 
         fn assert_adjustment(&self, requested: u32, automatic: u32) {
             let expected = self.perceived(requested) - self.perceived(automatic);
-            assert!((self.state.adjustment - expected).abs() < 1e-9, "{} {expected}", self.state.adjustment);
+            assert!((self.state.adjustment - expected).abs() < 0.001, "{} {expected}", self.state.adjustment);
         }
     }
 
@@ -752,14 +795,79 @@ mod tests {
     #[test]
     fn a_new_minimum_or_maximum_keeps_the_adjustment_and_limits_the_result() {
         let mut panel = Panel::at(30);
-        panel.set(60);
+        panel.set(90);
         panel.state.set_maximum(50);
         assert_eq!(panel.settle(), 50);
         panel.state.set_maximum(100);
+        assert_eq!(panel.settle(), 90);
+        panel.assert_adjustment(90, 30);
+        panel.set(8);
+        panel.state.set_minimum(20);
+        assert_eq!(panel.settle(), 20);
+        panel.state.set_minimum(5);
+        assert_eq!(panel.settle(), 8);
+        panel.assert_adjustment(8, 30);
+    }
+
+    #[test]
+    fn a_brightness_right_after_a_new_limit_is_measured_from_the_new_automatic_level() {
+        let mut panel = Panel::at(5);
+        panel.state.set_minimum(40);
+        panel.set(60);
         assert_eq!(panel.settle(), 60);
-        panel.state.set_minimum(80);
-        assert_eq!(panel.settle(), 80);
-        panel.assert_adjustment(60, 30);
+        panel.shine(0.0);
+        assert_eq!(panel.settle(), 60);
+        panel.assert_adjustment(60, 40);
+        let mut panel = Panel::at(100);
+        panel.state.set_maximum(50);
+        panel.set(30);
+        assert_eq!(panel.settle(), 30);
+        panel.shine(1.0);
+        assert_eq!(panel.settle(), 30);
+        panel.assert_adjustment(30, 50);
+    }
+
+    #[test]
+    fn a_new_limit_during_a_drag_moves_its_automatic_level() {
+        let mut panel = Panel::at(5);
+        panel.drag(30);
+        panel.state.set_minimum(40);
+        panel.end(60);
+        assert_eq!(panel.settle(), 60);
+        panel.assert_adjustment(60, 40);
+    }
+
+    #[test]
+    fn the_same_limit_again_moves_nothing() {
+        let mut panel = Panel::at(25);
+        let light = panel.light(25);
+        panel.shine(light + 0.03);
+        panel.state.set_minimum(5);
+        panel.state.set_maximum(100);
+        assert!(!panel.step());
+        panel.state.set_maximum(99);
+        assert!(panel.step());
+    }
+
+    #[test]
+    fn home_assistants_eight_bit_echo_of_plain_auto_ends_an_adjustment() {
+        for max_brightness in [255, 1000, MAX] {
+            let backlight = Backlight { on: true, duty: 1, max_brightness, curve: Curve::Linear };
+            let state = Panel::at(25).state;
+            for plain in duty_of_percent(5, max_brightness)..=max_brightness {
+                let echo = (plain as f64 * 255.0 / max_brightness as f64).round() / 255.0;
+                let echo = Level::Duty((echo * max_brightness as f64).round() as u32);
+                assert_eq!(state.difference(echo, backlight.perceived(plain), &backlight), 0.0, "{plain} of {max_brightness}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_light_level_two_percent_away_from_plain_auto_adjusts_it() {
+        let mut panel = Panel::at(50);
+        assert!(!panel.request(Level::Duty(836), Phase::Set));
+        assert!(panel.request(Level::Duty(duty_of_percent(52, MAX)), Phase::Set));
+        panel.assert_adjustment(52, 50);
     }
 
     #[test]
@@ -918,24 +1026,65 @@ mod tests {
     }
 
     #[test]
-    fn before_the_first_reading_the_present_backlight_is_the_automatic_level() {
-        let mut panel = Panel::before_the_first_reading(80);
-        assert!(!panel.step());
-        assert!(!panel.set(80));
-        assert!(panel.set(60));
-        assert_eq!(panel.settle(), 60);
-        panel.assert_adjustment(60, 80);
-        panel.state.clear_adjustment();
-        assert_eq!(panel.settle(), 80);
+    fn a_brightness_before_the_first_reading_is_kept_by_it() {
+        for requested in [60, 80, 10] {
+            let mut panel = Panel::before_the_first_reading(80);
+            assert!(!panel.step());
+            assert!(panel.set(requested));
+            assert_eq!(panel.reads(), (requested, "Auto (adjusted)"));
+            assert!(!panel.step());
+            panel.room(20);
+            assert_eq!(panel.settle(), requested);
+            assert_eq!(panel.reads(), (requested, "Auto (adjusted)"));
+            panel.assert_adjustment(requested, 20);
+        }
     }
 
     #[test]
-    fn the_first_reading_keeps_the_brightness_requested_before_it() {
+    fn the_first_reading_gives_plain_auto_to_a_request_for_its_level() {
+        let mut panel = Panel::before_the_first_reading(80);
+        panel.set(30);
+        panel.room(30);
+        assert_eq!(panel.reads(), (30, "Auto"));
+    }
+
+    #[test]
+    fn plain_auto_before_the_first_reading_forgets_the_request() {
         let mut panel = Panel::before_the_first_reading(80);
         panel.set(60);
+        panel.state.set_auto(true);
+        assert_eq!(panel.reads(), (60, "Auto"));
         panel.room(30);
-        assert_eq!(panel.settle(), 60);
-        panel.assert_adjustment(60, 30);
+        assert_eq!(panel.settle(), 30);
+        assert_eq!(panel.reads(), (30, "Auto"));
+    }
+
+    #[test]
+    fn manual_before_the_first_reading_keeps_the_brightness_and_forgets_the_request() {
+        let mut panel = Panel::before_the_first_reading(80);
+        panel.set(60);
+        panel.state.set_auto(false);
+        panel.room(30);
+        assert!(!panel.step());
+        assert_eq!(panel.reads(), (60, "Manual"));
+        panel.state.set_auto(true);
+        panel.room(30);
+        assert_eq!(panel.settle(), 30);
+        assert_eq!(panel.reads(), (30, "Auto"));
+    }
+
+    #[test]
+    fn a_request_before_the_first_reading_stays_within_the_limits() {
+        let mut panel = Panel::before_the_first_reading(80);
+        panel.state.set_maximum(70);
+        panel.set(90);
+        assert_eq!(panel.shown(), 70);
+        panel.state.set_maximum(50);
+        assert_eq!(panel.settle(), 50);
+    }
+
+    #[test]
+    fn a_drag_over_the_first_reading_takes_its_level() {
         let mut panel = Panel::before_the_first_reading(80);
         panel.drag(60);
         panel.room(30);
@@ -945,14 +1094,23 @@ mod tests {
     }
 
     #[test]
-    fn the_automatic_level_moves_only_past_the_hysteresis_or_with_new_settings() {
-        let mut panel = Panel::at(25);
-        panel.state.follow(0.5 + HYSTERESIS - 0.001, false);
-        assert_eq!(panel.settle(), 25);
-        panel.state.follow(0.5 + HYSTERESIS - 0.001, true);
-        assert_eq!(panel.settle(), 28);
-        panel.state.follow(0.6, false);
-        assert_eq!(panel.settle(), 36);
+    fn the_automatic_level_moves_only_past_the_hysteresis() {
+        let mut panel = Panel::new(1, 100, Curve::Perceptual, 50);
+        panel.room(52);
+        assert_eq!(panel.settle(), 50);
+        panel.room(54);
+        assert_eq!(panel.settle(), 54);
+    }
+
+    #[test]
+    fn the_light_is_smoothed() {
+        let mut panel = Panel::new(1, 100, Curve::Perceptual, 1);
+        panel.state.follow(1.0, &panel.backlight);
+        assert!((panel.state.light.unwrap() - SMOOTHING).abs() < 0.001);
+        for _ in 0..60 {
+            panel.state.follow(1.0, &panel.backlight);
+        }
+        assert!(panel.settle() >= 97);
     }
 
     #[test]

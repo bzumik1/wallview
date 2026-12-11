@@ -79,22 +79,23 @@ impl Detector {
     }
 }
 
-#[derive(Default)]
 struct Nightfall {
-    known: Option<bool>,
-    after_gap: bool,
+    dark: bool,
 }
 
 impl Nightfall {
-    fn update(&mut self, dark: Option<bool>) -> bool {
-        let before = std::mem::replace(&mut self.known, dark);
+    fn new() -> Nightfall {
+        Nightfall { dark: true }
+    }
+
+    fn update(&mut self, dark: Option<bool>, lux: Option<f64>) -> bool {
         match dark {
-            None => {
-                self.after_gap |= before.is_some();
+            Some(true) => !std::mem::replace(&mut self.dark, true),
+            Some(false) => {
+                self.dark &= lux.is_none_or(|lux| lux <= LEAVE_LUX);
                 false
             }
-            Some(false) => false,
-            Some(true) => before != Some(true) && !std::mem::take(&mut self.after_gap),
+            None => false,
         }
     }
 }
@@ -120,11 +121,12 @@ fn read(device: &Device) -> Option<f64> {
 
 pub fn run(device: Device) {
     let mut detector = Detector::default();
-    let mut nightfall = Nightfall::default();
+    let mut nightfall = Nightfall::new();
     loop {
-        let dark = detector.update(read(&device), Instant::now());
+        let lux = read(&device);
+        let dark = detector.update(lux, Instant::now());
         device.dark_room.set(dark);
-        if nightfall.update(dark) {
+        if nightfall.update(dark, lux) {
             device.brightness_control.clear_adjustment();
         }
         thread::sleep(TICK);
@@ -358,24 +360,45 @@ mod tests {
         }
     }
 
-    fn nightfalls(facts: &[Option<bool>]) -> Vec<usize> {
-        let mut nightfall = Nightfall::default();
-        facts.iter().enumerate().filter_map(|(index, dark)| nightfall.update(*dark).then_some(index)).collect()
+    const LIT: Option<f64> = Some(300.0);
+    const DARK: Option<f64> = Some(0.0);
+
+    fn nightfalls(periods: &[(Option<f64>, u64)]) -> Vec<usize> {
+        let mut room = Room::new();
+        let mut nightfall = Nightfall::new();
+        let mut count = |lux, seconds| (0..seconds).filter(|_| nightfall.update(room.after(1, lux), lux)).count();
+        periods.iter().map(|(lux, seconds)| count(*lux, *seconds)).collect()
     }
 
     #[test]
-    fn night_falls_once_when_the_room_turns_dark() {
-        assert_eq!(nightfalls(&[Some(false), Some(true), Some(true), Some(false), Some(true)]), [1, 4]);
+    fn night_falls_once_each_evening() {
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (LIT, 600), (DARK, 600)]), [0, 1, 0, 1]);
     }
 
     #[test]
-    fn night_falls_in_a_room_whose_sensor_answers_late() {
-        assert_eq!(nightfalls(&[None, None, Some(false), Some(true)]), [3]);
+    fn night_does_not_fall_again_after_a_gap_at_night() {
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (None, 60), (DARK, 600)]), [0, 1, 0, 0]);
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (None, 60), (DARK, 600), (LIT, 600), (DARK, 600)]), [0, 1, 0, 0, 0, 1]);
     }
 
     #[test]
-    fn night_does_not_fall_again_after_a_gap_in_the_readings() {
-        assert_eq!(nightfalls(&[Some(false), Some(true), None, Some(false), Some(true), Some(false), Some(true)]), [1, 6]);
-        assert_eq!(nightfalls(&[Some(false), Some(true), None, Some(true), Some(false), Some(true)]), [1, 5]);
+    fn night_falls_in_the_evening_after_a_gap_by_day() {
+        assert_eq!(nightfalls(&[(LIT, 600), (None, 60), (LIT, 600), (DARK, 600)]), [0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn night_falls_after_a_gap_over_dusk() {
+        assert_eq!(nightfalls(&[(LIT, 600), (None, 3600), (DARK, 600)]), [0, 0, 1]);
+    }
+
+    #[test]
+    fn night_does_not_fall_after_a_start_in_a_dark_room() {
+        assert_eq!(nightfalls(&[(DARK, 600), (LIT, 600), (DARK, 600)]), [0, 0, 1]);
+        assert_eq!(nightfalls(&[(None, 5), (DARK, 600)]), [0, 0]);
+    }
+
+    #[test]
+    fn night_does_not_fall_again_without_a_reading_above_twice_the_limit() {
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (None, 60), (Some(LEAVE_LUX), 600), (DARK, 600)]), [0, 1, 0, 0, 0]);
     }
 }
