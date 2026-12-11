@@ -79,6 +79,26 @@ impl Detector {
     }
 }
 
+#[derive(Default)]
+struct Nightfall {
+    known: Option<bool>,
+    after_gap: bool,
+}
+
+impl Nightfall {
+    fn update(&mut self, dark: Option<bool>) -> bool {
+        let before = std::mem::replace(&mut self.known, dark);
+        match dark {
+            None => {
+                self.after_gap |= before.is_some();
+                false
+            }
+            Some(false) => false,
+            Some(true) => before != Some(true) && !std::mem::take(&mut self.after_gap),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct DarkRoom {
     state: Arc<Mutex<Option<bool>>>,
@@ -100,8 +120,13 @@ fn read(device: &Device) -> Option<f64> {
 
 pub fn run(device: Device) {
     let mut detector = Detector::default();
+    let mut nightfall = Nightfall::default();
     loop {
-        device.dark_room.set(detector.update(read(&device), Instant::now()));
+        let dark = detector.update(read(&device), Instant::now());
+        device.dark_room.set(dark);
+        if nightfall.update(dark) {
+            device.brightness_control.clear_adjustment();
+        }
         thread::sleep(TICK);
     }
 }
@@ -331,5 +356,26 @@ mod tests {
         for lux in [-0.1, f64::NAN, f64::INFINITY] {
             assert_eq!(usable(lux, PANEL_STEP, PANEL_INTEGRATION_S), None);
         }
+    }
+
+    fn nightfalls(facts: &[Option<bool>]) -> Vec<usize> {
+        let mut nightfall = Nightfall::default();
+        facts.iter().enumerate().filter_map(|(index, dark)| nightfall.update(*dark).then_some(index)).collect()
+    }
+
+    #[test]
+    fn night_falls_once_when_the_room_turns_dark() {
+        assert_eq!(nightfalls(&[Some(false), Some(true), Some(true), Some(false), Some(true)]), [1, 4]);
+    }
+
+    #[test]
+    fn night_falls_in_a_room_whose_sensor_answers_late() {
+        assert_eq!(nightfalls(&[None, None, Some(false), Some(true)]), [3]);
+    }
+
+    #[test]
+    fn night_does_not_fall_again_after_a_gap_in_the_readings() {
+        assert_eq!(nightfalls(&[Some(false), Some(true), None, Some(false), Some(true), Some(false), Some(true)]), [1, 6]);
+        assert_eq!(nightfalls(&[Some(false), Some(true), None, Some(true), Some(false), Some(true)]), [1, 5]);
     }
 }

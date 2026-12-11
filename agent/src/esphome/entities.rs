@@ -9,8 +9,8 @@ use crate::api::{
     SelectCommandRequest, SelectStateResponse, SensorStateResponse, SupportsResponseType, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode,
     TextSensorStateResponse, TextStateResponse, UpdateCommand, UpdateCommandRequest, UpdateStateResponse, ListEntitiesUpdateResponse,
 };
-use crate::brightness::{duty_of_percent, percent_of_duty};
-use crate::device::Device;
+use crate::brightness::{percent_of_duty, Level, EFFECTS};
+use crate::device::{Device, LightCommand};
 use crate::incidents::{self, Reading, Sensor as IncidentSensor};
 use crate::media::{self, State as MediaState};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
@@ -44,8 +44,6 @@ pub const AUTO_BRIGHTNESS: u32 = 19;
 pub const AUTO_BRIGHTNESS_MINIMUM: u32 = 20;
 pub const AUTO_BRIGHTNESS_MAXIMUM: u32 = 21;
 
-const MANUAL_EFFECT: &str = "Manual";
-const AUTO_EFFECT: &str = "Auto";
 pub const PRESENCE_SENSITIVITY: u32 = 22;
 pub const VOICE_ASSISTANT: u32 = 23;
 pub const MICROPHONE_GAIN: u32 = 24;
@@ -137,7 +135,7 @@ pub fn list(device: &Device) -> Vec<Encoded> {
             key: DISPLAY,
             name: "Display".into(),
             supported_color_modes: vec![ColorMode::Brightness as i32],
-            effects: vec![MANUAL_EFFECT.into(), AUTO_EFFECT.into()],
+            effects: EFFECTS.map(String::from).to_vec(),
             icon: "mdi:tablet-dashboard".into(),
             ..Default::default()
         },
@@ -768,7 +766,7 @@ pub fn display_state(device: &Device) -> Encoded {
             state: device.backlight_on(),
             brightness: device.brightness() as f32 / max,
             color_mode: ColorMode::Brightness as i32,
-            effect: if device.brightness_control.settings().auto { AUTO_EFFECT } else { MANUAL_EFFECT }.into(),
+            effect: device.brightness_control.effect().into(),
             ..Default::default()
         },
     )
@@ -925,24 +923,21 @@ pub fn all_states(device: &Device) -> Vec<Encoded> {
     states
 }
 
+fn light_command(command: LightCommandRequest, max_brightness: u32) -> LightCommand {
+    let duty = (command.brightness.clamp(0.0, 1.0) * max_brightness as f32).round() as u32;
+    LightCommand {
+        effect: command.has_effect.then_some(command.effect),
+        brightness: command.has_brightness.then_some(duty),
+        on: command.has_state.then_some(command.state),
+    }
+}
+
 pub fn handle_light(device: &Device, data: &[u8]) -> Option<Encoded> {
     let command = LightCommandRequest::decode(data).ok()?;
     if command.key != DISPLAY {
         return None;
     }
-    let auto = command.has_effect && command.effect == AUTO_EFFECT;
-    if auto {
-        device.brightness_control.set_auto(true);
-    } else if command.has_effect {
-        device.brightness_control.set_auto(false);
-    }
-    if command.has_brightness && !auto {
-        let max = device.max_brightness() as f32;
-        device.set_brightness((command.brightness.clamp(0.0, 1.0) * max).round() as u32);
-    }
-    if command.has_state {
-        device.set_backlight(command.state);
-    }
+    device.command_light(&light_command(command, device.max_brightness()));
     Some(display_state(device))
 }
 
@@ -1011,10 +1006,7 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
         }
         DISPLAY_BRIGHTNESS => {
             let percent = command.state.round().clamp(1.0, 100.0) as u32;
-            let max_brightness = device.max_brightness();
-            if percent != percent_of_duty(device.brightness(), max_brightness) {
-                device.set_brightness(duty_of_percent(percent, max_brightness));
-            }
+            device.set_brightness(Level::Percent(percent));
             Some(display_brightness_state(device))
         }
         AUTO_BRIGHTNESS_MINIMUM => {
@@ -1057,5 +1049,34 @@ pub fn handle_text(device: &Device, data: &[u8]) -> Option<Encoded> {
             None
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_the_parts_that_a_light_command_holds() {
+        let full = LightCommandRequest {
+            has_state: true,
+            state: true,
+            has_brightness: true,
+            brightness: 0.5,
+            has_effect: true,
+            effect: "Manual".into(),
+            ..Default::default()
+        };
+        assert_eq!(light_command(full, 1666), LightCommand { effect: Some("Manual".into()), brightness: Some(833), on: Some(true) });
+        let off = LightCommandRequest { has_state: true, brightness: 0.5, effect: "Auto".into(), ..Default::default() };
+        assert_eq!(light_command(off, 1666), LightCommand { on: Some(false), ..Default::default() });
+    }
+
+    #[test]
+    fn keeps_the_brightness_of_a_light_command_within_the_backlight() {
+        for (brightness, duty) in [(-1.0, 0), (2.0, 1666)] {
+            let command = LightCommandRequest { has_brightness: true, brightness, ..Default::default() };
+            assert_eq!(light_command(command, 1666).brightness, Some(duty));
+        }
     }
 }

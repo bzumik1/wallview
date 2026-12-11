@@ -6,7 +6,7 @@ use rumqttc::{Client, Event, LastWill, MqttOptions, Packet, QoS};
 use serde_json::{json, Value};
 
 use crate::config::Config;
-use crate::device::Device;
+use crate::device::{Device, LightCommand};
 use crate::mqtt_discovery::{self, Topics};
 
 const SENSOR_INTERVAL: Duration = Duration::from_secs(15);
@@ -84,6 +84,7 @@ fn publish_backlight(client: &Client, device: &Device, topics: &Topics) {
     let state = json!({
         "state": if device.backlight_on() { "ON" } else { "OFF" },
         "brightness": device.brightness(),
+        "effect": device.brightness_control.effect(),
     });
     publish(client, &topics.backlight_state, state.to_string(), true);
 }
@@ -108,17 +109,22 @@ fn publish_sensors(client: &Client, device: &Device, topics: &Topics) {
     publish(client, &topics.sensors_state, Value::Object(state).to_string(), false);
 }
 
+fn light_command(command: &Value) -> LightCommand {
+    LightCommand {
+        effect: command.get("effect").and_then(Value::as_str).map(str::to_string),
+        brightness: command.get("brightness").and_then(Value::as_u64).map(|brightness| brightness as u32),
+        on: match command.get("state").and_then(Value::as_str) {
+            Some("ON") => Some(true),
+            Some("OFF") => Some(false),
+            _ => None,
+        },
+    }
+}
+
 fn handle_command(client: &Client, device: &Device, topics: &Topics, topic: &str, payload: &str) {
     if topic == topics.backlight_set {
         if let Ok(command) = serde_json::from_str::<Value>(payload) {
-            if let Some(brightness) = command.get("brightness").and_then(Value::as_u64) {
-                device.set_brightness(brightness as u32);
-            }
-            match command.get("state").and_then(Value::as_str) {
-                Some("ON") => device.set_backlight(true),
-                Some("OFF") => device.set_backlight(false),
-                _ => {}
-            }
+            device.command_light(&light_command(&command));
         }
         publish_backlight(client, device, topics);
     } else if topic == topics.restart_press {
@@ -127,5 +133,25 @@ fn handle_command(client: &Client, device: &Device, topics: &Topics, topic: &str
     } else if topic == topics.url_set {
         device.set_url(payload.trim());
         publish(client, &topics.url_state, device.url(), true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_light_command_of_the_json_schema() {
+        let command = light_command(&json!({"state": "ON", "brightness": 833, "effect": "Manual"}));
+        assert_eq!(command, LightCommand { effect: Some("Manual".into()), brightness: Some(833), on: Some(true) });
+        assert_eq!(light_command(&json!({"state": "OFF"})), LightCommand { on: Some(false), ..Default::default() });
+        assert_eq!(light_command(&json!({"brightness": 833})), LightCommand { brightness: Some(833), ..Default::default() });
+    }
+
+    #[test]
+    fn leaves_out_the_parts_of_a_light_command_that_have_another_type() {
+        let command = json!({"state": true, "brightness": "833", "effect": 1});
+        assert_eq!(light_command(&command), LightCommand::default());
+        assert_eq!(light_command(&json!(["ON"])), LightCommand::default());
     }
 }
