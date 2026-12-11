@@ -55,6 +55,7 @@ pub const STATUS_NO_PANEL_WAKE_WORD: &str = "No wake word chosen on the panel";
 pub const STATUS_BUTTON: &str = "Waiting for the Listen button";
 pub const STATUS_MUTED: &str = "Microphone off";
 pub const STATUS_MUTE_NOT_SAVED: &str = "Mute not saved";
+pub const STATUS_SETTINGS_NOT_SAVED: &str = "Settings not saved";
 
 const FEATURE_VOICE_ASSISTANT: u32 = 1;
 const FEATURE_SPEAKER: u32 = 1 << 1;
@@ -240,6 +241,7 @@ struct Shared {
     mute_gate: Mutex<MuteFile>,
     mute_store: Mutex<Option<Instant>>,
     mute_unsaved: AtomicBool,
+    settings_unsaved: AtomicBool,
     panel_wake_word: OnceLock<bool>,
     status: Mutex<&'static str>,
     changes: AtomicU64,
@@ -292,6 +294,7 @@ impl Voice {
                 mute_gate: Mutex::new(file),
                 mute_store: Mutex::new(None),
                 mute_unsaved: AtomicBool::new(false),
+                settings_unsaved: AtomicBool::new(false),
                 panel_wake_word: OnceLock::new(),
                 status: Mutex::new(STATUS_DISCONNECTED),
                 changes: AtomicU64::new(0),
@@ -445,6 +448,7 @@ impl Voice {
         match (self.muted(), self.shared.mute_unsaved.load(Ordering::SeqCst)) {
             (true, true) => STATUS_MUTE_NOT_SAVED,
             (true, false) => STATUS_MUTED,
+            (false, _) if self.settings_unsaved() => STATUS_SETTINGS_NOT_SAVED,
             (false, _) => *self.shared.status.lock().unwrap(),
         }
     }
@@ -485,7 +489,6 @@ impl Voice {
         self.changed();
         self.apply_volume();
     }
-
 
     pub fn apply_volume(&self) {
         let _mixer = self.shared.mixer.lock().unwrap();
@@ -548,7 +551,8 @@ impl Voice {
     }
 
     pub fn set_mode(&self, mode: Mode) {
-        self.update(|settings| settings.choose(mode));
+        self.choose_mode(mode);
+        self.store_settings();
     }
 
     pub fn choose_mode(&self, mode: Mode) {
@@ -558,6 +562,10 @@ impl Voice {
 
     pub fn store_settings(&self) {
         self.update(|_| {});
+    }
+
+    pub fn settings_unsaved(&self) -> bool {
+        self.shared.settings_unsaved.load(Ordering::SeqCst)
     }
 
     pub fn set_gain(&self, gain: i32) {
@@ -576,7 +584,9 @@ impl Voice {
                     true
                 }
                 Err(error) => {
-                    crate::log_warning!("voice: cannot store the settings: {error}");
+                    if !self.settings_unsaved() {
+                        crate::log_warning!("voice: cannot store the settings: {error}");
+                    }
                     false
                 }
             },
@@ -584,6 +594,8 @@ impl Voice {
         if written {
             change(&mut self.shared.settings.lock().unwrap());
         }
+        let unsaved = !written && *self.shared.settings.lock().unwrap() != *stored;
+        self.shared.settings_unsaved.store(unsaved, Ordering::SeqCst);
         drop(stored);
         self.changed();
     }
@@ -651,6 +663,7 @@ fn master_level(volume: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
 
     #[test]
     fn volume_follows_the_vendor_speaker_curve() {
@@ -759,6 +772,34 @@ mod tests {
         assert!(!after_storage(Ok("off\n".into())));
         assert!(after_storage(Ok("on\n".into())));
         assert!(after_storage(Err(io::Error::from(io::ErrorKind::PermissionDenied))));
+    }
+
+    #[test]
+    fn a_mode_from_home_assistant_is_in_memory_before_its_write_so_a_later_panel_choice_wins() {
+        let voice = Voice::unmuted();
+        let writing = voice.shared.stored.lock().unwrap();
+        let home_assistant = {
+            let voice = voice.clone();
+            thread::spawn(move || voice.set_mode(Mode::WakeWord))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while voice.mode() != Mode::WakeWord && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(voice.mode(), Mode::WakeWord);
+        voice.choose_mode(Mode::Off);
+        drop(writing);
+        home_assistant.join().unwrap();
+        assert_eq!(voice.mode(), Mode::Off);
+    }
+
+    #[test]
+    fn unsaved_settings_show_in_the_status_after_the_mute() {
+        let voice = Voice::unmuted();
+        voice.shared.settings_unsaved.store(true, Ordering::SeqCst);
+        assert_eq!(voice.status(), STATUS_SETTINGS_NOT_SAVED);
+        voice.choose_mute(true);
+        assert_eq!(voice.status(), STATUS_MUTED);
     }
 
     #[test]

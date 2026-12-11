@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -18,8 +18,9 @@ const END_GRACE: Duration = Duration::from_secs(1);
 const VOLUME_DRAG_TIMEOUT: Duration = Duration::from_secs(1);
 const LOG_EVERY: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(60);
+const MOST_WAITING_VOICE_COMMANDS: usize = 8;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 enum Control {
     Brightness,
     AutoBrightness,
@@ -50,6 +51,13 @@ impl Control {
             Setting::VoiceMode(_) | Setting::RememberedWakeWordMode => Control::VoiceMode,
             Setting::MicrophoneMute(_) => Control::MicrophoneMute,
             Setting::Display(_) => Control::DisplayOff,
+        }
+    }
+
+    fn lane(self) -> Control {
+        match self {
+            Control::MicrophoneMute => Control::VoiceMode,
+            control => control,
         }
     }
 
@@ -147,20 +155,28 @@ impl Slot {
         self.ready_at(control).is_none_or(|ready_at| now >= ready_at)
     }
 
-    fn queue(&mut self, client: u64, command: Command) {
-        if command.phase != Phase::Drag {
+    fn queue(&mut self, client: u64, command: Command) -> Result<(), &'static str> {
+        if Control::of(command.setting).lane() == Control::VoiceMode {
+            if self.queue.back().is_some_and(|(_, queued)| Control::of(queued.setting) == Control::of(command.setting)) {
+                self.queue.pop_back();
+            }
+            if self.queue.len() >= MOST_WAITING_VOICE_COMMANDS {
+                return Err("too many voice commands are waiting");
+            }
+        } else if command.phase != Phase::Drag {
             self.queue.clear();
         } else if self.queue.back().is_some_and(|(_, queued)| queued.phase == Phase::Drag) {
             self.queue.pop_back();
         }
         self.queue.push_back((client, command));
+        Ok(())
     }
 }
 
 #[derive(Default)]
 pub struct ControlCentre {
     screens: HashMap<u64, Screen>,
-    slots: HashMap<Control, Slot>,
+    slots: BTreeMap<Control, Slot>,
     volume_drag: Option<(u64, Instant)>,
     brightness_drag: Option<u64>,
 }
@@ -216,18 +232,18 @@ impl ControlCentre {
             return Err("the control centre is not shown");
         }
         check(&self.screens, client, &command, gate, now)?;
-        let control = Control::of(command.setting);
-        let slot = self.slots.entry(control).or_default();
+        let lane = Control::of(command.setting).lane();
+        let slot = self.slots.entry(lane).or_default();
         if command.setting == Setting::MicrophoneMute(true) {
-            slot.queue.clear();
+            slot.queue.retain(|(_, queued)| queued.setting != Setting::MicrophoneMute(false));
             slot.applied_at = Some(now);
             return Ok(self.applied(client, command, now));
         }
-        if slot.queue.is_empty() && slot.ready(control, now) {
+        if slot.queue.is_empty() && slot.ready(lane, now) {
             slot.applied_at = Some(now);
             return Ok(self.applied(client, command, now));
         }
-        slot.queue(client, command);
+        slot.queue(client, command)?;
         Ok(Vec::new())
     }
 
@@ -395,9 +411,14 @@ fn merged(batch: Vec<Act>) -> Vec<Act> {
     batch.into_iter().zip(kept).filter_map(|(act, kept)| kept.then_some(act)).collect()
 }
 
+fn retries(voice_unsaved: bool, brightness_unsaved: bool) -> impl Iterator<Item = Act> {
+    [(voice_unsaved, Act::StoreVoice), (brightness_unsaved, Act::StoreBrightness)].into_iter().filter_map(|(unsaved, act)| unsaved.then_some(act))
+}
+
 fn run_slowly(device: Device, acts: Receiver<Act>) {
     while let Ok(first) = acts.recv() {
-        let batch: Vec<Act> = std::iter::once(first).chain(acts.try_iter()).collect();
+        let mut batch: Vec<Act> = std::iter::once(first).chain(acts.try_iter()).collect();
+        batch.extend(retries(device.voice.settings_unsaved(), device.brightness_control.unsaved()));
         for planned in merged(batch) {
             act_slowly(&device, planned);
         }
@@ -721,6 +742,75 @@ mod tests {
         assert_eq!(centre.due(soon + Duration::from_millis(500), || OPEN).0, [Act::Apply(off)]);
     }
 
+    fn run_on(voice: &Voice, acts: Vec<Act>) {
+        for act in acts {
+            if let Act::Apply(command) = act {
+                act_on_voice(voice, command.setting);
+            }
+            assert_ne!(voice.active_mode(), Mode::WakeWord);
+        }
+    }
+
+    #[test]
+    fn the_voice_mode_and_the_mute_share_one_queue_in_arrival_order() {
+        let now = Instant::now();
+        let at = |millis| now + Duration::from_millis(millis);
+        let mut centre = opened(now);
+        let voice = Voice::unmuted();
+        voice.choose_mute(true);
+        let mode = |mode| command(Setting::VoiceMode(mode), Phase::Set);
+        let unmute = command(Setting::MicrophoneMute(false), Phase::Set);
+        run_on(&voice, applied(centre.set(1, mode(Mode::WakeWord), OPEN, at(0))));
+        run_on(&voice, applied(centre.set(1, mode(Mode::Off), OPEN, at(200))));
+        run_on(&voice, applied(centre.set(1, unmute, OPEN, at(300))));
+        assert!(voice.muted());
+        assert_eq!(centre.deadline(), Some(at(500)));
+        let (acts, _) = centre.due(at(500), || OPEN);
+        assert_eq!(acts, [Act::Apply(mode(Mode::Off))]);
+        run_on(&voice, acts);
+        assert!(centre.due(at(999), || OPEN).0.is_empty());
+        let (acts, _) = centre.due(at(1000), || OPEN);
+        assert_eq!(acts, [Act::Apply(unmute)]);
+        run_on(&voice, acts);
+        assert!(!voice.muted());
+        assert_eq!(voice.mode(), Mode::Off);
+    }
+
+    #[test]
+    fn a_mute_drops_only_the_queued_unmute_and_keeps_the_queued_mode() {
+        let now = Instant::now();
+        let at = |millis| now + Duration::from_millis(millis);
+        let mut centre = opened(now);
+        let off = command(Setting::VoiceMode(Mode::Off), Phase::Set);
+        let button = command(Setting::VoiceMode(Mode::Button), Phase::Set);
+        let mute = command(Setting::MicrophoneMute(true), Phase::Set);
+        let unmute = command(Setting::MicrophoneMute(false), Phase::Set);
+        assert_eq!(applied(centre.set(1, off, OPEN, at(0))), [Act::Apply(off)]);
+        assert!(applied(centre.set(1, unmute, OPEN, at(100))).is_empty());
+        assert!(applied(centre.set(1, button, OPEN, at(200))).is_empty());
+        assert_eq!(applied(centre.set(1, mute, OPEN, at(300))), [Act::Apply(mute)]);
+        assert!(centre.due(at(799), || OPEN).0.is_empty());
+        assert_eq!(centre.due(at(800), || OPEN).0, [Act::Apply(button)]);
+        assert_eq!(centre.deadline(), None);
+    }
+
+    #[test]
+    fn waiting_voice_commands_keep_the_newest_of_a_run_and_are_bounded() {
+        let now = Instant::now();
+        let mut centre = opened(now);
+        let mode = |mode| command(Setting::VoiceMode(mode), Phase::Set);
+        let mute = |muted| command(Setting::MicrophoneMute(muted), Phase::Set);
+        assert_eq!(applied(centre.set(1, mode(Mode::Off), OPEN, now)), [Act::Apply(mode(Mode::Off))]);
+        assert!(applied(centre.set(1, mode(Mode::Button), OPEN, now)).is_empty());
+        assert!(applied(centre.set(1, mode(Mode::WakeWord), OPEN, now)).is_empty());
+        for index in 1..MOST_WAITING_VOICE_COMMANDS {
+            let next = if index % 2 == 1 { mute(false) } else { mode(Mode::Off) };
+            assert!(applied(centre.set(1, next, OPEN, now)).is_empty());
+        }
+        assert_eq!(centre.set(1, mode(Mode::Button), OPEN, now), Err("too many voice commands are waiting"));
+        assert_eq!(centre.due(now + Duration::from_millis(500), || OPEN).0, [Act::Apply(mode(Mode::WakeWord))]);
+    }
+
     #[test]
     fn the_slow_worker_applies_only_the_newest_volume_drag_of_a_batch() {
         let drag = |value| Act::Apply(volume(value, Phase::Drag));
@@ -737,6 +827,15 @@ mod tests {
         let end = Act::Apply(volume(20, Phase::End));
         let batch = vec![Act::StoreMute, Act::StoreVoice, Act::StoreMute, end, Act::StoreBrightness, Act::StoreVoice, Act::StoreMute];
         assert_eq!(merged(batch), [end, Act::StoreBrightness, Act::StoreVoice, Act::StoreMute]);
+    }
+
+    #[test]
+    fn every_batch_retries_an_unsaved_write_once() {
+        let end = Act::Apply(volume(20, Phase::End));
+        let mut batch = vec![Act::StoreVoice, end];
+        batch.extend(retries(true, true));
+        assert_eq!(merged(batch), [end, Act::StoreVoice, Act::StoreBrightness]);
+        assert_eq!(retries(false, false).count(), 0);
     }
 
     #[test]

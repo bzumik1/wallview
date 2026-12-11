@@ -1,6 +1,6 @@
 use std::fs;
 use std::ops::RangeInclusive;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -436,6 +436,7 @@ impl State {
 struct Shared {
     state: Mutex<State>,
     store: Mutex<()>,
+    unsaved: AtomicBool,
     changes: AtomicU64,
 }
 
@@ -488,9 +489,13 @@ impl Brightness {
 
     pub fn persist(&self) {
         let _store = self.shared.store.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(error) = store(&self.settings()) {
-            crate::log_warning!("brightness: cannot store settings: {error}");
+        let stored = store(&self.settings());
+        if let Err(error) = &stored {
+            if !self.unsaved() {
+                crate::log_warning!("brightness: cannot store settings: {error}");
+            }
         }
+        self.shared.unsaved.store(stored.is_err(), Ordering::SeqCst);
     }
 
     fn update(&self, change: impl FnOnce(&mut State)) {
@@ -516,7 +521,11 @@ impl Brightness {
         let changed = state.settings != before;
         drop(state);
         self.changed();
-        changed
+        changed || self.unsaved()
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.shared.unsaved.load(Ordering::SeqCst)
     }
 
     pub fn set_minimum(&self, minimum: u32) {
