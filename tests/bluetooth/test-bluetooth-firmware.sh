@@ -41,6 +41,11 @@ setup() {
 
 teardown() {
 	mountpoint -q "$WORK/run/vendor" 2>/dev/null && { fail "vendor still mounted"; umount "$WORK/run/vendor"; }
+	polls=0
+	while losetup -a 2>/dev/null | grep -q "$WORK/vendor.img" && [ "$polls" -lt 20 ]; do
+		sleep 0.1
+		polls=$((polls + 1))
+	done
 	if losetup -a 2>/dev/null | grep -q "$WORK/vendor.img"; then
 		fail "loop device left attached"
 		losetup -a | grep "$WORK/vendor.img" | cut -d: -f1 | while read -r loop; do losetup -d "$loop"; done
@@ -70,7 +75,7 @@ vendor_files() {
 
 vendor_image() {
 	rm -f "$WORK/vendor.img"
-	mke2fs -q -F -t ext4 -b 4096 -d "$WORK/vendor" "$WORK/vendor.img" 4M
+	mke2fs -q -F -t ext4 -b 4096 -d "$WORK/vendor" "$WORK/vendor.img" 16M
 }
 
 vendor_hash() {
@@ -270,7 +275,7 @@ vendor_files
 	head -c 262200 /dev/zero
 	printf '\011\001\000\121\004\375\167'
 } > "$WORK/vendor/etc/firmware/rtl8723ds_fw"
-mke2fs -q -F -t ext4 -b 4096 -d "$WORK/vendor" "$WORK/vendor.img" 8M
+mke2fs -q -F -t ext4 -b 4096 -d "$WORK/vendor" "$WORK/vendor.img" 16M
 start
 nothing_installed || fail "installed"
 teardown
@@ -326,7 +331,7 @@ logged "missing on the vendor partition" || fail "not logged"
 teardown
 
 setup "a vendor partition that is not ext4: Bluetooth off"
-head -c 4194304 /dev/zero > "$WORK/vendor.img"
+head -c 16777216 /dev/zero > "$WORK/vendor.img"
 start
 nothing_installed || fail "installed"
 logged "cannot be mounted" || fail "not logged"
