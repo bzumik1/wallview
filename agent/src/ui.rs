@@ -362,6 +362,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
         },
         "display": {
             "on": device.backlight_on(),
+            "dark_room": device.dark_room.get(),
         },
         "voice": {
             "streaming": device.voice.streaming(),
