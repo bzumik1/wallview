@@ -111,7 +111,9 @@ TICK = 0x20000AA0
 TIMER_STATUS = 0x40000202
 AFE_IRQ_STATUS = 0x40001084
 TICK_CYCLES = {"feed": 27, "stopped": 25, "full": 19}
-AFE_CYCLES = 25
+AFE_CYCLES = {"asleep": 21, "window": 33, "elsewhere": 26}
+WAIT_LOOP_WFI, WAIT_LOOP_LOAD, WAIT_LOOP_BRANCH = 0xC24E, 0xC250, 0xC272
+STACKED_PC = 24
 I2C_FLASH_WINDOWS = (0x1DC0, 0x2000)
 I2C_REGISTERS = (0xD100, 0xD101, 0xD109, 0xD10B, 0xD10E, 0xD120, 0xD121, 0xD040, 0xD041, 0xD1F0, 0xD213, 0xD214,
                  0xD220, 0xD240, 0xD241, 0xD000, 0xD001, 0xD050, 0xD051, 0x0000, 0xFF00, 0xD0FF, 0xD1EF, 0xD21F, 0xCFFF)
@@ -1060,13 +1062,37 @@ class TargetAsm(unittest.TestCase):
 
     def test_irq3_afe(self):
         t = self.target
+        stacked = STACK_TOP + STACKED_PC
         for status in (0, 0x80, 0x7F, 0x1234, 0xFFFF):
-            t.reset()
-            t.set_io(AFE_IRQ_STATUS, status, 2)
-            got, seen = self.accesses_of("irq3_afe")
-            self.assertEqual((t.io(AFE_IRQ_STATUS, 2), seen, [name for name, _, _ in t.calls], got["cycles"]),
-                             (status | 0x80, [("read", AFE_IRQ_STATUS, 2), ("write", AFE_IRQ_STATUS, 2)],
-                              ["rom_irq3_line_done"], AFE_CYCLES), hex(status))
+            for pc, path, after in ((WAIT_LOOP_LOAD, "asleep", WAIT_LOOP_LOAD), (WAIT_LOOP_WFI, "window", WAIT_LOOP_LOAD),
+                                    (WAIT_LOOP_BRANCH, "window", WAIT_LOOP_LOAD), (0xCB9A, "elsewhere", 0xCB9A)):
+                t.reset()
+                t.set_io(AFE_IRQ_STATUS, status, 2)
+                t.put(stacked, struct.pack("<I", pc))
+                got, seen = self.accesses_of("irq3_afe")
+                frame = [("read", stacked, 4)] + [("write", stacked, 4)] * (path == "window")
+                self.assertEqual((t.io(AFE_IRQ_STATUS, 2), seen, [name for name, _, _ in t.calls], got["cycles"]),
+                                 (status | 0x80, frame + [("read", AFE_IRQ_STATUS, 2), ("write", AFE_IRQ_STATUS, 2)],
+                                  ["rom_irq3_line_done"], AFE_CYCLES[path]), (hex(status), hex(pc)))
+                self.assertEqual(struct.unpack("<I", bytes(t.chip.read_ram(stacked, 4)))[0], after, hex(pc))
+
+    def test_irq3_afe_moves_no_stacked_pc_outside_the_rom_wait_loop(self):
+        t = self.target
+        stacked = STACK_TOP + STACKED_PC
+        frame = [0xA5A50000 + k for k in range(8)]
+        values = list(range(0, 0x10000, 2)) + [0x1FFFFFFE, 0x20000370, 0x1C24E, 0x8000C250, 0xFFFFC24E, 0xFFFFFFFE]
+        t.reset()
+        moved = []
+        for pc in values:
+            frame[6] = pc
+            t.put(STACK_TOP, struct.pack("<8I", *frame))
+            self.run_function("irq3_afe")
+            after = struct.unpack("<8I", bytes(t.chip.read_ram(STACK_TOP, 32)))
+            self.assertEqual(after[:6] + after[7:], tuple(frame[:6] + frame[7:]), hex(pc))
+            if after[6] != pc:
+                self.assertEqual(after[6], WAIT_LOOP_LOAD, hex(pc))
+                moved.append(pc)
+        self.assertEqual(moved, [pc for pc in range(WAIT_LOOP_WFI, WAIT_LOOP_BRANCH + 2, 2) if pc != WAIT_LOOP_LOAD])
 
     def test_irq4_i2c(self):
         t = self.target

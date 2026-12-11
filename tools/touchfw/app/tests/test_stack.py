@@ -195,7 +195,7 @@ class Frames(unittest.TestCase):
 
     def test_a_function_written_in_its_own_asm_section_takes_its_frame_from_the_table(self):
         source = '__asm(".pushsection .text.irq3_afe, \\"ax\\", %progbits\\n");'
-        self.assertEqual(stack.naked_frames({"a": 4}, [source]), {"a": 4, "irq3_afe": 8})
+        self.assertEqual(stack.naked_frames({"a": 4}, [source]), {"a": 4, "irq3_afe": 0})
         with self.assertRaisesRegex(stack.StackError, "without a declared frame: unknown"):
             stack.naked_frames({}, [source.replace("irq3_afe", "unknown")])
         with self.assertRaisesRegex(stack.StackError, "written in asm"):

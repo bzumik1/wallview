@@ -2363,7 +2363,13 @@ def map_symbols(map_path):
     return out
 
 
-def rom_veneers(names=FRAME_ENTRIES + ("irq3_line_done",)):
+def rom_address(name):
+    sys.path.insert(0, str(HERE))
+    import rom
+    return rom.BY_SYMBOL["rom_" + name].address
+
+
+def rom_veneers(names=FRAME_ENTRIES):
     sys.path.insert(0, str(HERE))
     import rom
     return {name: rom.BY_SYMBOL["rom_" + name].target for name in names}
@@ -2402,7 +2408,7 @@ class Step1Probe:
                                                            lambda c, tok: None))
         chip.add_call_watch(self.veneers["ref_minus_raw"],
                             Window(lambda c: True, lambda c, tok: self.ref_minus_raw_returns.append(c.now())))
-        chip.add_call_watch(self.veneers["irq3_line_done"], Window(self.on_irq3_rom, lambda c, tok: None))
+        chip.add_call_watch(rom_address("irq3_line_done"), Window(self.on_irq3_rom, lambda c, tok: None))
         chip.add_call_watch(symbols["cb_afe_loader"], Window(self.afe_entry, self.afe_return))
 
     def on_event(self, event, t, data):

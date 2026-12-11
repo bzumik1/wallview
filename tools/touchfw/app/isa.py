@@ -6,6 +6,7 @@ from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 
 WIDE_ALLOWED = {"bl", "mrs", "dmb", "dsb", "isb"}
 FORBIDDEN = {"cbz", "cbnz", "cpsid", "blx", "svc", "bkpt", "udf"}
+TAIL_JUMPS = {(".text.irq3_afe", "bx", "r2")}
 PC_WRITERS_ALLOWED = {"pop", "bl", "b", "bx"}
 
 
@@ -34,7 +35,7 @@ def scan(image, sections, symbols, placements):
             for address, size, mnemonic, op_str in cs.disasm_lite(code, at):
                 decoded += size
                 count += 1
-                problem = judge(size, mnemonic, op_str)
+                problem = None if (p.name, mnemonic, op_str) in TAIL_JUMPS else judge(size, mnemonic, op_str)
                 if problem:
                     problems.append(f"{address:#06x} {mnemonic} {op_str}: {problem} ({p.name})")
             if decoded != len(code):

@@ -88,7 +88,7 @@ ENTRIES = (
     table_entry("report_build", 0x894C, 0xDF40, 36, 52),
     table_entry("publish_hook", 0x887A, 0xDF38, 12, 88),
     RomEntry("mode6_stream", 0x8452, 0xDF28, VENEER + 368, measured(368), (SLOT_AFE,), scan=True),
-    RomEntry("irq3_line_done", 0xCFE4, 0xDF20, 76,
+    RomEntry("irq3_line_done", 0xCFE4, None, 76,
              "[I] 12.5 IRQ3 frame use of 76 bytes above the exception frame (vendor wrapper, veneer and 0xcfe4)"),
     RomEntry("d1xx_dispatch", 0x8A28, None, IRQ4_DISPATCH, "[C] 12.5: d1xx_dispatch 20 + switch8 8"),
     table_entry("deep_sleep", 0x8F4A, None, 8, 8),

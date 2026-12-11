@@ -19,9 +19,10 @@ class StackError(Exception):
 
 
 SCAN_ONLY_PRIORITIES = {PRIORITY["IRQ3"]}
-NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "reset_handler": 0, "int_release": 0, "trk_rule": 20, "irq4_i2c": 20, "cb_edge": 32, "proximity": 20, "irq1_tick": 0, "irq3_afe": 8}
+NAKED_FRAMES = {"__aeabi_idivmod": 0, "cb_div": 4, "cb_mod": 4, "cb_row": 24, "raised_map_counter": 16, "diff_sums": 20, "common_mode_rows": 32, "trk_smooth_post": 28, "publish": 20, "reset_handler": 0, "int_release": 0, "trk_rule": 20, "irq4_i2c": 20, "cb_edge": 32, "proximity": 20, "irq1_tick": 0, "irq3_afe": 0}
 NAKED = re.compile(r"__attribute__\s*\(\([^()]*\bnaked\b[^()]*\)\)[\w\s*]*?\b(\w+)\s*\(")
 ASM_SECTION = re.compile(r"\.pushsection\s+\.text\.(\w+)")
+TAIL_JUMPS = {"irq3_afe": "rom_irq3_line_done"}
 TRANSIENT_FRAMES = {"mode_loop": 36, "irq4_i2c": 16}
 CONDITIONS = {"eq", "ne", "hs", "cs", "lo", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"}
 SP_READ = re.compile(r"add r[0-7], sp, #(0x[0-9a-f]+|\d+)")
@@ -274,6 +275,8 @@ class Graph:
             if caller is None or callee is None:
                 raise StackError(f"call {caller!r} -> {callee!r} cannot be attributed to a function")
             self.edges.setdefault(caller, set()).add(callee)
+        for caller in TAIL_JUMPS.keys() & functions.keys():
+            self.edges.setdefault(caller, set()).add(TAIL_JUMPS[caller])
         self.memo = {}
         self.rom_used = set()
 
