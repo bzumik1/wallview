@@ -79,6 +79,27 @@ impl Detector {
     }
 }
 
+struct Nightfall {
+    dark: bool,
+}
+
+impl Nightfall {
+    fn new() -> Nightfall {
+        Nightfall { dark: true }
+    }
+
+    fn update(&mut self, dark: Option<bool>, lux: Option<f64>) -> bool {
+        match dark {
+            Some(true) => !std::mem::replace(&mut self.dark, true),
+            Some(false) => {
+                self.dark &= lux.is_none_or(|lux| lux <= LEAVE_LUX);
+                false
+            }
+            None => false,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct DarkRoom {
     state: Arc<Mutex<Option<bool>>>,
@@ -100,8 +121,14 @@ fn read(device: &Device) -> Option<f64> {
 
 pub fn run(device: Device) {
     let mut detector = Detector::default();
+    let mut nightfall = Nightfall::new();
     loop {
-        device.dark_room.set(detector.update(read(&device), Instant::now()));
+        let lux = read(&device);
+        let dark = detector.update(lux, Instant::now());
+        device.dark_room.set(dark);
+        if nightfall.update(dark, lux) {
+            device.brightness_control.clear_adjustment();
+        }
         thread::sleep(TICK);
     }
 }
@@ -331,5 +358,47 @@ mod tests {
         for lux in [-0.1, f64::NAN, f64::INFINITY] {
             assert_eq!(usable(lux, PANEL_STEP, PANEL_INTEGRATION_S), None);
         }
+    }
+
+    const LIT: Option<f64> = Some(300.0);
+    const DARK: Option<f64> = Some(0.0);
+
+    fn nightfalls(periods: &[(Option<f64>, u64)]) -> Vec<usize> {
+        let mut room = Room::new();
+        let mut nightfall = Nightfall::new();
+        let mut count = |lux, seconds| (0..seconds).filter(|_| nightfall.update(room.after(1, lux), lux)).count();
+        periods.iter().map(|(lux, seconds)| count(*lux, *seconds)).collect()
+    }
+
+    #[test]
+    fn night_falls_once_each_evening() {
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (LIT, 600), (DARK, 600)]), [0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn night_does_not_fall_again_after_a_gap_at_night() {
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (None, 60), (DARK, 600)]), [0, 1, 0, 0]);
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (None, 60), (DARK, 600), (LIT, 600), (DARK, 600)]), [0, 1, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn night_falls_in_the_evening_after_a_gap_by_day() {
+        assert_eq!(nightfalls(&[(LIT, 600), (None, 60), (LIT, 600), (DARK, 600)]), [0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn night_falls_after_a_gap_over_dusk() {
+        assert_eq!(nightfalls(&[(LIT, 600), (None, 3600), (DARK, 600)]), [0, 0, 1]);
+    }
+
+    #[test]
+    fn night_does_not_fall_after_a_start_in_a_dark_room() {
+        assert_eq!(nightfalls(&[(DARK, 600), (LIT, 600), (DARK, 600)]), [0, 0, 1]);
+        assert_eq!(nightfalls(&[(None, 5), (DARK, 600)]), [0, 0]);
+    }
+
+    #[test]
+    fn night_does_not_fall_again_without_a_reading_above_twice_the_limit() {
+        assert_eq!(nightfalls(&[(LIT, 600), (DARK, 600), (None, 60), (Some(LEAVE_LUX), 600), (DARK, 600)]), [0, 1, 0, 0, 0]);
     }
 }
