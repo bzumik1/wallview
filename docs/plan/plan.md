@@ -438,6 +438,7 @@ Goal: the panel in the wall updates itself for years, safely and without removal
 - [ ] Browser memory leak: restarts controlled from HA + local safety net
 - [ ] Heat in the box: stop rendering with the display off, CPU temperature to HA
 - [ ] Hardware watchdog
+- [ ] Clean up the eMMC: remove the Android leftovers WallView no longer uses (`boot`, `kernel`, `resource`, `oem`; the Bluetooth firmware moved out of `vendor` first) and give the free space, mainly `userdata`, to `/data`; once the open boot chain no longer needs the vendor U-Boot's fallback, as one repartition with a tested way back (Jakub, 2026-12-11)
 
 ### Real limits over 10+ years
 
