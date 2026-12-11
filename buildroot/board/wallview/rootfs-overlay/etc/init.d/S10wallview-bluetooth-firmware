@@ -240,9 +240,14 @@ find_source() {
 		read_vendor "$STAGE" && SOURCE=$STAGE
 		return
 	fi
-	if copy_valid "$STORE.new" && promote; then
-		log "completed the interrupted copy in $STORE"
-		SOURCE=$STORE
+	if copy_valid "$STORE.new"; then
+		if promote; then
+			log "completed the interrupted copy in $STORE"
+			SOURCE=$STORE
+		else
+			log "cannot complete the interrupted copy in $STORE, using $STORE.new"
+			SOURCE=$STORE.new
+		fi
 		return
 	fi
 	[ -e "$STORE" ] && log "the copy in $STORE is damaged or incomplete"

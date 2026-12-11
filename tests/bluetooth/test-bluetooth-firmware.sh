@@ -337,11 +337,9 @@ teardown
 setup "a config above the size limit is refused"
 vendor_files
 {
-	printf '\125\253\043\207\333\007\014\000\020\002\200\222\004'
+	printf '\125\253\043\207\033\004\014\000\020\002\200\222\004'
 	head -c 12 /dev/zero
-	printf '\074\000\377'
-	head -c 255 /dev/zero
-	for entry in 1 2 3 4 5 6 7; do
+	for entry in 1 2 3 4; do
 		printf '\074\000\377'
 		head -c 255 /dev/zero
 	done
