@@ -6,7 +6,7 @@ from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 
 WIDE_ALLOWED = {"bl", "mrs", "dmb", "dsb", "isb"}
 FORBIDDEN = {"cbz", "cbnz", "cpsid", "blx", "svc", "bkpt", "udf"}
-TAIL_JUMPS = {(".text.irq3_afe", "bx", "r2")}
+TAIL_JUMPS = {(".text.irq3_afe", "bx", "r0")}
 PC_WRITERS_ALLOWED = {"pop", "bl", "b", "bx"}
 
 

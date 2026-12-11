@@ -111,9 +111,11 @@ TICK = 0x20000AA0
 TIMER_STATUS = 0x40000202
 AFE_IRQ_STATUS = 0x40001084
 TICK_CYCLES = {"feed": 27, "stopped": 25, "full": 19}
-AFE_CYCLES = {"asleep": 25, "window": 25, "elsewhere": 24}
+AFE_CYCLES = {"asleep": 30, "window": 30, "elsewhere": 29}
 WAIT_LOOP_WFI, WAIT_LOOP_LOAD, WAIT_LOOP_BRANCH = 0xC24E, 0xC250, 0xC272
 STACKED_PC = 24
+EXC_RETURN_THREAD = 0xFFFFFFF9
+EXCEPTIONS = {"irq3_afe": 19}
 I2C_FLASH_WINDOWS = (0x1DC0, 0x2000)
 I2C_REGISTERS = (0xD100, 0xD101, 0xD109, 0xD10B, 0xD10E, 0xD120, 0xD121, 0xD040, 0xD041, 0xD1F0, 0xD213, 0xD214,
                  0xD220, 0xD240, 0xD241, 0xD000, 0xD001, 0xD050, 0xD051, 0x0000, 0xFF00, 0xD0FF, 0xD1EF, 0xD21F, 0xCFFF)
@@ -387,7 +389,10 @@ class Target:
         mu.reg_write(arm.UC_ARM_REG_SP, STACK_TOP)
         for k, value in enumerate(args):
             mu.reg_write(getattr(arm, f"UC_ARM_REG_R{k}"), value & U32)
-        mu.reg_write(arm.UC_ARM_REG_LR, self.symbols["irq_spin"] | 1)
+        exception = EXCEPTIONS.get(name)
+        ch.active = [] if exception is None else [(exception, 0xC0)]
+        mu.reg_write(arm.UC_ARM_REG_IPSR, exception or 0)
+        mu.reg_write(arm.UC_ARM_REG_LR, self.symbols["irq_spin"] | 1 if exception is None else EXC_RETURN_THREAD)
         mu.reg_write(arm.UC_ARM_REG_PC, entry)
         out = {}
 
@@ -403,7 +408,11 @@ class Target:
                 c.mu.emu_stop()
 
         ch.add_call_watch(entry, Watch())
-        ch.run(ch.t + CALL_LIMIT_PS)
+        try:
+            ch.run(ch.t + CALL_LIMIT_PS)
+        finally:
+            ch.active = []
+            mu.reg_write(arm.UC_ARM_REG_IPSR, 0)
         if "cycles" not in out:
             raise AssertionError(f"{name}{args}: did not return, findings {ch.findings}")
         if ch.findings:
