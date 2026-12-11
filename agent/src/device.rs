@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::bluetooth::Bluetooth;
 use crate::command;
+use crate::dark_room::DarkRoom;
 use crate::engine::Engine;
 use crate::kiosk::{self, Restart, Running};
 use crate::brightness::{Brightness, Curve};
@@ -78,6 +79,7 @@ pub struct Device {
     pub bluetooth: Bluetooth,
     pub brightness_control: Brightness,
     pub presence: Presence,
+    pub dark_room: DarkRoom,
     pub voice: Voice,
     pub media: Media,
     pub update: Update,
@@ -140,6 +142,7 @@ impl Device {
             bluetooth: Bluetooth::load(),
             brightness_control: Brightness::load(),
             presence: Presence::load(),
+            dark_room: DarkRoom::default(),
             voice: Voice::load(),
             media: Media::new(),
             update: Update::load(),
@@ -296,7 +299,15 @@ impl Device {
 
     pub fn illuminance(&self) -> Option<f64> {
         let sensor = self.light_sensor.as_ref()?;
-        Some(read_number(sensor.join("in_illuminance_raw"))? * read_number(sensor.join("in_illuminance_scale"))?)
+        Some(read_number(sensor.join("in_illuminance_raw"))? * self.illuminance_step()?)
+    }
+
+    pub fn illuminance_step(&self) -> Option<f64> {
+        read_number(self.light_sensor.as_ref()?.join("in_illuminance_scale"))
+    }
+
+    pub fn illuminance_integration_s(&self) -> Option<f64> {
+        read_number(self.light_sensor.as_ref()?.join("in_illuminance_integration_time"))
     }
 
     pub fn set_light_sensor(&self, attribute: &str, value: &str) -> bool {
