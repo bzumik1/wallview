@@ -11,9 +11,15 @@ FAILED=0
 CURRENT=
 if [ -n "$TEST_BUSYBOX" ]; then
 	APPLETS=$(mktemp -d)
-	for applet in od dd awk head sha256sum losetup mount umount mountpoint; do
-		ln -s "$(command -v busybox)" "$APPLETS/$applet"
+	for applet in od dd awk head sha256sum losetup mount umount mountpoint fsync; do
+		busybox --list | grep -qx "$applet" && ln -s "$(command -v busybox)" "$APPLETS/$applet"
 	done
+	PATH=$APPLETS:$PATH
+fi
+if ! command -v fsync > /dev/null; then
+	[ -n "$APPLETS" ] || APPLETS=$(mktemp -d)
+	printf '#!/bin/sh\nexec sync "$@"\n' > "$APPLETS/fsync"
+	chmod +x "$APPLETS/fsync"
 	PATH=$APPLETS:$PATH
 fi
 
@@ -63,8 +69,8 @@ patch_file() {
 
 config_file() {
 	{
-		printf '\125\253\043\207\023\000\014\000\020'
-		head -c 16 /dev/zero | tr '\0' '\001'
+		printf '\125\253\043\207\023\000\014\000\020\002\200\222\004'
+		head -c 12 /dev/zero | tr '\0' '\001'
 	} > "$1"
 }
 
@@ -312,12 +318,118 @@ vendor_files
 {
 	printf '\125\253\043\207\034\000\074\000\006'
 	head -c 6 /dev/zero
-	printf '\014\000\020'
-	head -c 16 /dev/zero | tr '\0' '\002'
+	printf '\014\000\020\001\120\000\000'
+	head -c 12 /dev/zero | tr '\0' '\002'
 } > "$WORK/vendor/etc/firmware/rtl8723ds_config"
 vendor_image
 start
 installed_from_vendor || fail "not installed"
+teardown
+
+setup "a config with an unknown baud rate code is refused"
+vendor_files
+printf '\001\001\001\001' | dd of="$WORK/vendor/etc/firmware/rtl8723ds_config" bs=1 seek=9 conv=notrunc 2>/dev/null
+vendor_image
+start
+nothing_installed || fail "installed"
+teardown
+
+setup "a config above the size limit is refused"
+vendor_files
+{
+	printf '\125\253\043\207\333\007\014\000\020\002\200\222\004'
+	head -c 12 /dev/zero
+	printf '\074\000\377'
+	head -c 255 /dev/zero
+	for entry in 1 2 3 4 5 6 7; do
+		printf '\074\000\377'
+		head -c 255 /dev/zero
+	done
+} > "$WORK/vendor/etc/firmware/rtl8723ds_config"
+vendor_image
+start
+nothing_installed || fail "installed"
+teardown
+
+setup "a vendor partition with a journal to replay is read without writing it"
+vendor_files
+vendor_image
+debugfs -w -R "feature needs_recovery" "$WORK/vendor.img" > /dev/null 2>&1
+dumpe2fs -h "$WORK/vendor.img" 2>/dev/null | grep -q needs_recovery || fail "needs_recovery not set"
+before=$(vendor_hash)
+start
+installed_from_vendor || fail "not installed"
+[ "$(vendor_hash)" = "$before" ] || fail "vendor image changed"
+teardown
+
+setup "a symbolic link to the firmware directory on the vendor partition is refused"
+mkdir -p "$WORK/vendor/etc/real"
+patch_file "$WORK/vendor/etc/real/rtl8723ds_fw"
+config_file "$WORK/vendor/etc/real/rtl8723ds_config"
+rmdir "$WORK/vendor/etc/firmware"
+ln -s real "$WORK/vendor/etc/firmware"
+vendor_image
+start
+nothing_installed || fail "installed"
+teardown
+
+setup "a copy that cannot be kept in /data is still installed"
+vendor_files
+vendor_image
+rm -rf "$WORK/data/wallview"
+echo file > "$WORK/data/wallview"
+start
+installed_from_vendor || fail "not installed"
+reprobed || fail "not probed again"
+logged "cannot keep a copy" || fail "not logged"
+[ "$(state)" = "$WORK/run/bluetooth-firmware.stage" ] || fail "state $(state)"
+teardown
+
+setup "an interrupted copy in /data is completed without the vendor partition"
+vendor_files
+vendor_image
+start
+mv "$WALLVIEW_BTFW_STORE" "$WALLVIEW_BTFW_STORE.new"
+rm -rf "$WORK/firmware/rtl_bt" "$WORK/run/bluetooth-firmware" "$WORK/vendor.img"
+start
+logged "completed the interrupted copy" || fail "not logged"
+stored || fail "copy not completed"
+[ -e "$WALLVIEW_BTFW_STORE.new" ] && fail "partial copy left"
+installed_from_vendor || fail "not installed"
+teardown
+
+setup "a valid copy is used while /data is not reported ready"
+vendor_files
+vendor_image
+start
+rm -rf "$WORK/firmware/rtl_bt" "$WORK/run/bluetooth-firmware" "$WORK/vendor.img"
+rm -f "$WORK/run/storage-ready"
+start
+installed_from_vendor || fail "not installed"
+[ "$(state)" = "$WALLVIEW_BTFW_STORE" ] || fail "state $(state)"
+teardown
+
+setup "a failed unbind leaves the device bound"
+vendor_files
+vendor_image
+rm -f "$WORK/driver/unbind"
+mkdir "$WORK/driver/unbind"
+start
+[ -s "$WORK/driver/bind" ] && fail "bound although the unbind failed"
+logged "could not be probed again" || fail "not logged"
+teardown
+
+setup "the probe runs in the background"
+vendor_files
+vendor_image
+export WALLVIEW_BTFW_BACKGROUND=yes
+start
+polls=0
+until reprobed || [ "$polls" -ge 50 ]; do
+	sleep 0.1
+	polls=$((polls + 1))
+done
+reprobed || fail "not probed again"
 teardown
 
 setup "symbolic links on the vendor partition are refused"

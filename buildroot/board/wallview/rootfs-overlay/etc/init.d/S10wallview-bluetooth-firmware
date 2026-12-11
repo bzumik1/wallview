@@ -21,6 +21,7 @@ CONFIG_LIMIT=1024
 REALTECH=5265616c74656368
 PATCH_TAIL=0901005104fd77
 SUMS=SHA256SUMS
+BAUD_CODES="38969354 100093956 20484 76709890 17989634 20482 45057 76709889 86663169 20481 38977556"
 KNOWN="e4d891489337086e61a6be5d4544b918fabf199e2261550c208d5a2a2d2cdcd0  $PATCH
 a12573a959e852e1d2dce8a583b6ffa68191e70ca4e15e204c48c28d859998fc  $PATCH
 6ddeb15f23588053e00cb08d25588bd7cf98d60fa93d9478efcef4ae8064a7ac  $CONFIG"
@@ -61,7 +62,8 @@ config_valid() {
 	regular "$1" || return 1
 	size=$(size_of "$1")
 	[ -n "$size" ] && [ "$size" -ge "$CONFIG_MIN" ] && [ "$size" -le "$CONFIG_LIMIT" ] || return 1
-	od -An -v -tu1 "$1" | awk '
+	od -An -v -tu1 "$1" | awk -v codes="$BAUD_CODES" '
+		BEGIN { split(codes, list, " "); for (i in list) known[list[i]] = 1 }
 		{ for (i = 1; i <= NF; i++) b[n++] = $i + 0 }
 		END {
 			if (n < 6 || b[0] != 85 || b[1] != 171 || b[2] != 35 || b[3] != 135) exit 1
@@ -72,7 +74,11 @@ config_valid() {
 				offset = b[p] + 256 * b[p + 1]
 				len = b[p + 2]
 				if (p + 3 + len > n) exit 1
-				if (offset == 12 && len >= 4) uart = 1
+				if (offset == 12 && len >= 4) {
+					baud = b[p + 3] + 256 * b[p + 4] + 65536 * b[p + 5] + 16777216 * b[p + 6]
+					if (!(baud in known)) exit 1
+					uart = 1
+				}
 				p += 3 + len
 			}
 			if (p != n || !uart) exit 1
@@ -106,11 +112,11 @@ describe() {
 	log "patch fw_version $(fw_version "$1")"
 }
 
-store_valid() {
-	[ -d "$STORE" ] && [ ! -L "$STORE" ] || return 1
-	pair_valid "$STORE" || return 1
-	regular "$STORE/$SUMS" || return 1
-	[ "$(sums "$STORE")" = "$(cat "$STORE/$SUMS")" ]
+copy_valid() {
+	[ -d "$1" ] && [ ! -L "$1" ] || return 1
+	pair_valid "$1" || return 1
+	regular "$1/$SUMS" || return 1
+	[ "$(sums "$1")" = "$(cat "$1/$SUMS")" ]
 }
 
 vendor_partition() {
@@ -159,7 +165,8 @@ read_vendor() {
 	rm -rf "$1"
 	mkdir -p "$1"
 	copied=no
-	copy_bounded "$VENDOR_MOUNT/$VENDOR_PATCH" "$1/$PATCH" "$PATCH_LIMIT" &&
+	[ ! -L "$VENDOR_MOUNT/etc" ] && [ ! -L "$VENDOR_MOUNT/etc/firmware" ] &&
+		copy_bounded "$VENDOR_MOUNT/$VENDOR_PATCH" "$1/$PATCH" "$PATCH_LIMIT" &&
 		copy_bounded "$VENDOR_MOUNT/$VENDOR_CONFIG" "$1/$CONFIG" "$CONFIG_LIMIT" &&
 		copied=yes
 	timeout 30 umount "$VENDOR_MOUNT" 2>/dev/null || log "the vendor partition stays mounted on $VENDOR_MOUNT"
@@ -175,19 +182,20 @@ read_vendor() {
 	describe "$1"
 }
 
+promote() {
+	rm -rf "$STORE" && mv "$STORE.new" "$STORE" && fsync "${STORE%/*}"
+}
+
 save_store() {
 	local new=$STORE.new
 	rm -rf "$new"
 	mkdir -p "$new" && chmod 0700 "$new" &&
 		cp "$1/$PATCH" "$1/$CONFIG" "$new/" &&
 		sums "$1" > "$new/$SUMS" &&
-		sync &&
-		store_valid_at "$new" "$1" || { rm -rf "$new"; return 1; }
-	rm -rf "$STORE" && mv "$new" "$STORE" && sync
-}
-
-store_valid_at() {
-	pair_valid "$1" && [ "$(sums "$1")" = "$(sums "$2")" ] && [ "$(sums "$1")" = "$(cat "$1/$SUMS")" ]
+		fsync "$new/$PATCH" "$new/$CONFIG" "$new/$SUMS" "$new" &&
+		copy_valid "$new" &&
+		[ "$(sums "$new")" = "$(sums "$1")" ] || { rm -rf "$new"; return 1; }
+	promote
 }
 
 install_firmware() {
@@ -223,12 +231,17 @@ reprobe() {
 
 find_source() {
 	SOURCE=
+	if copy_valid "$STORE"; then
+		SOURCE=$STORE
+		return
+	fi
 	if [ ! -e "$STORAGE_READY" ]; then
 		log "/data is not available: reading the vendor partition without keeping a copy"
 		read_vendor "$STAGE" && SOURCE=$STAGE
 		return
 	fi
-	if store_valid; then
+	if copy_valid "$STORE.new" && promote; then
+		log "completed the interrupted copy in $STORE"
 		SOURCE=$STORE
 		return
 	fi

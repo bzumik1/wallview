@@ -438,7 +438,7 @@ Goal: the panel in the wall updates itself for years, safely and without removal
 - [ ] Browser memory leak: restarts controlled from HA + local safety net
 - [ ] Heat in the box: stop rendering with the display off, CPU temperature to HA
 - [ ] Hardware watchdog
-- [ ] Clean up the eMMC: remove the Android leftovers WallView no longer uses (`boot`, `kernel`, `resource`, `oem`; the Bluetooth firmware moved out of `vendor` first: done in #305, every boot copies it to `/data/wallview/bluetooth/`, so the repartition must keep that directory and every panel must have booted such an image once) and give the free space, mainly `userdata`, to `/data`; once the open boot chain no longer needs the vendor U-Boot's fallback, as one repartition with a tested way back (Jakub, 2026-12-11)
+- [ ] Clean up the eMMC: remove the Android leftovers WallView no longer uses (`boot`, `kernel`, `resource`, `oem`; the Bluetooth firmware moved out of `vendor` first: since #305 a boot without a valid copy in `/data/wallview/bluetooth/` copies it from `vendor`; the clean-up must check that copy (and make it if missing) before removing `vendor`, keep it through the repartition and decide where a second copy lives, see `docs/wallview-os.md` "Bluetooth firmware") and give the free space, mainly `userdata`, to `/data`; once the open boot chain no longer needs the vendor U-Boot's fallback, as one repartition with a tested way back (Jakub, 2026-12-11)
 
 ### Real limits over 10+ years
 

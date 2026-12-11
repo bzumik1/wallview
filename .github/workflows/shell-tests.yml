@@ -55,5 +55,6 @@ jobs:
         run: sudo TEST_SHELL=dash sh tests/bluetooth/test-bluetooth-firmware.sh
       - name: Bluetooth firmware with BusyBox applets
         run: |
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends busybox
-          sudo TEST_SHELL=dash TEST_BUSYBOX=1 sh tests/bluetooth/test-bluetooth-firmware.sh
+          sudo TEST_SHELL="busybox sh" TEST_BUSYBOX=1 sh tests/bluetooth/test-bluetooth-firmware.sh
