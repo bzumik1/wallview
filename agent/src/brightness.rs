@@ -439,6 +439,15 @@ impl Brightness {
         }
     }
 
+    fn follow(&self, level: f64, backlight: &Backlight) {
+        let mut state = self.lock();
+        let effect = state.effect();
+        state.follow(level, backlight);
+        if state.effect() != effect {
+            self.changed();
+        }
+    }
+
     pub fn request(&self, device: &Device, level: Level, phase: Phase) {
         let mut state = self.lock();
         let Some(duty) = state.request(level, phase, &device.backlight(), Instant::now()) else {
@@ -467,7 +476,7 @@ pub fn run(device: Device) {
         }
         if ticks == 0 || followed.is_none() {
             if let Some(lux) = device.illuminance() {
-                brightness.lock().follow(perceived_level(lux), &device.backlight());
+                brightness.follow(perceived_level(lux), &device.backlight());
             }
         }
         ticks = (ticks + 1) % SAMPLE_TICKS;
@@ -1119,6 +1128,17 @@ mod tests {
         assert_eq!(EFFECTS.map(effect_is_auto), [true, true, false]);
         for effect in ["None", "Rainbow", "auto", ""] {
             assert!(!effect_is_auto(effect));
+        }
+    }
+
+    #[test]
+    fn counts_a_change_when_the_first_reading_ends_an_adjustment() {
+        for (requested, changes, effect) in [(30, 1, "Auto"), (60, 0, "Auto (adjusted)")] {
+            let mut panel = Panel::before_the_first_reading(80);
+            panel.set(requested);
+            let brightness = Brightness { shared: Arc::new(Shared { state: Mutex::new(panel.state), ..Default::default() }) };
+            brightness.follow(panel.light(30), &panel.backlight);
+            assert_eq!((brightness.changes(), brightness.effect()), (changes, effect));
         }
     }
 
