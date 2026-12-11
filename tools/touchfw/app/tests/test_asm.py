@@ -1074,7 +1074,7 @@ class TargetAsm(unittest.TestCase):
                 got, seen = self.accesses_of("irq3_afe")
                 frame = [("read", stacked, 4)] + [("write", stacked, 4)] * (after != pc)
                 self.assertEqual((t.io(AFE_IRQ_STATUS, 2), seen, [name for name, _, _ in t.calls], got["cycles"]),
-                                 (status | 0x80, frame + [("read", AFE_IRQ_STATUS, 2), ("write", AFE_IRQ_STATUS, 2)],
+                                 (status | 0x80, [("read", AFE_IRQ_STATUS, 2), ("write", AFE_IRQ_STATUS, 2)] + frame,
                                   ["rom_irq3_line_done"], AFE_CYCLES[path]), (hex(status), hex(pc)))
                 self.assertEqual(struct.unpack("<I", bytes(t.chip.read_ram(stacked, 4)))[0], after, hex(pc))
 

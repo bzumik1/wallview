@@ -1132,11 +1132,15 @@ Two corrections of the method, not relaxations, applied to both images alike (Op
 
 `irq3_afe` rewinds the stacked PC to 0xC250 only where a wake-up would be lost: 0xC24E (the `wfi` not yet executed) and
 0xC25C to 0xC272 (the mask was read at 0xC25A). Asleep (0xC250) and 0xC252 to 0xC25A, where the pass still reads the
-mask, keep their PC, so no partial pass is repeated there. The first test (PC - 0xC250 at most 10) branches past the
+mask, keep their PC, so no partial pass is repeated there. The conversion start (bit 7 of 0x40001084) is written first,
+right after the `ldm`, so it is as early as in A and does not wait for the PC tests: the literal 0xC2500080 gives the
+bit in its low half, which is all the `strh` writes, and `lsrs #16` then leaves 0xC250 for the tests and the rewind,
+with the same instructions, cycles and size as before. The first test (PC - 0xC250 at most 10) branches past the
 store for asleep and the unread mask, the second (PC - 0xC24E at most 0x24) branches past it for every PC outside the
 loop; the rewind falls through to the store. N = 0: asleep 24, rewind 27, elsewhere 27 cycles in `test_irq3_afe`.
-The exposure of exception 19 has two values, one per path (`driver`, 500 ms): 6/7 at N = 0, 11/13 at `word` N = 1 b1 p1
-and 16/19 at N = 2, above the vendor's 5/9/13. Jakub's grant allows that only with no lost wake-up and no corner in which
+The exposure of exception 19 has two values, one per path (`driver`, 500 ms): 8/9 at N = 0, 13/15 at `word` N = 1 b1 p1
+and 18/21 at N = 2 (2 more than with the start written last, because the stacked PC is now read after the start), above
+the vendor's 5/9/13. Jakub's grant allows that only with no lost wake-up and no corner in which
 the handler is longer than the vendor's, so `Exposure` pins the values and checks the limit for exceptions 17 and 20
 only. The handler grew to 44 bytes (A: 28) and is now placed before `irq1_tick`; against A, `irq1_tick` and `irq2_gpio`
 moved by 44 bytes and the sections from `cb_div` to `__aeabi_uidivmod` by 12, each address mod 4 kept: the word timing
