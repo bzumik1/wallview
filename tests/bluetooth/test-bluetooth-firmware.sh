@@ -1,0 +1,363 @@
+#!/bin/sh
+
+if [ -z "$WALLVIEW_BTFW_TEST_NAMESPACE" ]; then
+	exec unshare -m --propagation private env WALLVIEW_BTFW_TEST_NAMESPACE=1 sh "$0" "$@"
+fi
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+S10=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S10wallview-bluetooth-firmware
+SHELL_UNDER_TEST=${TEST_SHELL:-sh}
+FAILED=0
+CURRENT=
+if [ -n "$TEST_BUSYBOX" ]; then
+	APPLETS=$(mktemp -d)
+	for applet in od dd awk head sha256sum losetup mount umount mountpoint; do
+		ln -s "$(command -v busybox)" "$APPLETS/$applet"
+	done
+	PATH=$APPLETS:$PATH
+fi
+
+fail() {
+	echo "FAIL [$CURRENT] $1"
+	FAILED=$((FAILED + 1))
+}
+
+setup() {
+	CURRENT=$1
+	WORK=$(mktemp -d)
+	export WALLVIEW_BTFW_FIRMWARE=$WORK/firmware
+	export WALLVIEW_BTFW_STORE=$WORK/data/wallview/bluetooth
+	export WALLVIEW_BTFW_VENDOR_DEVICE=$WORK/vendor.img
+	export WALLVIEW_BTFW_SYS_BLOCK=$WORK/sys-block
+	export WALLVIEW_BTFW_DRIVER=$WORK/driver
+	export WALLVIEW_BTFW_RUN=$WORK/run
+	export WALLVIEW_BTFW_KMSG=$WORK/kmsg
+	export WALLVIEW_BTFW_BACKGROUND=no
+	mkdir -p "$WORK/firmware" "$WORK/data/wallview" "$WORK/run" "$WORK/driver/serial0-0" "$WORK/vendor/etc/firmware" "$WORK/sys-block"
+	: > "$WORK/driver/unbind"
+	: > "$WORK/driver/bind"
+	touch "$WORK/run/storage-ready"
+}
+
+teardown() {
+	mountpoint -q "$WORK/run/vendor" 2>/dev/null && { fail "vendor still mounted"; umount "$WORK/run/vendor"; }
+	if losetup -a 2>/dev/null | grep -q "$WORK/vendor.img"; then
+		fail "loop device left attached"
+		losetup -a | grep "$WORK/vendor.img" | cut -d: -f1 | while read -r loop; do losetup -d "$loop"; done
+	fi
+	rm -rf "$WORK"
+}
+
+patch_file() {
+	{
+		printf 'Realtech'
+		head -c 85 /dev/zero
+		printf '\011\001\000\121\004\375\167'
+	} > "$1"
+}
+
+config_file() {
+	{
+		printf '\125\253\043\207\023\000\014\000\020'
+		head -c 16 /dev/zero | tr '\0' '\001'
+	} > "$1"
+}
+
+vendor_files() {
+	patch_file "$WORK/vendor/etc/firmware/rtl8723ds_fw"
+	config_file "$WORK/vendor/etc/firmware/rtl8723ds_config"
+}
+
+vendor_image() {
+	rm -f "$WORK/vendor.img"
+	mke2fs -q -F -t ext4 -b 4096 -d "$WORK/vendor" "$WORK/vendor.img" 4M
+}
+
+vendor_hash() {
+	sha256sum "$WORK/vendor.img" | cut -d' ' -f1
+}
+
+start() {
+	$SHELL_UNDER_TEST "$S10" start > "$WORK/out" 2>&1
+	CODE=$?
+	[ "$CODE" = 0 ] || fail "exit code $CODE"
+}
+
+state() {
+	cat "$WORK/run/bluetooth-firmware" 2>/dev/null
+}
+
+same() {
+	[ "$(sha256sum < "$1")" = "$(sha256sum < "$2")" ]
+}
+
+installed_from_vendor() {
+	same "$WORK/firmware/rtl_bt/rtl8723ds_fw.bin" "$WORK/vendor/etc/firmware/rtl8723ds_fw" &&
+		same "$WORK/firmware/rtl_bt/rtl8723ds_config.bin" "$WORK/vendor/etc/firmware/rtl8723ds_config"
+}
+
+stored() {
+	same "$WALLVIEW_BTFW_STORE/rtl8723ds_fw.bin" "$WORK/vendor/etc/firmware/rtl8723ds_fw" &&
+		same "$WALLVIEW_BTFW_STORE/rtl8723ds_config.bin" "$WORK/vendor/etc/firmware/rtl8723ds_config" &&
+		(cd "$WALLVIEW_BTFW_STORE" && sha256sum -c SHA256SUMS > /dev/null 2>&1)
+}
+
+reprobed() {
+	[ "$(cat "$WORK/driver/unbind")" = serial0-0 ] && [ "$(cat "$WORK/driver/bind")" = serial0-0 ]
+}
+
+not_reprobed() {
+	[ ! -s "$WORK/driver/unbind" ] && [ ! -s "$WORK/driver/bind" ]
+}
+
+nothing_installed() {
+	[ ! -e "$WORK/firmware/rtl_bt/rtl8723ds_fw.bin" ] && [ ! -e "$WORK/firmware/rtl_bt/rtl8723ds_config.bin" ]
+}
+
+logged() {
+	grep -q "$1" "$WORK/kmsg" 2>/dev/null
+}
+
+setup "first boot copies from vendor, keeps a copy in /data and probes again"
+vendor_files
+vendor_image
+before=$(vendor_hash)
+start
+installed_from_vendor || fail "firmware not installed"
+stored || fail "no valid copy in /data"
+reprobed || fail "not probed again"
+[ "$(state)" = "$WALLVIEW_BTFW_STORE" ] || fail "state $(state)"
+[ "$(vendor_hash)" = "$before" ] || fail "vendor image changed"
+logged "copied from the vendor partition" || fail "copy not logged"
+logged "not seen before" || fail "hash not logged"
+logged "fw_version 0x00000000" || fail "fw_version not logged"
+[ -e "$WORK/run/bluetooth-firmware.stage" ] && fail "stage left behind"
+teardown
+
+setup "a second start in the same boot does nothing"
+vendor_files
+vendor_image
+start
+: > "$WORK/driver/unbind"
+: > "$WORK/driver/bind"
+rm -rf "$WORK/firmware/rtl_bt"
+start
+not_reprobed || fail "probed again"
+nothing_installed || fail "installed again"
+teardown
+
+setup "later boot uses the copy in /data without the vendor partition"
+vendor_files
+vendor_image
+start
+rm -rf "$WORK/firmware/rtl_bt" "$WORK/run/bluetooth-firmware" "$WORK/vendor.img"
+: > "$WORK/driver/unbind"
+: > "$WORK/driver/bind"
+start
+installed_from_vendor || fail "firmware not installed from /data"
+reprobed || fail "not probed again"
+[ "$(state)" = "$WALLVIEW_BTFW_STORE" ] || fail "state $(state)"
+teardown
+
+setup "no vendor partition and no copy: Bluetooth off, boot goes on"
+start
+nothing_installed || fail "something installed"
+not_reprobed || fail "probed again"
+[ "$(state)" = none ] || fail "state $(state)"
+logged "Bluetooth stays off" || fail "not logged"
+[ -e "$WALLVIEW_BTFW_STORE" ] && fail "store created"
+teardown
+
+setup "no vendor device set: the partition is found by its name"
+unset WALLVIEW_BTFW_VENDOR_DEVICE
+mkdir -p "$WORK/sys-block/mmcblk9p12"
+printf 'DEVNAME=mmcblk9p12\nPARTNAME=vendor\n' > "$WORK/sys-block/mmcblk9p12/uevent"
+start
+logged "cannot be read" || fail "the missing device was not reported"
+[ "$(state)" = none ] || fail "state $(state)"
+teardown
+
+setup "two vendor partitions are refused"
+unset WALLVIEW_BTFW_VENDOR_DEVICE
+for name in mmcblk9p12 mmcblk9p13; do
+	mkdir -p "$WORK/sys-block/$name"
+	printf 'DEVNAME=%s\nPARTNAME=vendor\n' "$name" > "$WORK/sys-block/$name/uevent"
+done
+start
+logged "no single vendor partition" || fail "not refused"
+teardown
+
+setup "a wiped /data is filled again from the vendor partition"
+vendor_files
+vendor_image
+start
+rm -rf "$WORK/firmware/rtl_bt" "$WORK/run/bluetooth-firmware" "$WALLVIEW_BTFW_STORE"
+start
+stored || fail "no copy in /data"
+installed_from_vendor || fail "not installed"
+teardown
+
+setup "a damaged copy is replaced from the vendor partition"
+vendor_files
+vendor_image
+start
+rm -rf "$WORK/firmware/rtl_bt" "$WORK/run/bluetooth-firmware"
+printf 'X' | dd of="$WALLVIEW_BTFW_STORE/rtl8723ds_fw.bin" bs=1 seek=20 conv=notrunc 2>/dev/null
+start
+logged "damaged or incomplete" || fail "damage not logged"
+stored || fail "copy not replaced"
+installed_from_vendor || fail "not installed"
+teardown
+
+setup "a damaged copy without the vendor partition: Bluetooth off, copy kept"
+vendor_files
+vendor_image
+start
+rm -rf "$WORK/firmware/rtl_bt" "$WORK/run/bluetooth-firmware" "$WORK/vendor.img"
+printf 'X' | dd of="$WALLVIEW_BTFW_STORE/rtl8723ds_fw.bin" bs=1 seek=20 conv=notrunc 2>/dev/null
+start
+nothing_installed || fail "damaged copy installed"
+[ "$(state)" = none ] || fail "state $(state)"
+[ -e "$WALLVIEW_BTFW_STORE/rtl8723ds_fw.bin" ] || fail "damaged copy removed"
+teardown
+
+setup "the image's own firmware is kept and nothing is probed again"
+vendor_files
+vendor_image
+mkdir -p "$WORK/firmware/rtl_bt"
+echo image > "$WORK/firmware/rtl_bt/rtl8723ds_fw.bin"
+echo image > "$WORK/firmware/rtl_bt/rtl8723ds_config.bin"
+start
+[ "$(cat "$WORK/firmware/rtl_bt/rtl8723ds_fw.bin")" = image ] || fail "image firmware replaced"
+not_reprobed || fail "probed again"
+[ "$(state)" = image ] || fail "state $(state)"
+stored || fail "no copy kept in /data"
+teardown
+
+setup "/data not ready: installed from the vendor partition without a copy"
+vendor_files
+vendor_image
+rm -f "$WORK/run/storage-ready"
+start
+installed_from_vendor || fail "not installed"
+reprobed || fail "not probed again"
+[ -e "$WALLVIEW_BTFW_STORE" ] && fail "copy written without /data"
+logged "/data is not available" || fail "not logged"
+teardown
+
+setup "a patch with the wrong trailer is refused"
+vendor_files
+printf '\011\001\000\121\004\375\166' | dd of="$WORK/vendor/etc/firmware/rtl8723ds_fw" bs=1 seek=93 conv=notrunc 2>/dev/null
+vendor_image
+start
+nothing_installed || fail "installed"
+[ -e "$WALLVIEW_BTFW_STORE" ] && fail "stored"
+logged "fail the header checks" || fail "not logged"
+teardown
+
+setup "a patch without the Realtech signature is refused"
+vendor_files
+printf 'Realtecx' | dd of="$WORK/vendor/etc/firmware/rtl8723ds_fw" bs=1 conv=notrunc 2>/dev/null
+vendor_image
+start
+nothing_installed || fail "installed"
+teardown
+
+setup "a patch above the size limit is refused"
+vendor_files
+{
+	printf 'Realtech'
+	head -c 262200 /dev/zero
+	printf '\011\001\000\121\004\375\167'
+} > "$WORK/vendor/etc/firmware/rtl8723ds_fw"
+mke2fs -q -F -t ext4 -b 4096 -d "$WORK/vendor" "$WORK/vendor.img" 8M
+start
+nothing_installed || fail "installed"
+teardown
+
+setup "a config without the UART entry is refused"
+vendor_files
+{
+	printf '\125\253\043\207\023\000\074\000\020'
+	head -c 16 /dev/zero
+} > "$WORK/vendor/etc/firmware/rtl8723ds_config"
+vendor_image
+start
+nothing_installed || fail "installed"
+teardown
+
+setup "a config whose length field disagrees is refused"
+vendor_files
+printf '\024' | dd of="$WORK/vendor/etc/firmware/rtl8723ds_config" bs=1 seek=4 conv=notrunc 2>/dev/null
+vendor_image
+start
+nothing_installed || fail "installed"
+teardown
+
+setup "a config with an entry past its end is refused"
+vendor_files
+printf '\021' | dd of="$WORK/vendor/etc/firmware/rtl8723ds_config" bs=1 seek=8 conv=notrunc 2>/dev/null
+vendor_image
+start
+nothing_installed || fail "installed"
+teardown
+
+setup "a config with two entries including the UART entry is accepted"
+vendor_files
+{
+	printf '\125\253\043\207\034\000\074\000\006'
+	head -c 6 /dev/zero
+	printf '\014\000\020'
+	head -c 16 /dev/zero | tr '\0' '\002'
+} > "$WORK/vendor/etc/firmware/rtl8723ds_config"
+vendor_image
+start
+installed_from_vendor || fail "not installed"
+teardown
+
+setup "symbolic links on the vendor partition are refused"
+patch_file "$WORK/vendor/etc/firmware/real_fw"
+ln -s real_fw "$WORK/vendor/etc/firmware/rtl8723ds_fw"
+config_file "$WORK/vendor/etc/firmware/rtl8723ds_config"
+vendor_image
+start
+nothing_installed || fail "installed"
+logged "missing on the vendor partition" || fail "not logged"
+teardown
+
+setup "a vendor partition that is not ext4: Bluetooth off"
+head -c 4194304 /dev/zero > "$WORK/vendor.img"
+start
+nothing_installed || fail "installed"
+logged "cannot be mounted" || fail "not logged"
+teardown
+
+setup "a firmware directory that cannot be written: Bluetooth off, boot goes on"
+vendor_files
+vendor_image
+rm -rf "$WORK/firmware"
+echo file > "$WORK/firmware"
+start
+[ "$(state)" = none ] || fail "state $(state)"
+not_reprobed || fail "probed again"
+logged "cannot install" || fail "not logged"
+teardown
+
+setup "no device bound to hci_uart_h5 yet"
+vendor_files
+vendor_image
+rm -rf "$WORK/driver/serial0-0"
+start
+installed_from_vendor || fail "not installed"
+not_reprobed || fail "probed without a device"
+logged "no device bound" || fail "not logged"
+teardown
+
+[ -n "$APPLETS" ] && rm -rf "$APPLETS"
+
+if [ "$FAILED" -eq 0 ]; then
+	echo "all Bluetooth firmware tests passed"
+else
+	echo "$FAILED Bluetooth firmware test checks failed"
+	exit 1
+fi
