@@ -4,7 +4,7 @@ Research for #133 (2026-12-04); the closed-panel plan and build of 2026-12-08 ar
 
 ## Short answer
 
-Yes, with no closed code left: the open TPL has trained the DRAM at 666 MHz on this panel 13 times, and Linux has run on it ([results](#results-2026-12-10), the soak is not finished). The assessment of 2026-12-04, before any test, was:
+Yes, with no closed code left: the open TPL has trained the DRAM at 666 MHz on this panel 13 times, and Linux has run on it ([results](#results-2026-12-10)), the second time for 15 h with a 12 h soak. The assessment of 2026-12-04, before any test, was:
 - Mainline U-Boot's PX30 DRAM driver shares its controller and PHY code with the RK3328 (`sdram_pctl_px30.c`, `sdram_phy_px30.c`), and the RK3328 TPL already trains at 800 MHz in mainline.
 - What the PX30 lacks is a timing table above 333 MHz. That table can be built from the controller registers that the vendor BL31 programmed on this panel, read back while it runs at 666 MHz. The exception is the power-up timing `INIT0`, which the vendor only ever used at 333 MHz and which is too short at 666 MHz; `INIT1` and `INIT5` were checked and hold at 666 MHz, `INIT1` only for a warm reset.
 
@@ -93,7 +93,7 @@ The PHY drive strengths and ODT that mainline already uses for DDR3 are the vend
 
 ## Plan for option A on the closed panel (2026-12-08)
 
-**Results: [E0 to E3 passed on 2026-12-10, E4 is running](#results-2026-12-10).**
+**Results: [E0 to E4 passed, 2026-12-10 and 11](#results-2026-12-10). The trial is over.**
 
 There is no desk unit ([incident](incident-2026-11-11-recovery-boot.md)) and the development panel stays closed, so there is no USB, Maskrom or UART ([no USB](open-boot-chain-no-usb.md)). The desk-unit plan of 2026-12-04 (RAM boot, 50 cold boots, a 1.05 V margin probe) is dropped. This plan replaces it with a **one-shot trial**: the open TPL trains at 666 MHz only on the one start that Linux asked for, and every other start trains at 333 MHz exactly as the S2-S5 chain does. A failed trial falls back by a reset into the 333 MHz path that S2-S5 proved, never by a second DRAM init within the same start.
 
@@ -195,7 +195,7 @@ Not compared yet: the CRU (DPLL `con0`-`con4`, the mode register and `clksel_con
 
 **Rule for E3 and E4**, set after E1b and before any 666 MHz start. "0 bad" in both comparisons with the 666 MHz model means:
 - `grf 0x534` bits 13:0 = `0x0000` (vendor `0x3FFF`) is allowed, the only exception. The vendor's BL31 writes these bits for DDR standby after training (`trust.img` 0x8224). Our TF-A never does, and 0 is the conservative state. Any other value there is a FAIL.
-- `phy 0x3e4` and `phy 0x3e8` were reported, not counted, in E3 and E4. They are DLL status registers that nobody writes; at 333 MHz the DLL is bypassed. That reason does not cover 666 MHz, where the DLL runs, and E4 read `0x3e4` once as `0x4` (vendor `0x5`). **Since 2026-12-10 the rule at 666 MHz is: `phy 0x3e4` is `0x4` or `0x5` and `phy 0x3e8` is `0x60`, anything else is a FAIL**; only at 333 MHz they stay reported. E3 and E4 pass it as well. Whether the vendor chain shows the `0x4` too is [measured before P1](dram-666-every-start.md#the-vendors-dll-status).
+- `phy 0x3e4` and `phy 0x3e8` were reported, not counted, in E3 and E4. They are DLL status registers that nobody writes; at 333 MHz the DLL is bypassed. That reason does not cover 666 MHz, where the DLL runs, and E4 read `0x3e4` once as `0x4` (vendor `0x5`). **The rule at 666 MHz is now: `phy 0x3e4` is `0x4`, `0x5` or `0x6` and `phy 0x3e8` is `0x60`, anything else is a FAIL**; only at 333 MHz they stay reported. E3 and E4 pass it as well. The reason: `0x3e4` behaves like a delay code of the running DLL that sits at `0x5` and moves one step either way, `0x4` some percent of the reads and `0x6` some tenths of a percent or less; the shares move with the temperature. A single read cannot show that the DLL is locked, the [sample of 10000 reads](dram-666-every-start.md#the-vendors-dll-status) does. `0x6` was added on 2026-12-11, after a sample had shown it; that section says how.
 - `msch 0x1000`, which E1b showed at 333 MHz, must not appear: the field has 3 bits, the 333 MHz table writes `0xff` and the 666 MHz model `7`.
 - Every other `BAD` line is a FAIL.
 
@@ -350,19 +350,23 @@ Development panel, closed, with the `idbloader.img` `7952d03a…` and the proven
 | E2a | **PASS** | refused once before the trigger, because the kernel has no `performance` governor (fixed in e4ce6e86). Then SSH after 76 s, `OS_REG5` `06` |
 | E2b | **PASS**, 10 of 10 | gate bytes `0x33 0x34 0x34 0x34`, the vendor's values, in all 11 runs with E2a. SSH after 76-99 s, kernel start after 70-71 s. Runs 5-7 triggered at 69.2, 65.0 and 65.8 °C after 77-83 °C under load. Two refusals for temperature before run 6, which are not runs |
 | E3 | **PASS** | SSH after 53 s, kernel start after 35 s, `OS_REG5` `02`, 1332 MHz, the vendor's gate bytes. 355 registers with 0 `BAD`; in the extra 11 only the allowed `grf 0x534`. 21 of 21 hashes equal (200 MiB), `memtester 1200M 1` clean in about 35 min, eMMC check clean, back on B4 after 62 s |
-| E4 | **open** | still running; the table of its parts is below |
+| E4 | **PASS** | second full start, 2 h of combined load and 12 h of normal use at 666 MHz in one boot of 15 h, no error; back on B4 after 60 s. The table of its parts is below |
 
 What E2 and E3 show for phase 2: the way back from 666 MHz (a failed or ended start, the watchdog, training at 333 MHz) worked in 11 of 11 runs, and the margin of the gates did not move with the temperature.
 
-E4 so far (it started on 2026-12-10, its verdict follows after the soak):
+E4, 2026-12-10 19:28 to 2026-12-11 10:50 CET:
 
-| Part | State |
+| Part | Result |
 |---|---|
 | second full start | passed, kernel start after 34 s; `phy 0x3e4` read `0x4` in the dump, then `0x5` in 195 and `0x4` in 5 of 200 further reads, `phy 0x3e8` always `0x60` |
 | hash test, `memtester 1200M 1`, eMMC check | clean |
 | 2 h of combined load | clean: 11 of 11 loops of `memtester 400M`, 70-82 °C, mean 75.1 °C, 63 min of it at 65-75 °C |
-| 12 h soak | since 22:16 CET, to be closed from 2026-12-11 10:20 CET |
-| **Verdict** | **open** |
+| 12 h soak, from 22:16 CET | clean: the same `boot_id`, `OS_REG5` `02`. The log has one line per minute without a gap, 848 with the load before it; in the soak 45-62 °C, mean 48.9 °C, `vdd_log` always 1.125 V, the kiosk never restarted, `dmesg` without an error |
+| closing hash test, eMMC check | 21 of 21 hashes equal (200 MiB, new file), eMMC check clean, backup GPT unchanged |
+| `phy 0x3e4`, kiosk stopped | 2000 reads gave `0x5` 1843, `0x4` 155 and, for the first time, `0x6` 2 times. E4 stopped there for a review. Then [10000 reads](dram-666-every-start.md#the-vendors-dll-status): `0x5` 9248, `0x4` 720, `0x6` 32; `phy 0x3e8` always `0x60` |
+| final `reboot` | B4 as after E1a and E3: vendor copy 2 after 60 s, header and marker zero, `OS_REG7` `0x57564702`, `OS_REG4`-`6` 0, 332 → 666 MHz, slot A good, backup GPT unchanged |
+| `phy 0x3e4` on the vendor chain | 10000 reads: `0x5` 9567, `0x4` 418, `0x6` 15; `phy 0x3e8` always `0x60`. The same behaviour by the rule |
+| **Verdict** | **PASS** |
 
 ### The BOOT key (#295) is a second, separate write
 

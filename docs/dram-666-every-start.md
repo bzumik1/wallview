@@ -1,6 +1,6 @@
 # DRAM at 666 MHz on every start
 
-Phase 2 of [DRAM at 666 MHz with an open boot chain](dram-666-open.md) (#292). Status 2026-12-10: built and host-tested, nothing of it has run on the panel. It may be written only after the trial of #293 (E0-E4) has passed and after the two gate stages [P0](#p0-the-fallback-of-u-boot-proper-before-write-3) and [the vendor's DLL status](#the-vendors-dll-status). This PR merges after that trial too, because it replaces the trial's scripts and changes `obc-stage.sh`. Its branch holds #293 (e4ce6e86), #295 (39c3187c) and `main` (7f9a6068), so it is the one tree of the combined loader write.
+Phase 2 of [DRAM at 666 MHz with an open boot chain](dram-666-open.md) (#292). Status 2026-12-11: built and host-tested, nothing of it has run on the panel. It may be written only after the trial of #293 (E0-E4, [passed](dram-666-open.md#results-2026-12-10)) and after the two gate stages [P0](#p0-the-fallback-of-u-boot-proper-before-write-3) and [the vendor's DLL status](#the-vendors-dll-status) (passed 2026-12-11). This PR merges after that trial too, because it replaces the trial's scripts and changes `obc-stage.sh`. Its branch holds #293 (e4ce6e86), #295 (39c3187c) and `main` (7f9a6068), so it is the one tree of the combined loader write.
 
 Labels: **[P]** proven on this panel, **[S]** stated by source code or a data sheet, **[A]** assumed.
 
@@ -162,7 +162,7 @@ The readings are listed in [#292](https://github.com/bzumik1/wallview/issues/292
 | E2a, E2b | 11 of 11 passed, and start 2 came back after two watchdog windows and a boot | **phase 2 stops**: its fallback is not proven |
 | E2b | gate bytes within ±2 of their median, cold and hot | **phase 2 stops** |
 | E1b against E3 | the trial's data test takes under 4.5 s, so this one under 0.5 s | fewer or smaller windows, new build |
-| E3, E4 | PASS | **phase 2 stops** |
+| E3, E4 | PASS (both passed, 2026-12-10 and 11) | **phase 2 stops** |
 | every start | `CRU_GLB_RST_ST` bits 5:0 zero after `reboot` and the plug, not zero after the watchdog | another reset test, new build |
 
 ## 4. Run plan
@@ -180,7 +180,7 @@ Dev panel only, closed. Opening it is rescue and no step here. Conventions, file
 4. Fable GO on the final head, the coordinator's GO, and Jakub's own sentence.
 5. **Both slots and golden run an image with kernel patch `0011`** and the matching initramfs: after a start of each slot on the open chain, `cat /sys/kernel/reboot/mode` reads `warm`. For golden, `golden_sha256` in `wallview-state status` equals the SHA-256 of an image built with both (`backup` is larger than the image, so do not hash the partition). Until then no 666 MHz start.
 6. State B4: vendor chain from copy 2, sector 64 zero, `verify` clean against the backup.
-7. [The vendor's DLL status](#the-vendors-dll-status) measured and passed.
+7. [The vendor's DLL status](#the-vendors-dll-status) measured and passed: **PASS**, 2026-12-11.
 
 Files, named as in [the plan of the `u-boot.itb` write](open-boot-chain-boot-key-write.md#the-two-files-together-and-the-way-back-from-each-state): `$F` is the merged build's `idbloader.img` `6c9de3f4712a0edd65ab5d1b894d15310a3a14cf6110c7a74fdc0fb7a22564ec` (section 6), `$N` the `u-boot.itb` with the fallback, `cbc9332a…`, which is on the panel since write 2, and `$B` the backup. Each file is followed by its full SHA-256.
 
@@ -333,50 +333,56 @@ After any FAIL write 3 does not happen until the cause is known and reviewed. `$
 
 A run that a cut ended may be started again, once.
 
-**End.** PASS: park with `s1 $B`, `reboot`, because P1 and the vendor's DLL status need B4; or, if the run GO names it, stay on the open chain armed with `rearm $B`. Then the lock released, #7 `Done`, and the result goes into section 7 of [the write's plan](open-boot-chain-boot-key-write.md#7-what-this-write-does-not-prove).
+**End.** PASS: park with `s1 $B`, `reboot`, because P1 needs B4; or, if the run GO names it, stay on the open chain armed with `rearm $B`. Then the lock released, #7 `Done`, and the result goes into section 7 of [the write's plan](open-boot-chain-boot-key-write.md#7-what-this-write-does-not-prove).
 
 ### The vendor's DLL status
 
-E4 read `phy 0x3e4` once as `0x4` where the vendor dump has `0x5`; 200 more reads gave `0x5` 195 times and `0x4` 5 times. `phy 0x3e8` read `0x60` each time. P2 accepts both values of `0x3e4` (`dram-regs-diff.py` at rate 666) because the bit most likely flickers on the vendor chain as well **[A]**. This measurement shows it, before P1.
+**PASS, 2026-12-11: the open chain and the vendor chain behave the same.**
 
-State B4: the vendor chain at 666 MHz, the panel otherwise idle. It only reads, so it needs neither a kit nor a `Start`; take the panel lock just to keep the panel quiet. Save the block as `phy-dll-sample.sh` and run it with `ssh root@PANEL sh -s < phy-dll-sample.sh`, for the repetition with `sh -s 10000`:
+`phy 0x3e4` is in no source we have. At 333 MHz, with the DLL bypassed, it reads `0x0`. At 666 MHz it behaves like a delay code of the running DLL: it sits at `0x5` and moves one step either way, and the shares move with the temperature **[A]**. A DLL that lost lock would walk over many codes, saturate or read as bypassed. A single read therefore cannot show lock; a narrow distribution over many reads together with `phy 0x3e8` = `0x60` does.
+
+**How the rule came about.** The first rule, after 200 reads, allowed only `0x4` and `0x5`. The 2000 reads on the open chain at the end of E4 broke it: `0x6` came twice. The reviewer (Fable) then amended it. So on the open side the rule was amended **after** the 2000-read sample had shown `0x6`. The two samples of 10000 reads below were judged blind: every threshold was fixed before the first of them was taken and not changed since.
+
+Both samples: 666 MHz (`dpll` 1332 MHz), kiosk stopped, panel idle, the vendor's SoC temperature at `before` within 5 °C of the open one's. It only reads; the panel lock keeps the panel quiet. `phy-dll-raw.sh` runs with `ssh root@PANEL sh -s < phy-dll-raw.sh > FILE` and takes about 2.5 min:
 
 ```sh
 #!/bin/sh
-n=${1:-2000}
-case $n in 2000 | 10000) ;; *) echo "usage: $0 [2000|10000]" >&2; exit 2 ;; esac
-look() {
-	echo "$1: $(date '+%F %T'), uptime $(cut -d' ' -f1 /proc/uptime) s, SoC $(cat /sys/class/thermal/thermal_zone*/temp | tr '\n' ' ')m°C"
-}
-grep -w dpll /sys/kernel/debug/clk/clk_summary
-echo "OS_REG5 $(devmem 0xff010214 32), OS_REG7 $(devmem 0xff01021c 32)"
+look() { echo "# $1: $(date '+%F %T'), uptime $(cut -d' ' -f1 /proc/uptime) s, SoC $(cat /sys/class/thermal/thermal_zone*/temp | tr '\n' ' ')m°C"; }
+echo "# $(grep -w dpll /sys/kernel/debug/clk/clk_summary)"
+echo "# OS_REG5 $(devmem 0xff010214 32), OS_REG7 $(devmem 0xff01021c 32)"
 look before
 i=0
-while [ "$i" -lt "$n" ]; do
+while [ "$i" -lt 10000 ]; do
 	echo "$(devmem 0xff2a03e4 32) $(devmem 0xff2a03e8 32)"
 	i=$((i + 1))
-done | awk -v n="$n" '
-	{ a[$1]++; b[$2]++ }
-	END {
-		for (v in a) print "phy 0x3e4", v, a[v]
-		for (v in b) print "phy 0x3e8", v, b[v]
-		four = a["0x00000004"] + 0
-		clean = NR == n && four + a["0x00000005"] == n && b["0x00000060"] == n
-		if (!clean) print "verdict: STOP, a third value or a failed read"
-		else if (four >= (n == 10000 ? 20 : 4)) print "verdict: PASS, 0x4 in " four " of " n
-		else if (n == 2000 && four > 0) print "verdict: REPEAT once with 10000, 0x4 in " four " of " n
-		else print "verdict: STOP, 0x4 in " four " of " n
-	}'
+	if [ $((i % 1000)) -eq 0 ]; then look "$i"; fi
+done
 look after
 ```
 
-| On the vendor chain | Result |
-|---|---|
-| `dpll` 1332 MHz; `0x3e4` only `0x4` and `0x5`, with `0x4` in at least 4 of 2000 (expected about 50); `0x3e8` `0x60` in all 2000 | PASS |
-| the same, but `0x4` only 1 to 3 times | repeat once with 10000 reads; PASS at 20 or more, otherwise as the next row |
-| `0x4` never, a third value, a failed read, or `0x3e8` other than `0x60` | no P1 until it is explained. Write 2 and P0 are not affected |
+`phy-dll-count.sh FILE` counts on the Mac and prints every read other than `0x4` and `0x5` with its place in the order:
 
-The temperature is read before and after because a DLL setting may move with it **[A]**. The same 2000 reads run on the open chain at 666 MHz, before E4's closing `reboot`; they are the value to compare with and have no limit of their own. A `verdict` line other than PASS there goes to the reviewer together with the vendor's.
+```sh
+#!/bin/sh
+awk '!/^#/{n++;a[$1]++;b[$2]++;if(p!=""&&p!=$1)t[p">"$1]++;if($1!~/0x0000000[45]$/)print "odd",n,p,$1;p=$1} END{for(v in a)print "3e4",v,a[v];for(v in b)print "3e8",v,b[v];for(v in t)print "step",v,t[v];print "reads",n}' "$1"
+```
+
+| 10000 reads | Open chain (E4, 10:32 CET) | Vendor chain (B4, 10:39 CET) |
+|---|---|---|
+| SoC before, after | 50.8 / 51.7 °C, 53.8 / 52.9 °C | 50.4 / 52.1 °C, 54.6 / 54.2 °C |
+| `0x3e4` = `0x4` | 720 | 418 |
+| `0x3e4` = `0x5` | 9248 | 9567 |
+| `0x3e4` = `0x6` | 32, all single and spread over the sample | 15, all single and spread over the sample |
+| `0x3e8` = `0x60` | 10000 | 10000 |
+
+| Rule | Result |
+|---|---|
+| On either chain: `0x3e8` always `0x60`, `0x3e4` never `0x3` or below and never `0x7` or above. One such read is enough to fail | PASS on both |
+| On either chain: `0x5` at least 7500 times, `0x6` at most 100 times | PASS on both |
+| The vendor chain shows `0x4`, and its count is within a factor of 3 of the open chain's. Outside it: one repetition nearer to the open chain's temperature. Never `0x4`: different | PASS, factor 1.7, no repetition |
+| `0x6` on both chains, or only on the open one, is the same behaviour, except: at least 7 on the open chain, none on the vendor's, and the vendor's `0x4` not above the open chain's. Then the open chain's DLL is the noisier one | PASS, the exception does not apply |
+
+"Different" would have blocked P1 until explained and reviewed again, not write 2 and P0.
 
 ### P1: the new TPL at 333 MHz
 
@@ -397,7 +403,7 @@ P1 leaves the panel on the vendor chain, which runs at 666 MHz from the vendor's
 1. `dram-666.sh read 666`, and write down `OS_REG4`: its third byte is the RK809's OTP value, or shows that `reboot` keeps Linux's.
 2. `dump` and `extra`, compared on the Mac with `dram-regs-diff.py MODEL-666 VENDOR 666 DUMP` and `dram-regs-diff.py MODEL-666 VENDOR_EXTRA extra EXTRA`. The models come from `dram-regs.sh` on the tree of this PR. The rule is that of [E3 and E4](dram-666-open.md#register-comparison-with-the-vendor-2026-12-10), now built into the tool:
    - `grf 0x534` bits 13:0 must read `0` (vendor `0x3FFF`, DDR standby set by the vendor's BL31): printed as `allowed`. Any other value there is `BAD`, also the vendor's, because nothing in this chain writes it;
-   - `phy 0x3e4` must read `0x4` or `0x5` and `phy 0x3e8` `0x60` (DLL status; [the vendor's values](#the-vendors-dll-status)): printed as `allowed`, anything else is `BAD`. Only a comparison at rate 333, where the DLL is bypassed, prints them as `reported` and does not count them;
+   - `phy 0x3e4` must read `0x4`, `0x5` or `0x6` and `phy 0x3e8` `0x60` (DLL status; [the vendor's values](#the-vendors-dll-status)): printed as `allowed`, anything else is `BAD`. Only a comparison at rate 333, where the DLL is bypassed, prints them as `reported` and does not count them;
    - everything else that differs is `BAD`, also `msch 0x1000`.
 3. E3's steps 3 to 5: hash test, `memtester 1200M 1` to its end, then the eMMC check with `--no-sync`.
 
