@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::facts::{Facts, Tracker};
+use crate::fade::Hide;
 use crate::screen::{self, Screen};
 use crate::screens::{Kind, View};
 use crate::strings::Language;
 use crate::text::Fonts;
+use crate::touch::{Action, Touches};
 use crate::wayland::{copy_pixmap, Event, Presenter};
+use crate::Surface;
 
 const MAX_LINE: usize = 64 * 1024;
 const RECONNECT_FIRST: Duration = Duration::from_secs(1);
@@ -20,6 +23,7 @@ const TICK: Duration = Duration::from_secs(1);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const HEARTBEAT_MIN: Duration = Duration::from_secs(1);
 const AGENT_SILENCE: Duration = Duration::from_secs(60);
+const MINUTE_LATE: Duration = Duration::from_millis(20);
 
 pub struct Options {
     pub fonts: PathBuf,
@@ -36,14 +40,74 @@ struct Agent {
     path: PathBuf,
     stream: Option<UnixStream>,
     buffer: Vec<u8>,
+    outgoing: Vec<u8>,
+    reported: Option<Screen>,
     next_attempt: Instant,
     delay: Duration,
     failed_once: bool,
 }
 
+pub fn screen_message(screen: Screen) -> String {
+    serde_json::json!({"type": "screen", "name": screen.name()}).to_string()
+}
+
+pub fn wake_message() -> String {
+    serde_json::json!({"type": "wake"}).to_string()
+}
+
 impl Agent {
     fn new(path: PathBuf, now: Instant) -> Agent {
-        Agent { path, stream: None, buffer: Vec::new(), next_attempt: now, delay: RECONNECT_FIRST, failed_once: false }
+        Agent {
+            path,
+            stream: None,
+            buffer: Vec::new(),
+            outgoing: Vec::new(),
+            reported: None,
+            next_attempt: now,
+            delay: RECONNECT_FIRST,
+            failed_once: false,
+        }
+    }
+
+    fn report(&mut self, screen: Screen, now: Instant) {
+        if self.stream.is_some() && self.reported != Some(screen) {
+            self.reported = Some(screen);
+            self.send(&screen_message(screen), now);
+        }
+    }
+
+    fn send(&mut self, line: &str, now: Instant) {
+        if self.stream.is_none() {
+            return;
+        }
+        self.outgoing.extend_from_slice(line.as_bytes());
+        self.outgoing.push(b'\n');
+        self.flush(now);
+    }
+
+    fn flush(&mut self, now: Instant) {
+        let Some(stream) = &mut self.stream else {
+            return;
+        };
+        let problem = loop {
+            if self.outgoing.is_empty() {
+                break None;
+            }
+            match stream.write(&self.outgoing) {
+                Ok(0) => break Some("the agent stopped reading".to_string()),
+                Ok(count) => {
+                    self.outgoing.drain(..count);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break None,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => break Some(error.to_string()),
+            }
+        };
+        if let Some(reason) = problem {
+            self.lost(reason, now);
+        } else if self.outgoing.len() > MAX_LINE {
+            self.lost(format!("more than {MAX_LINE} bytes wait to be sent"), now);
+        }
     }
 
     fn connect(&mut self, now: Instant) {
@@ -55,6 +119,8 @@ impl Agent {
                 log(format!("connected to {}", self.path.display()));
                 self.stream = Some(stream);
                 self.buffer.clear();
+                self.outgoing.clear();
+                self.reported = None;
                 self.delay = RECONNECT_FIRST;
                 self.failed_once = false;
             }
@@ -73,6 +139,8 @@ impl Agent {
         log(format!("agent connection lost: {reason}"));
         self.stream = None;
         self.buffer.clear();
+        self.outgoing.clear();
+        self.reported = None;
         self.next_attempt = now + RECONNECT_FIRST;
         self.delay = RECONNECT_FIRST;
     }
@@ -168,10 +236,45 @@ pub fn heartbeat_text(pid: u32, screen: Screen, wayland: bool, pending: Option<D
     format!("{pid} {} software {} {pending}", screen.name(), u8::from(wayland))
 }
 
-type Shown = (Screen, Kind, Facts, Option<(u32, u32, u32)>);
+#[derive(Clone, PartialEq)]
+enum Drawn {
+    Frame(Kind, Box<Facts>, Option<(u32, u32, u32)>),
+    Black,
+}
+
+enum Pending {
+    Frame(tiny_skia::Pixmap),
+    Solid { level: usize, opaque: bool },
+}
+
+struct Shown {
+    screen: Screen,
+    drawn: Drawn,
+}
 
 fn agent_silent(heard: Instant, now: Instant) -> bool {
     now.saturating_duration_since(heard) >= AGENT_SILENCE
+}
+
+fn drawn(kind: Kind, facts: &Facts, minute: Option<(u32, u32, u32)>) -> Drawn {
+    match kind {
+        Kind::Clock { .. } => Drawn::Frame(kind, Box::default(), minute),
+        _ => Drawn::Frame(kind, Box::new(facts.clone()), minute),
+    }
+}
+
+fn show(presenter: &mut Presenter, screen: Screen) -> Result<bool, String> {
+    if presenter.mapped() {
+        return Ok(false);
+    }
+    presenter.map()?;
+    match presenter.configured_size() {
+        Some((width, height)) if (width, height) != (0, 0) && (width, height) != (crate::wayland::WIDTH, crate::wayland::HEIGHT) => {
+            log(format!("screen {} shown, scaled to {width}x{height}", screen.name()))
+        }
+        _ => log(format!("screen {} shown", screen.name())),
+    }
+    Ok(true)
 }
 
 pub fn run(options: Options) -> Result<(), String> {
@@ -184,9 +287,11 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut agent = Agent::new(options.socket.clone(), start);
     let mut heartbeat = Heartbeat { path: options.heartbeat.clone(), written: None };
     let mut tracker = Tracker::default();
+    let mut touches = Touches::default();
     let mut facts: Option<Facts> = None;
     let mut shown: Option<Shown> = None;
-    let mut frame: Option<tiny_skia::Pixmap> = None;
+    let mut pending: Option<Pending> = None;
+    let mut hide: Option<(Hide, usize)> = None;
     let mut committed_at: Option<Instant> = None;
     let mut heard = start;
     let mut silent = false;
@@ -207,52 +312,80 @@ pub fn run(options: Options) -> Result<(), String> {
             Some(_) => screen::service_screen(&situation),
             None => Screen::Boot,
         };
+        agent.report(screen, now);
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(crate::local_time);
         let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
-        match crate::kind(screen, &situation) {
-            Some(kind) => {
-                if !presenter.mapped() {
-                    presenter.map()?;
+        let wanted = match crate::surface(screen, &situation, time, current.dark_room) {
+            Surface::Frame(kind) => Some(drawn(kind, &current, minute)),
+            Surface::Black => Some(Drawn::Black),
+            Surface::Nothing => None,
+        };
+        match wanted {
+            Some(wanted) => {
+                if show(&mut presenter, screen)? {
                     shown = None;
-                    match presenter.configured_size() {
-                        Some((width, height))
-                            if (width, height) != (0, 0) && (width, height) != (crate::wayland::WIDTH, crate::wayland::HEIGHT) =>
-                        {
-                            log(format!("screen {} shown, scaled to {width}x{height}", screen.name()))
-                        }
-                        _ => log(format!("screen {} shown", screen.name())),
-                    }
                 }
-                let same = shown.as_ref().is_some_and(|(_, kind_shown, facts_shown, minute_shown)| {
-                    *kind_shown == kind && *facts_shown == current && *minute_shown == minute
-                });
-                if !same {
-                    if shown.as_ref().is_some_and(|(screen_shown, ..)| *screen_shown != screen) {
+                if hide.take().is_some() {
+                    log(format!("screen {}, the fade stops", screen.name()));
+                    shown = None;
+                }
+                if shown.as_ref().is_none_or(|shown| shown.drawn != wanted) {
+                    if shown.as_ref().is_some_and(|shown| shown.screen != screen) {
                         log(format!("screen {}", screen.name()));
                     }
-                    let view = View { kind, facts: &current, strings: options.language.strings(), time };
-                    frame = Some(crate::draw(&fonts, &view).0);
-                    shown = Some((screen, kind, current.clone(), minute));
+                    pending = Some(match &wanted {
+                        Drawn::Frame(kind, ..) => {
+                            let view = View { kind: *kind, facts: &current, strings: options.language.strings(), time };
+                            Pending::Frame(crate::draw(&fonts, &view).0)
+                        }
+                        Drawn::Black => Pending::Solid { level: 0, opaque: true },
+                    });
+                    shown = Some(Shown { screen, drawn: wanted });
+                }
+            }
+            None if presenter.mapped() => {
+                let asleep = shown.as_ref().is_some_and(|shown| shown.screen.asleep());
+                if hide.is_none() && asleep {
+                    log(format!("screen {}, the surface uncovers the browser and fades", screen.name()));
+                    hide = Some((Hide::start(now), 0));
+                    pending = Some(Pending::Solid { level: 0, opaque: false });
+                }
+                shown = None;
+                match hide.map(|(fade, level)| (fade.level(now), level)) {
+                    Some((Some(level), at)) => {
+                        if level != at {
+                            hide = hide.map(|(fade, _)| (fade, level));
+                            pending = Some(Pending::Solid { level, opaque: false });
+                        }
+                    }
+                    _ => {
+                        presenter.unmap()?;
+                        log(format!("screen {}, surface removed", screen.name()));
+                        hide = None;
+                        pending = None;
+                        committed_at = None;
+                    }
                 }
             }
             None => {
-                if presenter.mapped() {
-                    presenter.unmap()?;
-                    log(format!("screen {}, surface removed", screen.name()));
-                }
                 shown = None;
-                frame = None;
+                pending = None;
                 committed_at = None;
             }
         }
-        if let Some(pixmap) = &frame {
+        if let Some(next) = &pending {
             if presenter.has_feedback() {
                 committed_at.get_or_insert(now);
             }
-            if presenter.present(|target| copy_pixmap(pixmap, target), true)? {
-                frame = None;
+            let presented = match next {
+                Pending::Frame(pixmap) => presenter.present(|target| copy_pixmap(pixmap, target), true)?,
+                Pending::Solid { level, opaque } => presenter.present_solid(*level, *opaque)?,
+            };
+            if presented {
+                pending = None;
             }
         }
+        agent.flush(now);
         heartbeat.write(now, heartbeat_text(std::process::id(), screen, true, committed_at.map(|at| now.saturating_duration_since(at))));
         let mut timeout = TICK.min(heartbeat.due(now)).max(Duration::from_millis(10));
         if let Some(grace) = tracker.next_change(now) {
@@ -261,6 +394,12 @@ pub fn run(options: Options) -> Result<(), String> {
         if agent.stream.is_none() {
             timeout = timeout.min(agent.next_attempt.saturating_duration_since(now));
         }
+        if shown.as_ref().is_some_and(|shown| matches!(shown.drawn, Drawn::Frame(Kind::Clock { .. }, ..))) {
+            timeout = timeout.min(crate::until_next_minute() + MINUTE_LATE);
+        }
+        if let Some((fade, _)) = &hide {
+            timeout = timeout.min(fade.next_change(now));
+        }
         let (events, agent_ready) = presenter.wait_with(timeout, agent.fd())?;
         if !clock_checked && presenter.mapped() {
             clock_checked = true;
@@ -268,12 +407,19 @@ pub fn run(options: Options) -> Result<(), String> {
                 log("the presentation clock is not CLOCK_MONOTONIC, presentation times are ignored");
             }
         }
+        let asleep = screen.asleep() && presenter.mapped() && hide.is_none();
+        let mut woken = false;
         for event in events {
             match event {
                 Event::Presented(_) | Event::Discarded => committed_at = None,
                 Event::Closed => log("the compositor asked to close the surface, ignored"),
+                Event::Touch(contact) => woken |= touches.handle(contact, asleep) == Some(Action::Wake),
                 _ => {}
             }
+        }
+        if woken {
+            log(format!("touch on screen {}, waking", screen.name()));
+            agent.send(&wake_message(), Instant::now());
         }
         if agent_ready {
             for line in agent.read(Instant::now()) {
@@ -289,7 +435,7 @@ pub fn run(options: Options) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::{service_screen, Situation};
+    use crate::screen::{service_screen, Situation, Sleep};
 
     #[test]
     fn splits_complete_lines_and_keeps_the_rest() {
@@ -317,7 +463,7 @@ mod tests {
         assert_eq!(service_screen(&Situation { page_over_setup: true, ..setup }), Screen::Dashboard);
         assert_eq!(service_screen(&Situation { dashboard_problem: true, ..setup }), Screen::Setup);
         assert_eq!(service_screen(&Situation { dashboard_problem: true, page_over_setup: true, ..setup }), Screen::DashboardProblem);
-        assert_eq!(service_screen(&Situation { display_off: true, page_over_setup: true, ..setup }), Screen::DisplayOff);
+        assert_eq!(service_screen(&Situation { sleep: Sleep::Off, page_over_setup: true, ..setup }), Screen::DisplayOff);
     }
 
     #[test]
@@ -353,6 +499,54 @@ mod tests {
     fn heartbeat_names_screen_presenter_and_pending_frame() {
         assert_eq!(heartbeat_text(42, Screen::Boot, true, None), "42 boot software 1 -");
         assert_eq!(heartbeat_text(42, Screen::Dashboard, true, Some(Duration::from_millis(250))), "42 dashboard software 1 250");
+    }
+
+    fn received(server: &mut UnixStream) -> Vec<String> {
+        std::thread::sleep(Duration::from_millis(50));
+        server.set_nonblocking(true).unwrap();
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(count @ 1..) = server.read(&mut chunk) {
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+        String::from_utf8(bytes).unwrap().lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn reports_each_screen_once_per_connection_and_sends_wake() {
+        let directory = std::env::temp_dir().join(format!("wallview-ui-report-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ui.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let start = Instant::now();
+        let mut agent = Agent::new(path.clone(), start);
+        agent.report(Screen::Boot, start);
+        agent.connect(start);
+        let (mut server, _) = listener.accept().unwrap();
+        agent.report(Screen::Dashboard, start);
+        agent.report(Screen::Dashboard, start);
+        agent.report(Screen::Screensaver, start);
+        agent.send(&wake_message(), start);
+        agent.report(Screen::DisplayOff, start);
+        assert_eq!(
+            received(&mut server),
+            vec![
+                r#"{"name":"dashboard","type":"screen"}"#,
+                r#"{"name":"screensaver","type":"screen"}"#,
+                r#"{"type":"wake"}"#,
+                r#"{"name":"display-off","type":"screen"}"#
+            ]
+        );
+        drop(server);
+        std::thread::sleep(Duration::from_millis(50));
+        agent.read(start);
+        assert!(agent.stream.is_none());
+        agent.connect(start + RECONNECT_FIRST);
+        let (mut server, _) = listener.accept().unwrap();
+        agent.report(Screen::DisplayOff, start + RECONNECT_FIRST);
+        assert_eq!(received(&mut server), vec![r#"{"name":"display-off","type":"screen"}"#]);
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

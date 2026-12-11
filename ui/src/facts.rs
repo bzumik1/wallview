@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::screen::{Situation, SIGNED_OUT_HELP};
+use crate::screen::{Situation, Sleep, SIGNED_OUT_HELP};
 
 const MAX_SSID: usize = 32;
 const MAX_SHOWN: usize = 64;
@@ -34,6 +34,8 @@ pub struct Facts {
     pub time_synchronized: bool,
     pub zone: Option<String>,
     pub display_on: bool,
+    pub sleep: Sleep,
+    pub dark_room: bool,
     pub update_state: String,
     pub overheating: bool,
     pub storage_problem: bool,
@@ -128,6 +130,8 @@ impl Facts {
                 .filter(|zone| zone.len() <= MAX_ZONE && zone.bytes().all(|byte| byte.is_ascii_graphic()))
                 .map(str::to_string),
             display_on: flag(&value, "/display/on"),
+            sleep: value.pointer("/display/sleep").and_then(Value::as_str).map_or(Sleep::None, Sleep::from_name),
+            dark_room: flag(&value, "/display/dark_room"),
             update_state: keyword(&value, "/update/state").unwrap_or_default(),
             overheating: flag(&value, "/problems/overheating"),
             storage_problem: flag(&value, "/problems/storage"),
@@ -197,7 +201,7 @@ impl Tracker {
         Situation {
             updating: facts.updating(),
             setup: facts.setup(),
-            display_off: !facts.display_on,
+            sleep: facts.sleep,
             wifi_down_for: self.wifi_down_since.map(|since| now.saturating_duration_since(since)),
             signed_out: self.signed_out_since.is_some(),
             signed_out_help: self.signed_out_since.is_some_and(|since| now.saturating_duration_since(since) >= SIGNED_OUT_HELP),
@@ -590,6 +594,26 @@ mod tests {
     fn a_zone_with_a_space_or_control_character_is_missing() {
         assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0", "CET-1CEST\\u0000,M3.5.0")).unwrap().zone, None);
         assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0", "CET-1CEST M3.5.0")).unwrap().zone, None);
+    }
+
+    #[test]
+    fn reads_sleep_and_the_dark_room() {
+        let facts = Facts::parse(STATE).unwrap();
+        assert_eq!((facts.sleep, facts.dark_room), (Sleep::None, false));
+        let with = |display: &str| Facts::parse(&STATE.replace(r#""display":{"on":true}"#, display)).unwrap();
+        for (name, sleep) in
+            [("none", Sleep::None), ("clock", Sleep::Clock), ("black", Sleep::Black), ("off", Sleep::Off), ("nap", Sleep::None)]
+        {
+            assert_eq!(with(&format!(r#""display":{{"on":true,"sleep":"{name}"}}"#)).sleep, sleep, "{name}");
+        }
+        assert_eq!(with(r#""display":{"on":true,"sleep":7}"#).sleep, Sleep::None);
+        assert!(with(r#""display":{"on":true,"dark_room":true}"#).dark_room);
+        assert!(!with(r#""display":{"on":true,"dark_room":false}"#).dark_room);
+        assert!(!with(r#""display":{"on":true,"dark_room":null}"#).dark_room);
+        let asleep = with(r#""display":{"on":false,"sleep":"black"}"#);
+        assert_eq!(choose(&Tracker::default().situation(&asleep, Instant::now())), Screen::DisplayOff);
+        let dark = with(r#""display":{"on":false,"sleep":"none"}"#);
+        assert_eq!(choose(&Tracker::default().situation(&dark, Instant::now())), Screen::Dashboard);
     }
 
     #[test]
