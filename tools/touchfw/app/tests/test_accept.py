@@ -1259,7 +1259,7 @@ class InjectedLostWakeUps(unittest.TestCase):
 @unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
 @support.needs_clang
 class Exposure(unittest.TestCase):
-    OURS = {17: {0: {11}, 1: {19}, 2: {27}}, 19: {0: {8, 9}, 1: {13, 15}, 2: {18, 21}}, 20: {0: 29, 1: 48, 2: 67}}
+    OURS = {17: {0: {11}, 1: {19}, 2: {27}}, 19: {0: {5, 7}, 1: {9, 13}, 2: {13, 19}}, 20: {0: 29, 1: 48, 2: 67}}
     LIMITS = {17: {0: 11, 1: 19, 2: 27}, 20: {0: 30, 1: 49, 2: 68}}
 
     def runs(self, scenario, corners):

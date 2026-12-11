@@ -1132,20 +1132,46 @@ Two corrections of the method, not relaxations, applied to both images alike (Op
 
 `irq3_afe` rewinds the stacked PC to 0xC250 only where a wake-up would be lost: 0xC24E (the `wfi` not yet executed) and
 0xC25C to 0xC272 (the mask was read at 0xC25A). Asleep (0xC250) and 0xC252 to 0xC25A, where the pass still reads the
-mask, keep their PC, so no partial pass is repeated there. The conversion start (bit 7 of 0x40001084) is written first,
-right after the `ldm`, so it is as early as in A and does not wait for the PC tests: the literal 0xC2500080 gives the
-bit in its low half, which is all the `strh` writes, and `lsrs #16` then leaves 0xC250 for the tests and the rewind,
-with the same instructions, cycles and size as before. The first test (PC - 0xC250 at most 10) branches past the
-store for asleep and the unread mask, the second (PC - 0xC24E at most 0x24) branches past it for every PC outside the
-loop; the rewind falls through to the store. N = 0: asleep 24, rewind 27, elsewhere 27 cycles in `test_irq3_afe`.
-The exposure of exception 19 has two values, one per path (`driver`, 500 ms): 8/9 at N = 0, 13/15 at `word` N = 1 b1 p1
-and 18/21 at N = 2 (2 more than with the start written last, because the stacked PC is now read after the start), above
-the vendor's 5/9/13. Jakub's grant allows that only with no lost wake-up and no corner in which
-the handler is longer than the vendor's, so `Exposure` pins the values and checks the limit for exceptions 17 and 20
-only. The handler grew to 44 bytes (A: 28) and is now placed before `irq1_tick`; against A, `irq1_tick` and `irq2_gpio`
-moved by 44 bytes and the sections from `cb_div` to `__aeabi_uidivmod` by 12, each address mod 4 kept: the word timing
-is the same, the line corners may differ. No handler of ours returns
-through a `pop` in flash any more, so no returning word is fetched again in a run of our image.
+mask, keep their PC, so no partial pass is repeated there. Bit 7 of 0x40001084 is the AFE interrupt acknowledge (write 1
+to clear), not the conversion start: the ROM's `irq3_line_done` starts the next conversion, so everything before the
+tail jump delays the start. The handler therefore keeps its three constants in r8-r10 from the reset on (V-t2, #275,
+decision of 2026-12-12): r8 = 0x40001084, r9 = `rom_irq3_line_done` + 1, r10 = -0xC250. `reset_handler` loads them
+with one more `ldm` from its start-up table (3 words, then `mov r8`/`r9`/`r10`), placed after the first MMIO write so
+that this write does not move; the reset takes 37 cycles at N = 0 instead of 30. The handler is `mov r0, r8`, the
+acknowledge (`ldrh`, `movs #0x80`, `orrs`, `strh`), `ldr r3, [sp, #24]; add r3, r10`, the two tests, the rewind store and
+`bx r9`: 32 bytes (V-s 44), no literal, no data read from flash. The first test (PC - 0xC250 at most 10) branches past
+the store for asleep and the unread mask, the second (PC - 0xC24E at most 0x24) branches past it for every PC outside
+the loop; the rewind falls through to the store. The store writes only the low byte, 0x50, because the high bytes are
+0x0000C2 on every rewound PC; Thumb-1 has no SP-relative `strb`, so it is `movs r2, #0x50; add r1, sp, #24; strb r2,
+[r1]` (r1 is dead after the acknowledge), one instruction more than a word store from a fourth reserved register
+would take; r11 stays free for `common_mode_rows`. N = 0: asleep 20,
+rewind 25, elsewhere 23 cycles in `test_irq3_afe` (V-s 24, 27, 27). The exposure of exception 19 has two values, one per
+path (`driver`, 500 ms): 5/7 at N = 0, 9/13 at `word` N = 1 b1 p1 and 13/19 at N = 2 (V-s 8/9, 13/15, 18/21); the lower
+value equals the vendor's 5/9/13, the higher one is above it. Jakub's grant allows that only with no lost wake-up and
+no corner in which the handler is longer than the vendor's, so `Exposure` pins the values and checks the limit for
+exceptions 17 and 20 only. No handler of ours returns through a `pop` in flash any more, so no returning word is
+fetched again in a run of our image.
+
+Reserved registers. Apple clang has no `-ffixed-r8`, so the build decodes every `.text` section and fails on any
+instruction outside `.text.reset_handler` that writes r8, r9 or r10 (`isa.py` `writes_reserved`; `mov r8, r8`, the
+Thumb nop, is allowed; unit test `ReservedRegisters`). The compiled C writes no high register but r12. Before V-t2,
+`common_mode_rows` (frame step 14, called from `noise_stat_cm`) used r8-r10 as scratch with save and restore; an IRQ3
+entry in that window would have acknowledged a wrong address and jumped to a wrong place. It now uses r11 (the mask),
+r12 (the minimum) and lr (the maximum), with the timing of V-s bit for bit: the prologue saves r11 three times (`mov r4,
+r11; mov r5, r11; mov r6, r11; push {r4, r5, r6}`) and the epilogue restores into r11, r12 and lr (`pop {r4, r5, r6}`,
+three `mov`; r12 and lr are scratch for the caller, which does not keep a value in them across the call), so the instruction sizes, cycles, data
+beats and the 32-byte frame stay as they were. A shorter save of r11 alone would take 8 cycles and 4 data beats off
+each call and move the fitted F1 residual. Checked on the 480 random and 195 targeted F1 inputs and 1500 more random
+maps: the single-call cycles of `common_mode_rows` and `noise_stat_cm` are equal per input to V-s, the RAM is equal
+except the stacked return address of the test call, so the F1 residual against the vendor is unchanged. Whether the
+ROM writes r8-r10 anywhere IRQ3 can be taken is a reviewer item (the ROM is outside the clean room).
+
+Layout against V-s: `irq3_afe` shrank to 32 bytes and `reset_handler` grew to 420, so the size-ordered placement moved
+`reset_handler` by -824 (before `tracker`), `tracker` and `irq4_i2c` by +420, `publish` to `raised_map_counter` by +16,
+`int_level` by +1552, `cb_div` by -1616, `irq_spin` by +2036, `irq3_afe` by +112, `irq1_tick` by -44, `irq2_gpio` by -8
+and `cb_mod` to `__aeabi_uidivmod` by +8. Each address mod 4 is kept, so the `word` timing is the same; the address mod
+16 changed for `tracker`, `irq4_i2c`, `reset_handler`, `irq_spin`, `irq1_tick`, `irq2_gpio`, `cb_mod`,
+`hardfault_handler` and the three `__aeabi_*` entries, so the `line` corners may differ there.
 
 First vendor runs of `GATE_MAIN_SCAN` (2026-12-10, reviewer, numbers only; 38 pairs: every `word` corner at N > 0 in
 `three`, `palm` and `driver`, `three` at N = 0 and `line` 8, `palm` at `line` 16, three of `touch` and `idle`, eight

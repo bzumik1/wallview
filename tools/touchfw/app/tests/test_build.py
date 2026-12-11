@@ -150,5 +150,23 @@ class AckWait(unittest.TestCase):
         self.assertEqual(isa.ack_wait_check(self.image, functions)[1], ["ack_wait: not a function of the image"])
 
 
+class ReservedRegisters(unittest.TestCase):
+    def scan(self, name, *halfwords):
+        code = struct.pack(f"<{len(halfwords)}H", *halfwords)
+        symbols = [{"name": "$t", "shndx": 1, "value": 0}]
+        return isa.scan(code, None, symbols, [link.Placement(name, 1, 0, len(code))])[1]
+
+    def test_write_outside_the_reset_fails(self):
+        for halfword, text in ((0x4689, "mov sb, r1"), (0x4480, "add r8, r0")):
+            self.assertEqual(self.scan(".text.fake", halfword), [
+                f"0x0000 {text}: write to r8-r10, which hold the constants of irq3_afe from the reset on (.text.fake)"])
+
+    def test_reads_and_the_nop_pass(self):
+        self.assertEqual(self.scan(".text.fake", 0x4640, 0x46C0, 0x4652, 0x4448, 0x4549), [])
+
+    def test_reset_handler_may_write(self):
+        self.assertEqual(self.scan(".text.reset_handler", 0x4689, 0x4480), [])
+
+
 if __name__ == "__main__":
     unittest.main()

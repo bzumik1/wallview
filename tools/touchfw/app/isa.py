@@ -6,8 +6,11 @@ from capstone import CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB, Cs
 
 WIDE_ALLOWED = {"bl", "mrs", "dmb", "dsb", "isb"}
 FORBIDDEN = {"cbz", "cbnz", "cpsid", "blx", "svc", "bkpt", "udf"}
-TAIL_JUMPS = {(".text.irq3_afe", "bx", "r2")}
+TAIL_JUMPS = {(".text.irq3_afe", "bx", "sb")}
 PC_WRITERS_ALLOWED = {"pop", "bl", "b", "bx"}
+RESERVED = {"r8", "r9", "r10", "sb", "sl"}
+RESERVED_WRITERS = {".text.reset_handler"}
+NOT_WRITING_FIRST = {"cmp", "cmn", "tst", "bx", "blx", "push"}
 
 
 def mapping_ranges(symbols, shndx, size):
@@ -36,11 +39,21 @@ def scan(image, sections, symbols, placements):
                 decoded += size
                 count += 1
                 problem = None if (p.name, mnemonic, op_str) in TAIL_JUMPS else judge(size, mnemonic, op_str)
+                if not problem and p.name not in RESERVED_WRITERS and writes_reserved(mnemonic, op_str):
+                    problem = "write to r8-r10, which hold the constants of irq3_afe from the reset on"
                 if problem:
                     problems.append(f"{address:#06x} {mnemonic} {op_str}: {problem} ({p.name})")
             if decoded != len(code):
                 problems.append(f"{at + decoded:#06x}: bytes that do not decode as Thumb ({p.name})")
     return count, problems
+
+
+def writes_reserved(mnemonic, op_str):
+    base = mnemonic.split(".")[0]
+    operands = [operand.strip() for operand in op_str.split(",")]
+    if base in NOT_WRITING_FIRST or base.startswith("st") or operands[0] not in RESERVED:
+        return False
+    return not (base == "mov" and operands == [operands[0]] * 2)
 
 
 def writes_pc(op_str):

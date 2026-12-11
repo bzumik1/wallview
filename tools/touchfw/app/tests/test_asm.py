@@ -54,7 +54,7 @@ STARTUP_TABLES = ((0x20000A8C, 0x232), (0x20000A90, 0x244), (0x20000A94, 0x320),
                   (0x20000A9C, 0x220))
 STARTUP_CALLBACKS = ((0x20000AB4, "cb_div"), (0x20000AB8, "cb_mod"), (0x20000ABC, "cb_edge"), (0x20000AC0, "cb_row"),
                      (0x20000AC4, "cb_afe_loader"))
-RESET_HANDLER_CYCLES = 30
+RESET_HANDLER_CYCLES = 37
 INIT_WINDOW_CYCLES = 655
 DIV_NONNEGATIVE = ((1, 17), (4, 38), (8, 65), (14, 124), (20, 168), (26, 212), (32, 256))
 DIV_SIGNED = ((4, 54), (8, 81), (14, 127), (20, 171), (26, 215), (32, 259))
@@ -111,9 +111,11 @@ TICK = 0x20000AA0
 TIMER_STATUS = 0x40000202
 AFE_IRQ_STATUS = 0x40001084
 TICK_CYCLES = {"feed": 27, "stopped": 25, "full": 19}
-AFE_CYCLES = {"asleep": 24, "wfi ahead": 27, "mask not read": 24, "mask read": 27, "elsewhere": 27}
+AFE_CYCLES = {"asleep": 20, "wfi ahead": 25, "mask not read": 20, "mask read": 25, "elsewhere": 23}
 WAIT_LOOP_WFI, WAIT_LOOP_LOAD, WAIT_LOOP_MASK_READ, WAIT_LOOP_BRANCH = 0xC24E, 0xC250, 0xC25A, 0xC272
 STACKED_PC = 24
+IRQ3_REGISTERS = {"R8": AFE_IRQ_STATUS, "R9": rom.BY_SYMBOL["rom_irq3_line_done"].target | 1,
+                  "R10": -WAIT_LOOP_LOAD & 0xFFFFFFFF}
 I2C_FLASH_WINDOWS = (0x1DC0, 0x2000)
 I2C_REGISTERS = (0xD100, 0xD101, 0xD109, 0xD10B, 0xD10E, 0xD120, 0xD121, 0xD040, 0xD041, 0xD1F0, 0xD213, 0xD214,
                  0xD220, 0xD240, 0xD241, 0xD000, 0xD001, 0xD050, 0xD051, 0x0000, 0xFF00, 0xD0FF, 0xD1EF, 0xD21F, 0xCFFF)
@@ -366,7 +368,7 @@ class Target:
         mu, arm = self.chip.mu, self.arm
         mu.reg_write(arm.UC_ARM_REG_MSP, STACK_TOP)
         mu.reg_write(arm.UC_ARM_REG_SP, STACK_TOP)
-        for k in range(8):
+        for k in range(13):
             mu.reg_write(getattr(arm, f"UC_ARM_REG_R{k}"), 0x5A5A5A5A)
         mu.reg_write(arm.UC_ARM_REG_LR, 0xFFFFFFFF)
         return self.run_to(self.symbols["reset_handler"], "rom_timer_load")
@@ -387,6 +389,8 @@ class Target:
         mu.reg_write(arm.UC_ARM_REG_SP, STACK_TOP)
         for k, value in enumerate(args):
             mu.reg_write(getattr(arm, f"UC_ARM_REG_R{k}"), value & U32)
+        for reg, value in IRQ3_REGISTERS.items():
+            mu.reg_write(getattr(arm, f"UC_ARM_REG_{reg}"), value)
         mu.reg_write(arm.UC_ARM_REG_LR, self.symbols["irq_spin"] | 1)
         mu.reg_write(arm.UC_ARM_REG_PC, entry)
         out = {}
@@ -646,11 +650,15 @@ class TargetAsm(unittest.TestCase):
         self.assertEqual((entry["sp"], entry["lr"] & ~1 in self.instructions["reset_handler"]), (top, True))
         self.assertEqual(t.chip.io_store, {AFE_REG_1036: 0xF0})
         self.assertEqual(entry["cycles"], RESET_HANDLER_CYCLES)
+        self.assertEqual({reg: t.chip.mu.reg_read(getattr(t.arm, f"UC_ARM_REG_{reg}")) for reg in IRQ3_REGISTERS},
+                         IRQ3_REGISTERS)
 
     def test_start_up_calls_the_rom_in_vendor_order_and_writes_the_app_region_and_the_int_pin(self):
         t = self.filled()
         entry, after = t.start_up()
         self.assertEqual(after["sp"], STACK_TOP)
+        self.assertEqual({reg: t.chip.mu.reg_read(getattr(t.arm, f"UC_ARM_REG_{reg}")) for reg in IRQ3_REGISTERS},
+                         IRQ3_REGISTERS)
         model = startup_image(t.pristine_cfg, self.symbols)
         mask = 1 << t.pristine_cfg[0x26]
         names = [name for name, _, _ in t.calls]
@@ -1072,7 +1080,7 @@ class TargetAsm(unittest.TestCase):
                 t.set_io(AFE_IRQ_STATUS, status, 2)
                 t.put(stacked, struct.pack("<I", pc))
                 got, seen = self.accesses_of("irq3_afe")
-                frame = [("read", stacked, 4)] + [("write", stacked, 4)] * (after != pc)
+                frame = [("read", stacked, 4)] + [("write", stacked, 1)] * (after != pc)
                 self.assertEqual((t.io(AFE_IRQ_STATUS, 2), seen, [name for name, _, _ in t.calls], got["cycles"]),
                                  (status | 0x80, [("read", AFE_IRQ_STATUS, 2), ("write", AFE_IRQ_STATUS, 2)] + frame,
                                   ["rom_irq3_line_done"], AFE_CYCLES[path]), (hex(status), hex(pc)))
