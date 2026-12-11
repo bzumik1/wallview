@@ -1,11 +1,10 @@
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-const HIGH_PASS_HZ: f64 = 300.0;
+const HIGH_PASS_HZ: f64 = 400.0;
 const HIGH_PASS_Q: [f64; 2] = [0.541_196_1, 1.306_562_96];
-const BASS: Peak = Peak { hz: 450.0, q: 1.0, gain_db: 3.0 };
-const PRESENCE: Peak = Peak { hz: 3000.0, q: 0.9, gain_db: 2.0 };
-const MAKEUP_DB: f64 = 4.0;
+const LOW_MID: Peak = Peak { hz: 700.0, q: 1.0, gain_db: -2.0 };
+const MAKEUP_DB: f64 = 6.3033;
 const CEILING_DBFS: f64 = -1.0;
 const LOOKAHEAD_SECONDS: f64 = 0.005;
 const RELEASE_SECONDS: f64 = 0.1;
@@ -84,10 +83,8 @@ impl Biquad {
 
 fn filters(rate: f64) -> Vec<Biquad> {
     let mut filters: Vec<Biquad> = HIGH_PASS_Q.iter().map(|&q| Biquad::high_pass(rate, HIGH_PASS_HZ, q)).collect();
-    for peak in [&BASS, &PRESENCE] {
-        if peak.hz <= MAXIMUM_PEAK_FRACTION * rate && peak.gain_db != 0.0 {
-            filters.push(Biquad::peaking(rate, peak));
-        }
+    if LOW_MID.hz <= MAXIMUM_PEAK_FRACTION * rate {
+        filters.push(Biquad::peaking(rate, &LOW_MID));
     }
     filters
 }
@@ -263,7 +260,7 @@ mod tests {
 
     #[test]
     fn the_response_matches_the_design_at_16_and_48_khz() {
-        let expected = [(100.0, -34.0), (150.0, -20.0), (200.0, -9.5), (450.0, 6.9), (1000.0, 5.0), (3000.0, 6.1), (5000.0, 5.0)];
+        let expected = [(100.0, -41.9), (150.0, -27.9), (200.0, -18.0), (450.0, 3.8), (1000.0, 5.0), (3000.0, 6.2), (5000.0, 6.3)];
         for rate in [16_000.0, 48_000.0] {
             for (hz, decibels) in expected {
                 let actual = response_db(rate, hz);
@@ -351,7 +348,7 @@ mod tests {
 
     #[test]
     fn peaks_near_nyquist_are_dropped() {
-        assert_eq!(filters(16_000.0).len(), 4);
-        assert_eq!(filters(6_000.0).len(), 3);
+        assert_eq!(filters(16_000.0).len(), 3);
+        assert_eq!(filters(1_600.0).len(), 2);
     }
 }
