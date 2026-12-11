@@ -1,4 +1,5 @@
 use std::fs;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -195,10 +196,15 @@ impl Backlight {
         percent_of_duty(duty, self.max_brightness)
     }
 
-    fn in_eight_bits(&self, duty: u32) -> u32 {
-        let max_brightness = self.max_brightness.max(1) as f64;
-        let eight_bits = (duty as f64 * 255.0 / max_brightness).round();
-        (eight_bits * max_brightness / 255.0).round() as u32
+    fn in_eight_bits(&self, duty: u32) -> RangeInclusive<u64> {
+        let max_brightness = u64::from(self.max_brightness.max(1));
+        let doubled = u64::from(duty) * 255 * 2;
+        (doubled + max_brightness - 1) / (max_brightness * 2)..=(doubled + max_brightness) / (max_brightness * 2)
+    }
+
+    fn same_in_eight_bits(&self, one: u32, other: u32) -> bool {
+        let (one, other) = (self.in_eight_bits(one), self.in_eight_bits(other));
+        one.start() <= other.end() && other.start() <= one.end()
     }
 }
 
@@ -289,8 +295,11 @@ impl State {
     fn difference(&self, level: Level, automatic: f64, backlight: &Backlight) -> f64 {
         let wanted = level.duty(backlight.max_brightness);
         let plain = self.limited_duty(automatic, backlight);
-        let means_plain = |duty| backlight.percent(wanted) == backlight.percent(duty);
-        if means_plain(plain) || (matches!(level, Level::Duty(_)) && means_plain(backlight.in_eight_bits(plain))) {
+        let means_plain = match level {
+            Level::Percent(_) => backlight.percent(wanted) == backlight.percent(plain),
+            Level::Duty(_) => backlight.same_in_eight_bits(wanted, plain),
+        };
+        if means_plain {
             0.0
         } else {
             backlight.perceived(wanted) - automatic
@@ -859,15 +868,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_limit_takes_the_light_within_the_hysteresis() {
+        let mut panel = Panel::new(1, 100, Curve::Perceptual, 50);
+        panel.room(52);
+        assert_eq!(panel.settle(), 50);
+        panel.state.set_minimum(2);
+        assert_eq!(panel.settle(), 52);
+    }
+
+    #[test]
     fn home_assistants_eight_bit_echo_of_plain_auto_ends_an_adjustment() {
-        for max_brightness in [255, 1000, MAX] {
+        for max_brightness in [100, 255, 1000, 1023, MAX, 4095] {
             let backlight = Backlight { on: true, duty: 1, max_brightness, curve: Curve::Linear };
             let state = Panel::at(25).state;
             for plain in duty_of_percent(5, max_brightness)..=max_brightness {
-                let echo = (plain as f64 * 255.0 / max_brightness as f64).round() / 255.0;
-                let echo = Level::Duty((echo * max_brightness as f64).round() as u32);
-                assert_eq!(state.difference(echo, backlight.perceived(plain), &backlight), 0.0, "{plain} of {max_brightness}");
+                let shown = plain as f64 * 255.0 / max_brightness as f64;
+                for eight_bits in [shown.round_ties_even(), shown.round()] {
+                    let echo = Level::Duty((eight_bits / 255.0 * max_brightness as f64).round() as u32);
+                    assert_eq!(state.difference(echo, backlight.perceived(plain), &backlight), 0.0, "{plain} of {max_brightness}");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn home_assistants_next_eight_bit_level_adjusts_plain_auto() {
+        let echo = |eight_bits: u32| Level::Duty((eight_bits as f64 / 255.0 * MAX as f64).round() as u32);
+        for (plain, shown) in [(25, 64), (40, 102), (70, 178)] {
+            for (eight_bits, effect) in [(shown - 1, "Auto (adjusted)"), (shown, "Auto"), (shown + 1, "Auto (adjusted)")] {
+                let mut panel = Panel::at(plain);
+                panel.request(echo(eight_bits), Phase::Set);
+                assert_eq!(panel.state.effect(), effect, "{eight_bits} at {plain} %");
+            }
+        }
+    }
+
+    #[test]
+    fn both_eight_bit_levels_around_an_exact_half_mean_plain_auto() {
+        let mut panel = Panel::at(50);
+        assert_eq!(panel.backlight.in_eight_bits(panel.backlight.duty), 127..=128);
+        for (eight_bits, effect) in [(126, "Auto (adjusted)"), (127, "Auto"), (128, "Auto"), (129, "Auto (adjusted)")] {
+            panel.request(Level::Duty((eight_bits as f64 / 255.0 * MAX as f64).round() as u32), Phase::Set);
+            assert_eq!(panel.state.effect(), effect, "{eight_bits}");
         }
     }
 
