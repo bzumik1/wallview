@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -7,18 +8,28 @@ use crate::device::Device;
 
 const TICK: Duration = Duration::from_secs(1);
 const LEAVE_LUX: f64 = 2.0 * DARK_LUX;
+const MEDIAN_OF: usize = 9;
+const SHORTEST_INTEGRATION_S: f64 = 0.189;
 const DARK_HOLD: Duration = Duration::from_secs(60);
 const LIGHT_HOLD: Duration = Duration::from_secs(5);
 const MISSING: Duration = Duration::from_secs(10);
 const STUCK: Duration = Duration::from_secs(24 * 60 * 60);
 
-fn usable(lux: f64, step: f64) -> Option<f64> {
-    (lux.is_finite() && lux >= 0.0 && step > 0.0 && step <= DARK_LUX).then_some(lux)
+fn usable(lux: f64, step: f64, integration_s: f64) -> Option<f64> {
+    let sees_darkness = step > 0.0 && step <= DARK_LUX && integration_s >= SHORTEST_INTEGRATION_S;
+    (sees_darkness && lux.is_finite() && lux >= 0.0).then_some(lux)
+}
+
+fn median(readings: &VecDeque<f64>) -> Option<f64> {
+    let mut sorted: Vec<f64> = readings.iter().copied().collect();
+    sorted.sort_by(f64::total_cmp);
+    sorted.get(sorted.len() / 2).copied()
 }
 
 #[derive(Default)]
 struct Detector {
     dark: bool,
+    recent: VecDeque<f64>,
     changing_since: Option<Instant>,
     read_at: Option<Instant>,
     unchanged: Option<(f64, Instant)>,
@@ -27,12 +38,16 @@ struct Detector {
 impl Detector {
     fn update(&mut self, lux: Option<f64>, now: Instant) -> Option<bool> {
         if self.read_at.is_some_and(|read_at| now.duration_since(read_at) >= MISSING) {
-            *self = Detector::default();
+            *self = Detector { unchanged: self.unchanged, ..Detector::default() };
         }
         let Some(lux) = lux else {
             return self.known(now);
         };
         self.read_at = Some(now);
+        if self.recent.len() == MEDIAN_OF {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(lux);
         if self.unchanged.is_none_or(|(value, _)| value != lux) {
             self.unchanged = Some((lux, now));
         }
@@ -41,7 +56,11 @@ impl Detector {
             self.changing_since = None;
             return None;
         }
-        let (changing, hold) = if self.dark { (lux > LEAVE_LUX, LIGHT_HOLD) } else { (lux <= DARK_LUX, DARK_HOLD) };
+        let (changing, hold) = if self.dark {
+            (lux > LEAVE_LUX, LIGHT_HOLD)
+        } else {
+            (median(&self.recent).is_some_and(|median| median <= DARK_LUX), DARK_HOLD)
+        };
         if !changing {
             self.changing_since = None;
         } else if now.duration_since(*self.changing_since.get_or_insert(now)) >= hold {
@@ -56,7 +75,7 @@ impl Detector {
     }
 
     fn stuck(&self, now: Instant) -> bool {
-        self.unchanged.is_some_and(|(_, since)| now.duration_since(since) >= STUCK)
+        self.unchanged.is_some_and(|(value, since)| value != 0.0 && now.duration_since(since) >= STUCK)
     }
 }
 
@@ -75,11 +94,14 @@ impl DarkRoom {
     }
 }
 
+fn read(device: &Device) -> Option<f64> {
+    usable(device.illuminance()?, device.illuminance_step()?, device.illuminance_integration_s()?)
+}
+
 pub fn run(device: Device) {
     let mut detector = Detector::default();
     loop {
-        let lux = device.illuminance().zip(device.illuminance_step()).and_then(|(lux, step)| usable(lux, step));
-        device.dark_room.set(detector.update(lux, Instant::now()));
+        device.dark_room.set(detector.update(read(&device), Instant::now()));
         thread::sleep(TICK);
     }
 }
@@ -90,6 +112,8 @@ mod tests {
 
     const DRIVER_DEFAULT_STEP: f64 = 6.4;
     const PANEL_STEP: f64 = 0.1;
+    const DRIVER_DEFAULT_INTEGRATION_S: f64 = 0.00074;
+    const PANEL_INTEGRATION_S: f64 = 0.18944;
 
     struct Room {
         detector: Detector,
@@ -141,13 +165,44 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_above_the_limit_starts_the_minute_again() {
+    fn up_to_four_seconds_of_light_do_not_start_the_minute_again() {
         let mut room = Room::new();
-        assert_eq!(room.hold(Some(0.5), 59), Some(false));
-        assert_eq!(room.after(1, Some(1.1)), Some(false));
+        assert_eq!(room.hold(Some(0.5), 30), Some(false));
+        assert_eq!(room.after(1, Some(300.0)), Some(false));
+        assert_eq!(room.hold(Some(300.0), 2), Some(false));
         assert_eq!(room.after(1, Some(0.5)), Some(false));
-        assert_eq!(room.hold(Some(0.5), 59), Some(false));
+        assert_eq!(room.hold(Some(0.5), 25), Some(false));
         assert_eq!(room.after(1, Some(0.5)), Some(true));
+    }
+
+    #[test]
+    fn five_seconds_of_light_start_the_minute_again() {
+        let mut room = Room::new();
+        assert_eq!(room.hold(Some(0.5), 30), Some(false));
+        for _ in 0..5 {
+            assert_eq!(room.after(1, Some(300.0)), Some(false));
+        }
+        for _ in 0..64 {
+            assert_eq!(room.after(1, Some(0.5)), Some(false));
+        }
+        assert_eq!(room.after(1, Some(0.5)), Some(true));
+    }
+
+    #[test]
+    fn noise_around_the_limit_does_not_keep_a_dark_room_from_being_dark() {
+        let mut seed = 1u32;
+        let mut counts = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % 13
+        };
+        let mut seconds = Vec::new();
+        for _ in 0..200 {
+            let mut room = Room::new();
+            seconds.push((1..=3600).find(|_| room.after(1, Some(counts() as f64 * PANEL_STEP)) == Some(true)).unwrap_or(u32::MAX));
+        }
+        seconds.sort();
+        assert!(seconds[190] <= 180, "{seconds:?}");
+        assert!(seconds[199] <= 600, "{seconds:?}");
     }
 
     #[test]
@@ -204,6 +259,15 @@ mod tests {
     }
 
     #[test]
+    fn readings_before_a_gap_do_not_count_after_it() {
+        let mut room = Room::new();
+        assert_eq!(room.hold(Some(300.0), 60), Some(false));
+        assert_eq!(room.hold(None, 10), None);
+        assert_eq!(room.hold(Some(0.0), 59), Some(false));
+        assert_eq!(room.after(1, Some(0.0)), Some(true));
+    }
+
+    #[test]
     fn a_gap_without_any_update_does_not_count_as_darkness() {
         let mut room = Room::new();
         assert_eq!(room.read(Some(0.0)), Some(false));
@@ -211,11 +275,10 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_that_never_changes_is_unknown_after_a_day() {
-        let day = STUCK.as_secs();
-        for (stuck_at, before) in [(0.0, true), (50.0, false)] {
+    fn a_reading_other_than_zero_that_never_changes_is_unknown_after_a_day() {
+        for (stuck_at, before) in [(0.5, true), (50.0, false)] {
             let mut room = Room::new();
-            assert_eq!(room.hold(Some(stuck_at), day - 1), Some(before));
+            assert_eq!(room.hold(Some(stuck_at), STUCK.as_secs() - 1), Some(before));
             assert_eq!(room.after(1, Some(stuck_at)), None);
             assert_eq!(room.after(1, None), None);
             assert_eq!(room.hold(Some(stuck_at), 3600), None);
@@ -223,30 +286,50 @@ mod tests {
     }
 
     #[test]
+    fn a_stuck_reading_stays_unknown_after_a_gap() {
+        let mut room = Room::new();
+        assert_eq!(room.hold(Some(0.5), STUCK.as_secs()), None);
+        assert_eq!(room.hold(None, 60), None);
+        assert_eq!(room.hold(Some(0.5), 3600), None);
+    }
+
+    #[test]
+    fn a_room_at_a_constant_zero_stays_dark_for_days() {
+        let mut room = Room::dark();
+        assert_eq!(room.hold(Some(0.0), 3 * STUCK.as_secs()), Some(true));
+    }
+
+    #[test]
     fn a_stuck_sensor_counts_again_once_its_reading_changes() {
         let mut room = Room::new();
-        assert_eq!(room.hold(Some(0.0), STUCK.as_secs()), None);
-        assert_eq!(room.hold(Some(0.1), 59), Some(false));
-        assert_eq!(room.after(1, Some(0.1)), Some(true));
+        assert_eq!(room.hold(Some(0.5), STUCK.as_secs()), None);
+        assert_eq!(room.hold(Some(0.6), 59), Some(false));
+        assert_eq!(room.after(1, Some(0.6)), Some(true));
     }
 
     #[test]
     fn a_dark_room_whose_reading_moves_stays_dark_for_days() {
         let mut room = Room::dark();
         for _ in 0..3 {
-            assert_eq!(room.hold(Some(0.0), 80_000), Some(true));
+            assert_eq!(room.hold(Some(0.5), 80_000), Some(true));
             assert_eq!(room.after(1, Some(PANEL_STEP)), Some(true));
         }
     }
 
     #[test]
-    fn a_sensor_too_coarse_to_tell_darkness_is_not_used() {
-        assert_eq!(usable(0.0, PANEL_STEP), Some(0.0));
-        assert_eq!(usable(0.0, DARK_LUX), Some(0.0));
-        assert_eq!(usable(0.0, DRIVER_DEFAULT_STEP), None);
-        assert_eq!(usable(0.0, 0.0), None);
-        assert_eq!(usable(-0.1, PANEL_STEP), None);
-        assert_eq!(usable(f64::NAN, PANEL_STEP), None);
-        assert_eq!(usable(f64::INFINITY, PANEL_STEP), None);
+    fn a_sensor_that_cannot_see_darkness_is_not_used() {
+        assert_eq!(usable(0.0, PANEL_STEP, PANEL_INTEGRATION_S), Some(0.0));
+        assert_eq!(usable(0.0, DARK_LUX, SHORTEST_INTEGRATION_S), Some(0.0));
+        assert_eq!(usable(0.0, DRIVER_DEFAULT_STEP, PANEL_INTEGRATION_S), None);
+        assert_eq!(usable(0.0, PANEL_STEP, DRIVER_DEFAULT_INTEGRATION_S), None);
+        assert_eq!(usable(0.0, PANEL_STEP, 0.09472), None);
+        assert_eq!(usable(0.0, 0.0, PANEL_INTEGRATION_S), None);
+    }
+
+    #[test]
+    fn a_reading_that_is_no_light_level_is_not_used() {
+        for lux in [-0.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(usable(lux, PANEL_STEP, PANEL_INTEGRATION_S), None);
+        }
     }
 }

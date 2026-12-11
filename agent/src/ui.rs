@@ -322,6 +322,10 @@ pub(crate) fn origin(url: &str) -> Option<String> {
     (!host.is_empty() && origin.len() <= MAX_ORIGIN).then_some(origin)
 }
 
+fn display(on: bool, dark_room: Option<bool>) -> Value {
+    json!({"on": on, "dark_room": dark_room})
+}
+
 fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::Watch) -> Value {
     let link = device.wifi_link();
     let address = device.ip_address();
@@ -360,10 +364,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
             "boot_epoch": (time_source == Some("home_assistant")).then(clock::boot_epoch).flatten(),
             "zone": clock::zone(),
         },
-        "display": {
-            "on": device.backlight_on(),
-            "dark_room": device.dark_room.get(),
-        },
+        "display": display(device.backlight_on(), device.dark_room.get()),
         "voice": {
             "streaming": device.voice.streaming(),
         },
@@ -449,6 +450,13 @@ mod tests {
         assert!(heat.update(true, start + Duration::from_secs(62)));
         assert!(heat.update(false, start + Duration::from_secs(63)));
         assert!(!heat.update(false, start + Duration::from_secs(123)));
+    }
+
+    #[test]
+    fn sends_the_dark_room_as_true_false_or_null() {
+        assert_eq!(display(true, Some(true)).to_string(), r#"{"dark_room":true,"on":true}"#);
+        assert_eq!(display(true, Some(false)).to_string(), r#"{"dark_room":false,"on":true}"#);
+        assert_eq!(display(false, None).to_string(), r#"{"dark_room":null,"on":false}"#);
     }
 
     #[test]

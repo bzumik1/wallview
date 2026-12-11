@@ -306,6 +306,10 @@ impl Device {
         read_number(self.light_sensor.as_ref()?.join("in_illuminance_scale"))
     }
 
+    pub fn illuminance_integration_s(&self) -> Option<f64> {
+        read_number(self.light_sensor.as_ref()?.join("in_illuminance_integration_time"))
+    }
+
     pub fn set_light_sensor(&self, attribute: &str, value: &str) -> bool {
         self.light_sensor.as_ref().is_some_and(|sensor| fs::write(sensor.join(attribute), value).is_ok())
     }
