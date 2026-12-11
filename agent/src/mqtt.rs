@@ -6,7 +6,8 @@ use rumqttc::{Client, Event, LastWill, MqttOptions, Packet, QoS};
 use serde_json::{json, Value};
 
 use crate::config::Config;
-use crate::device::{Device, LightCommand};
+use crate::device::Device;
+use crate::settings::{self, LightCommand};
 use crate::mqtt_discovery::{self, Topics};
 
 const SENSOR_INTERVAL: Duration = Duration::from_secs(15);
@@ -124,7 +125,7 @@ fn light_command(command: &Value) -> LightCommand {
 fn handle_command(client: &Client, device: &Device, topics: &Topics, topic: &str, payload: &str) {
     if topic == topics.backlight_set {
         if let Ok(command) = serde_json::from_str::<Value>(payload) {
-            device.command_light(&light_command(&command));
+            settings::apply_light(device, &light_command(&command));
         }
         publish_backlight(client, device, topics);
     } else if topic == topics.restart_press {

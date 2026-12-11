@@ -9,12 +9,13 @@ use crate::api::{
     SelectCommandRequest, SelectStateResponse, SensorStateResponse, SupportsResponseType, SwitchCommandRequest, SwitchStateResponse, ServiceArgType, TextCommandRequest, TextMode,
     TextSensorStateResponse, TextStateResponse, UpdateCommand, UpdateCommandRequest, UpdateStateResponse, ListEntitiesUpdateResponse,
 };
-use crate::brightness::{percent_of_duty, Level, EFFECTS};
-use crate::device::{Device, LightCommand};
+use crate::brightness::{percent_of_duty, Level, Phase, EFFECTS};
+use crate::device::Device;
 use crate::incidents::{self, Reading, Sensor as IncidentSensor};
 use crate::media::{self, State as MediaState};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
+use crate::settings::{self, LightCommand, Setting};
 use crate::tokens::ApiLink;
 use crate::os_release;
 use crate::voice::{self, MAXIMUM_GAIN, MAXIMUM_VOLUME, MINIMUM_GAIN};
@@ -77,6 +78,7 @@ pub const SIGN_IN: u32 = 51;
 pub const SPEAKER: u32 = 52;
 pub const SPEAKER_TUNING: u32 = 53;
 pub const FOLLOW_UP: u32 = 54;
+pub const MICROPHONE_MUTE: u32 = 57;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -588,6 +590,16 @@ fn voice_entities() -> Vec<Encoded> {
         encode(
             message_type::LIST_ENTITIES_SWITCH,
             ListEntitiesSwitchResponse {
+                object_id: "microphone_mute".into(),
+                key: MICROPHONE_MUTE,
+                name: "Microphone mute".into(),
+                icon: "mdi:microphone-off".into(),
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
                 object_id: "wake_sound".into(),
                 key: WAKE_SOUND,
                 name: "Wake sound".into(),
@@ -710,7 +722,7 @@ pub fn handle_media_player(device: &Device, data: &[u8]) -> Option<Encoded> {
         return None;
     }
     if command.has_volume && command.volume.is_finite() {
-        device.voice.set_volume((command.volume.clamp(0.0, 1.0) * MAXIMUM_VOLUME as f32).round() as u32);
+        set_volume(device, (command.volume.clamp(0.0, 1.0) * MAXIMUM_VOLUME as f32).round() as u32);
     }
     if command.has_media_url {
         device.media.play(command.media_url, command.has_announcement && command.announcement);
@@ -724,12 +736,16 @@ pub fn handle_media_player(device: &Device, data: &[u8]) -> Option<Encoded> {
             Ok(MediaPlayerCommand::Stop | MediaPlayerCommand::ClearPlaylist) => device.media.stop(),
             Ok(MediaPlayerCommand::Mute) => device.media.set_muted(true),
             Ok(MediaPlayerCommand::Unmute) => device.media.set_muted(false),
-            Ok(MediaPlayerCommand::VolumeUp) => device.voice.set_volume((volume + media::VOLUME_STEP).min(MAXIMUM_VOLUME)),
-            Ok(MediaPlayerCommand::VolumeDown) => device.voice.set_volume(volume.saturating_sub(media::VOLUME_STEP)),
+            Ok(MediaPlayerCommand::VolumeUp) => set_volume(device, (volume + media::VOLUME_STEP).min(MAXIMUM_VOLUME)),
+            Ok(MediaPlayerCommand::VolumeDown) => set_volume(device, volume.saturating_sub(media::VOLUME_STEP)),
             _ => {}
         }
     }
     Some(media_player_state(device))
+}
+
+fn set_volume(device: &Device, volume: u32) {
+    settings::apply(device, Setting::Volume(volume), Phase::Set);
 }
 
 pub fn voice_states(device: &Device) -> Vec<Encoded> {
@@ -738,6 +754,7 @@ pub fn voice_states(device: &Device) -> Vec<Encoded> {
             message_type::SELECT_STATE,
             SelectStateResponse { key: VOICE_ASSISTANT, state: device.voice.mode().label().into(), missing_state: false, ..Default::default() },
         ),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: MICROPHONE_MUTE, state: device.voice.muted(), ..Default::default() }),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: WAKE_SOUND, state: device.voice.wake_sound(), ..Default::default() }),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: FOLLOW_UP, state: device.voice.follow_up(), ..Default::default() }),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: SPEAKER_TUNING, state: device.voice.speaker_tuning(), ..Default::default() }),
@@ -937,7 +954,7 @@ pub fn handle_light(device: &Device, data: &[u8]) -> Option<Encoded> {
     if command.key != DISPLAY {
         return None;
     }
-    device.command_light(&light_command(command, device.max_brightness()));
+    settings::apply_light(device, &light_command(command, device.max_brightness()));
     Some(display_state(device))
 }
 
@@ -965,20 +982,46 @@ pub fn handle_select(device: &Device, data: &[u8]) {
             device.radio.set_mode(mode);
         }
     }
-    if command.key == VOICE_ASSISTANT {
-        if let Some(mode) = voice::Mode::from_label(&command.state) {
-            device.voice.set_mode(mode);
-        }
+    if let Some(setting) = select_setting(command.key, &command.state) {
+        settings::apply(device, setting, Phase::Set);
     }
     if command.key == UPDATE_CHANNEL {
         device.update.set_channel(&command.state);
     }
 }
 
-pub fn handle_switch(device: &Device, data: &[u8]) {
+fn select_setting(key: u32, state: &str) -> Option<Setting> {
+    (key == VOICE_ASSISTANT).then(|| voice::Mode::from_label(state)).flatten().map(Setting::VoiceMode)
+}
+
+fn switch_setting(key: u32, state: bool) -> Option<Setting> {
+    match key {
+        AUTO_BRIGHTNESS => Some(Setting::AutoBrightness(state)),
+        MICROPHONE_MUTE => Some(Setting::MicrophoneMute(state)),
+        _ => None,
+    }
+}
+
+fn number_setting(key: u32, state: f32) -> Option<Setting> {
+    match key {
+        DISPLAY_BRIGHTNESS => Some(Setting::Brightness(Level::Percent(state.round().clamp(1.0, 100.0) as u32))),
+        SPEAKER_VOLUME => Some(Setting::Volume(state.round().clamp(0.0, MAXIMUM_VOLUME as f32) as u32)),
+        _ => None,
+    }
+}
+
+pub fn handle_switch(device: &Device, data: &[u8], encrypted: bool) {
     let Ok(command) = SwitchCommandRequest::decode(data) else {
         return;
     };
+    if command.key == MICROPHONE_MUTE && !encrypted {
+        crate::log_notice!("voice: Microphone mute ignored on a connection without encryption");
+        return;
+    }
+    if let Some(setting) = switch_setting(command.key, command.state) {
+        settings::apply(device, setting, Phase::Set);
+        return;
+    }
     match command.key {
         BLUETOOTH_PROXY => device.bluetooth.set_proxy(command.state),
         WAKE_SOUND => device.voice.set_wake_sound(command.state),
@@ -987,7 +1030,6 @@ pub fn handle_switch(device: &Device, data: &[u8]) {
             device.voice.set_speaker_tuning(command.state);
             device.media.speaker().set_tuned(device.voice.speaker_tuning());
         }
-        AUTO_BRIGHTNESS => device.brightness_control.set_auto(command.state),
         AUTOMATIC_UPDATE_CHECK => device.update.set_automatic(command.state),
         _ => {}
     }
@@ -1005,8 +1047,7 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
             Some(presence_sensitivity_state(device))
         }
         DISPLAY_BRIGHTNESS => {
-            let percent = command.state.round().clamp(1.0, 100.0) as u32;
-            device.set_brightness(Level::Percent(percent));
+            settings::apply(device, number_setting(DISPLAY_BRIGHTNESS, command.state)?, Phase::Set);
             Some(display_brightness_state(device))
         }
         AUTO_BRIGHTNESS_MINIMUM => {
@@ -1022,7 +1063,7 @@ pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
             None
         }
         SPEAKER_VOLUME => {
-            device.voice.set_volume(command.state.round().clamp(0.0, MAXIMUM_VOLUME as f32) as u32);
+            settings::apply(device, number_setting(SPEAKER_VOLUME, command.state)?, Phase::Set);
             None
         }
         _ => None,
@@ -1055,6 +1096,48 @@ pub fn handle_text(device: &Device, data: &[u8]) -> Option<Encoded> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_centre;
+    use serde_json::json;
+
+    #[test]
+    fn home_assistant_and_the_control_centre_give_the_same_setting() {
+        let off = LightCommandRequest { key: DISPLAY, has_state: true, state: false, ..Default::default() };
+        let cases = [
+            (json!({"control": "brightness", "value": 1, "phase": "end"}), number_setting(DISPLAY_BRIGHTNESS, 1.0)),
+            (json!({"control": "brightness", "value": 40, "phase": "end"}), number_setting(DISPLAY_BRIGHTNESS, 40.0)),
+            (json!({"control": "brightness", "value": 100, "phase": "drag"}), number_setting(DISPLAY_BRIGHTNESS, 100.0)),
+            (json!({"control": "volume", "value": 0, "phase": "end"}), number_setting(SPEAKER_VOLUME, 0.0)),
+            (json!({"control": "volume", "value": 55, "phase": "drag"}), number_setting(SPEAKER_VOLUME, 55.0)),
+            (json!({"control": "volume", "value": 100, "phase": "end"}), number_setting(SPEAKER_VOLUME, 100.0)),
+            (json!({"control": "auto_brightness", "value": true}), switch_setting(AUTO_BRIGHTNESS, true)),
+            (json!({"control": "auto_brightness", "value": false}), switch_setting(AUTO_BRIGHTNESS, false)),
+            (json!({"control": "microphone_mute", "value": true}), switch_setting(MICROPHONE_MUTE, true)),
+            (json!({"control": "microphone_mute", "value": false}), switch_setting(MICROPHONE_MUTE, false)),
+            (json!({"control": "voice_mode", "value": "off"}), select_setting(VOICE_ASSISTANT, voice::Mode::Off.label())),
+            (json!({"control": "voice_mode", "value": "button"}), select_setting(VOICE_ASSISTANT, voice::Mode::Button.label())),
+            (json!({"control": "display_off"}), light_command(off.clone(), 1666).settings().first().copied()),
+        ];
+        for (message, home_assistant) in cases {
+            let panel = control_centre::parse(&message).map(|command| command.setting).ok();
+            assert!(panel.is_some(), "{message}");
+            assert_eq!(panel, home_assistant, "{message}");
+        }
+        assert_eq!(light_command(off, 1666).settings().len(), 1);
+    }
+
+    #[test]
+    fn the_microphone_mute_is_a_switch_on_the_device_page() {
+        let mute = voice_entities()
+            .into_iter()
+            .filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_SWITCH)
+            .filter_map(|(_, bytes)| ListEntitiesSwitchResponse::decode(bytes.as_slice()).ok())
+            .find(|entity| entity.key == MICROPHONE_MUTE)
+            .unwrap();
+        assert_eq!((mute.object_id.as_str(), mute.name.as_str()), ("microphone_mute", "Microphone mute"));
+        assert_eq!(mute.entity_category, EntityCategory::None as i32);
+        assert_eq!(select_setting(VOICE_ASSISTANT, "Wake word"), None);
+        assert_eq!(switch_setting(WAKE_SOUND, true), None);
+    }
 
     #[test]
     fn reads_only_the_parts_that_a_light_command_holds() {

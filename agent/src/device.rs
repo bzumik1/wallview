@@ -10,7 +10,7 @@ use crate::command;
 use crate::dark_room::DarkRoom;
 use crate::engine::Engine;
 use crate::kiosk::{self, Restart, Running};
-use crate::brightness::{self, Backlight, Brightness, Curve, Level, Phase};
+use crate::brightness::{Backlight, Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
 use crate::storage::write_durably;
@@ -87,23 +87,6 @@ pub struct Device {
     pub tokens: Tokens,
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct LightCommand {
-    pub effect: Option<String>,
-    pub brightness: Option<u32>,
-    pub on: Option<bool>,
-}
-
-impl LightCommand {
-    fn auto(&self) -> Option<bool> {
-        self.effect.as_deref().map(brightness::effect_is_auto)
-    }
-
-    fn level(&self) -> Option<Level> {
-        self.brightness.filter(|_| self.auto() != Some(true)).map(Level::Duty)
-    }
-}
-
 fn valid_pairing_secret(secret: &str) -> bool {
     PAIRING_SECRET_LENGTH.contains(&secret.len()) && secret.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
@@ -134,6 +117,11 @@ fn read(path: impl AsRef<Path>) -> Option<String> {
 
 fn read_number(path: impl AsRef<Path>) -> Option<f64> {
     read(path)?.parse().ok()
+}
+
+fn write_backlight(on: bool) {
+    let value = if on { BL_POWER_ON } else { BL_POWER_OFF };
+    let _ = fs::write(Path::new(BACKLIGHT).join("bl_power"), value);
 }
 
 impl Device {
@@ -212,12 +200,12 @@ impl Device {
     pub fn identify(&self) {
         let on = self.backlight_on();
         for _ in 0..3 {
-            self.set_backlight(false);
+            write_backlight(false);
             std::thread::sleep(std::time::Duration::from_millis(400));
-            self.set_backlight(true);
+            write_backlight(true);
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
-        self.set_backlight(on);
+        write_backlight(on);
     }
 
     pub fn restart_kiosk(&self) {
@@ -305,24 +293,6 @@ impl Device {
         }
     }
 
-    pub fn set_brightness(&self, level: Level) {
-        self.brightness_control.request(self, level, Phase::Set);
-    }
-
-    pub fn command_light(&self, command: &LightCommand) {
-        if let Some(auto) = command.auto() {
-            self.brightness_control.set_auto(auto);
-        }
-        if let Some(level) = command.level() {
-            self.set_brightness(level);
-        }
-        match command.on {
-            Some(true) => self.set_backlight(true),
-            Some(false) => self.turn_display_off(),
-            None => {}
-        }
-    }
-
     pub fn turn_display_off(&self) {
         self.set_backlight(false);
         self.brightness_control.clear_adjustment();
@@ -338,8 +308,11 @@ impl Device {
     }
 
     pub fn set_backlight(&self, on: bool) {
-        let value = if on { BL_POWER_ON } else { BL_POWER_OFF };
-        let _ = fs::write(Path::new(BACKLIGHT).join("bl_power"), value);
+        let before = self.backlight_on();
+        write_backlight(on);
+        if before != on {
+            self.brightness_control.backlight_changed();
+        }
     }
 
     pub fn illuminance(&self) -> Option<f64> {
@@ -423,32 +396,6 @@ mod tests {
         assert_eq!(unescape_ssid("Dom\\xc3\\xa1c\\xc3\\xad s\\xc3\\xad\\xc5\\xa5"), "Domácí síť");
         assert_eq!(unescape_ssid("\\x20lead\\x5cslash"), " lead\\slash");
         assert_eq!(unescape_ssid("plain\\xzz"), "plain\\xzz");
-    }
-
-    #[test]
-    fn a_light_command_with_an_auto_effect_ignores_its_brightness() {
-        for effect in ["Auto", "Auto (adjusted)"] {
-            let command = LightCommand { effect: Some(effect.into()), brightness: Some(500), on: Some(true) };
-            assert_eq!(command.auto(), Some(true));
-            assert_eq!(command.level(), None);
-        }
-    }
-
-    #[test]
-    fn a_light_command_with_any_other_effect_is_manual_and_keeps_its_brightness() {
-        for effect in ["Manual", "None", "Rainbow", "auto", ""] {
-            let command = LightCommand { effect: Some(effect.into()), brightness: Some(500), on: None };
-            assert_eq!(command.auto(), Some(false));
-            assert_eq!(command.level(), Some(Level::Duty(500)));
-        }
-    }
-
-    #[test]
-    fn a_light_command_without_an_effect_keeps_the_mode() {
-        let command = LightCommand { brightness: Some(500), ..Default::default() };
-        assert_eq!(command.auto(), None);
-        assert_eq!(command.level(), Some(Level::Duty(500)));
-        assert_eq!(LightCommand::default().level(), None);
     }
 
     #[test]

@@ -116,7 +116,10 @@ impl DarkRoom {
     }
 
     fn set(&self, dark: Option<bool>) {
-        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = dark;
+        let before = std::mem::replace(&mut *self.state.lock().unwrap_or_else(PoisonError::into_inner), dark);
+        if before != dark {
+            crate::push::notify();
+        }
     }
 }
 

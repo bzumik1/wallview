@@ -318,12 +318,14 @@ struct Worker {
     run: Option<Run>,
     pending_press: Option<Instant>,
     levels_run: Option<u64>,
+    mutings: u64,
 }
 
 impl Worker {
     fn new(sender: Sender, device: Device, inbox: Inbox, control: Arc<Control>) -> Self {
         let now = Instant::now();
         let listen_requests = device.voice.open_session();
+        let mutings = device.voice.mutings();
         Worker {
             sender,
             device,
@@ -365,6 +367,7 @@ impl Worker {
             run: None,
             pending_press: None,
             levels_run: None,
+            mutings,
         }
     }
 
@@ -386,6 +389,8 @@ impl Worker {
             if self.playback.is_some() {
                 self.levels_held_until = now + LEVEL_HOLD_OFF;
             }
+            let mutings = self.device.voice.mutings();
+            let muted = self.device.voice.muted() || std::mem::replace(&mut self.mutings, mutings) != mutings;
             let mut actions = match message.map(|message| self.receive(now, message)) {
                 Some(Ok(actions)) => actions,
                 Some(Err(_)) => {
@@ -394,7 +399,7 @@ impl Worker {
                 }
                 None => Vec::new(),
             };
-            let mode = self.device.voice.mode();
+            let mode = if muted { Mode::Off } else { self.device.voice.mode() };
             actions.extend(self.pipeline.set_follow_up(now, self.device.voice.follow_up()));
             if self.mode.replace(mode) != Some(mode) {
                 self.microphone_failed = false;
@@ -405,6 +410,9 @@ impl Worker {
                 if started.iter().any(|action| matches!(action, Action::Start { .. })) {
                     self.chime_held = false;
                     self.pending_press = Some(self.device.voice.last_listen().unwrap_or(now));
+                } else if muted {
+                    crate::log_notice!("voice: Listen refused while muted");
+                    self.error_tone();
                 } else if mode == Mode::Off {
                     crate::log_info!("voice: Listen ignored while off");
                 } else if self.pipeline.announcing() {
@@ -636,7 +644,7 @@ impl Worker {
                 Ok(Vec::new())
             }
             Inbound::Microphone(generation, mut chunk) => {
-                if generation != self.capture_generation || self.capture.is_none() {
+                if generation != self.capture_generation || self.capture.is_none() || self.device.voice.muted() {
                     return Ok(Vec::new());
                 }
                 self.capture_ready = true;
@@ -756,7 +764,7 @@ impl Worker {
     }
 
     fn wake_word_heard(&mut self, now: Instant, detection: Detection) -> Vec<Action> {
-        let actions = self.pipeline.wake_word(now, self.device.voice.mode());
+        let actions = self.pipeline.wake_word(now, self.device.voice.active_mode());
         if !actions.iter().any(|action| matches!(action, Action::Start { .. })) {
             return actions;
         }
@@ -1123,7 +1131,7 @@ impl Worker {
     }
 
     fn manage_microphone(&mut self, now: Instant, mode: Mode) -> Vec<Action> {
-        let wanted = mode == Mode::WakeWord || (mode == Mode::PanelWakeWord && self.listener.is_some()) || self.pipeline.wants_microphone();
+        let wanted = !self.device.voice.muted() && (mode == Mode::WakeWord || (mode == Mode::PanelWakeWord && self.listener.is_some()) || self.pipeline.wants_microphone());
         let injected_for_another_mode = self.capture_mode != mode && self.capture.as_ref().is_some_and(|capture| capture.injected());
         if !wanted || injected_for_another_mode {
             self.capture = None;
@@ -1145,7 +1153,8 @@ impl Worker {
         let voice = self.device.voice.clone();
         let chunks = self.inbox.clone();
         let ends = self.inbox.clone();
-        let deliver = move |chunk: Vec<u8>| chunks.microphone(generation, chunk);
+        let gate = self.device.voice.clone();
+        let deliver = move |chunk: Vec<u8>| gate.muted() || chunks.microphone(generation, chunk);
         let ended = move |_: &AtomicBool| ends.post(Inbound::MicrophoneEnded(generation));
         let echo_cancellation = voice.echo_cancellation();
         let injection = match mode {
@@ -1153,8 +1162,10 @@ impl Worker {
             Mode::PanelWakeWord if self.listener.is_some() => Some(Injection::WakeWord),
             _ => None,
         };
-        match Capture::open(move || voice.gain(), echo_cancellation, injection, deliver, ended) {
-            Ok(capture) => {
+        let opened = self.device.voice.unless_muted(|| Capture::open(move || voice.gain(), echo_cancellation, injection, deliver, ended));
+        match opened {
+            None => Vec::new(),
+            Some(Ok(capture)) => {
                 if let Some(run) = &mut self.run {
                     run.set_injected(capture.injected());
                 }
@@ -1165,7 +1176,7 @@ impl Worker {
                 self.capture = Some(capture);
                 Vec::new()
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 self.fail_run("microphone");
                 crate::log_warning!("voice: cannot open the microphone: {error}");
                 self.microphone_failed = true;
@@ -1177,13 +1188,16 @@ impl Worker {
 }
 
 pub fn play_error_tone(device: &Device) {
+    play_aside(device, audio::error_tone());
+}
+
+pub fn play_aside(device: &Device, sound: Vec<u8>) {
     let speaker = device.media.speaker().clone();
     let spawned = thread::Builder::new().name("voice-tone".into()).spawn(move || {
         let Some(claim) = speaker.claim_unless_busy() else {
-            crate::log_info!("voice: error tone skipped, another voice sound is playing");
+            crate::log_info!("voice: a sound was skipped, another voice sound is playing");
             return;
         };
-        let sound = audio::error_tone();
         let deadline = Instant::now() + audio::duration(sound.len()) + PLAYBACK_GRACE;
         let (done, finished) = mpsc::channel();
         match Playback::start(claim, audio::VOICE_FORMAT, None, move |_: &AtomicBool, _: bool| {
@@ -1202,7 +1216,7 @@ pub fn play_error_tone(device: &Device) {
         }
     });
     if let Err(error) = spawned {
-        crate::log_notice!("voice: cannot play the error tone: {error}");
+        crate::log_notice!("voice: cannot play a sound: {error}");
     }
 }
 
