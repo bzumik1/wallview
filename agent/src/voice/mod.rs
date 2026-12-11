@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use prost::Message;
 
 use crate::api::{VoiceAssistantConfigurationResponse, VoiceAssistantSetConfiguration, VoiceAssistantWakeWord};
@@ -31,6 +31,7 @@ pub use session::Session;
 
 const SETTINGS_FILE: &str = "/data/wallview/voice";
 const MUTE_FILE: &str = "/data/wallview/microphone-mute";
+const MUTE_WARNING_EVERY: Duration = Duration::from_secs(60);
 pub const MINIMUM_GAIN: i32 = 0;
 pub const MAXIMUM_GAIN: i32 = 30;
 pub const DEFAULT_GAIN: i32 = 12;
@@ -237,7 +238,7 @@ struct Shared {
     muted: AtomicBool,
     mutings: AtomicU64,
     mute_gate: Mutex<MuteFile>,
-    mute_store: Mutex<()>,
+    mute_store: Mutex<Option<Instant>>,
     mute_unsaved: AtomicBool,
     panel_wake_word: OnceLock<bool>,
     status: Mutex<&'static str>,
@@ -276,7 +277,7 @@ impl Voice {
     }
 
     #[cfg(test)]
-    fn unmuted() -> Self {
+    pub(crate) fn unmuted() -> Self {
         Voice::new(Settings::default(), false, MuteFile::Read)
     }
 
@@ -289,7 +290,7 @@ impl Voice {
                 muted: AtomicBool::new(muted),
                 mutings: AtomicU64::new(0),
                 mute_gate: Mutex::new(file),
-                mute_store: Mutex::new(()),
+                mute_store: Mutex::new(None),
                 mute_unsaved: AtomicBool::new(false),
                 panel_wake_word: OnceLock::new(),
                 status: Mutex::new(STATUS_DISCONNECTED),
@@ -356,11 +357,15 @@ impl Voice {
     }
 
     pub fn store_mute(&self) {
-        let store = self.shared.mute_store.lock().unwrap();
+        let mut store = self.shared.mute_store.lock().unwrap();
         let unsaved = if *self.shared.mute_gate.lock().unwrap() == MuteFile::Read {
             let stored = storage::write_durably(MUTE_FILE, if self.muted() { b"on\n" } else { b"off\n" });
             if let Err(error) = &stored {
-                crate::log_warning!("voice: cannot store the microphone mute: {error}");
+                let now = Instant::now();
+                if store.is_none_or(|warned_at| now.duration_since(warned_at) >= MUTE_WARNING_EVERY) {
+                    *store = Some(now);
+                    crate::log_warning!("voice: cannot store the microphone mute: {error}");
+                }
             }
             stored.is_err()
         } else {
@@ -472,7 +477,7 @@ impl Voice {
 
     pub fn set_volume(&self, volume: u32) {
         self.drag_volume(volume);
-        self.store_volume();
+        self.store_settings();
     }
 
     pub fn drag_volume(&self, volume: u32) {
@@ -481,9 +486,6 @@ impl Voice {
         self.apply_volume();
     }
 
-    pub fn store_volume(&self) {
-        self.update(|_| {});
-    }
 
     pub fn apply_volume(&self) {
         let _mixer = self.shared.mixer.lock().unwrap();
@@ -547,6 +549,15 @@ impl Voice {
 
     pub fn set_mode(&self, mode: Mode) {
         self.update(|settings| settings.choose(mode));
+    }
+
+    pub fn choose_mode(&self, mode: Mode) {
+        self.shared.settings.lock().unwrap().choose(mode);
+        self.changed();
+    }
+
+    pub fn store_settings(&self) {
+        self.update(|_| {});
     }
 
     pub fn set_gain(&self, gain: i32) {

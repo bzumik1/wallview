@@ -68,7 +68,7 @@ fn set_volume(device: &Device, volume: u32, phase: Phase) {
             }
             device.voice.drag_volume(volume);
             if phase == Phase::End {
-                device.voice.store_volume();
+                device.voice.store_settings();
                 voice::play_volume_tick(device);
             }
         }

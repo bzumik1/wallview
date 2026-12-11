@@ -10,7 +10,7 @@ use crate::brightness::{Level, Phase};
 use crate::device::Device;
 use crate::esphome::KeyStore;
 use crate::settings::{self, Setting};
-use crate::voice::{Mode, MAXIMUM_VOLUME};
+use crate::voice::{Mode, Voice, MAXIMUM_VOLUME};
 
 pub const SCREEN: &str = "control-centre";
 const SWITCH_FILE: &str = "/data/wallview/control-centre";
@@ -119,9 +119,10 @@ pub struct Gate {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
     Apply(Command),
-    StoreVolume,
     EndBrightnessDrag,
     StoreMute,
+    StoreVoice,
+    StoreBrightness,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -201,7 +202,7 @@ impl ControlCentre {
         let mut acts = Vec::new();
         if self.volume_drag.is_some_and(|(owner, _)| owner == client) {
             self.volume_drag = None;
-            acts.push(Act::StoreVolume);
+            acts.push(Act::StoreVoice);
         }
         if self.brightness_drag == Some(client) {
             self.brightness_drag = None;
@@ -265,7 +266,7 @@ impl ControlCentre {
         }
         if self.volume_drag.is_some_and(|(_, at)| now.duration_since(at) >= VOLUME_DRAG_TIMEOUT) {
             self.volume_drag = None;
-            acts.push(Act::StoreVolume);
+            acts.push(Act::StoreVoice);
         }
         self.screens.retain(|_, screen| !screen.left || screen.closed_at.is_some_and(|closed_at| now.duration_since(closed_at) < END_GRACE));
         (acts, dropped)
@@ -326,46 +327,78 @@ fn enabled() -> bool {
     fs::read_to_string(SWITCH_FILE).map_or(true, |text| text.trim() != "off")
 }
 
-fn act(device: &Device, slow: &Sender<Act>, act: Act) {
-    match act {
-        Act::Apply(Command { setting: Setting::Brightness(_), .. }) if !device.backlight_on() => {}
-        Act::Apply(Command { setting: Setting::MicrophoneMute(muted), .. }) => {
-            if device.voice.choose_mute(muted) {
-                let _ = slow.send(Act::StoreMute);
+fn act_on_voice(voice: &Voice, setting: Setting) -> Option<Act> {
+    match setting {
+        Setting::MicrophoneMute(muted) => voice.choose_mute(muted).then_some(Act::StoreMute),
+        Setting::VoiceMode(mode) => {
+            voice.choose_mode(mode);
+            Some(Act::StoreVoice)
+        }
+        Setting::RememberedWakeWordMode => match voice.wake_word_mode() {
+            Some(mode) => {
+                voice.choose_mode(mode);
+                Some(Act::StoreVoice)
             }
+            None => {
+                crate::log_notice!("voice: no wake word mode to choose, none is set up");
+                None
+            }
+        },
+        _ => None,
+    }
+}
+
+fn act(device: &Device, slow: &Sender<Act>, act: Act) {
+    let later = match act {
+        Act::Apply(Command { setting: Setting::Brightness(_), .. }) if !device.backlight_on() => None,
+        Act::Apply(Command { setting: setting @ (Setting::MicrophoneMute(_) | Setting::VoiceMode(_) | Setting::RememberedWakeWordMode), .. }) => act_on_voice(&device.voice, setting),
+        Act::Apply(Command { setting: Setting::AutoBrightness(auto), .. }) => device.brightness_control.choose_auto(auto).then_some(Act::StoreBrightness),
+        Act::Apply(command @ Command { setting: Setting::Brightness(_) | Setting::Display(_), .. }) => {
+            settings::apply(device, command.setting, command.phase);
+            None
         }
-        Act::Apply(command @ Command { setting: Setting::Brightness(_) | Setting::Display(_), .. }) => settings::apply(device, command.setting, command.phase),
-        Act::EndBrightnessDrag => device.brightness_control.end_drag(),
-        Act::Apply(_) | Act::StoreVolume | Act::StoreMute => {
-            let _ = slow.send(act);
+        Act::EndBrightnessDrag => {
+            device.brightness_control.end_drag();
+            None
         }
+        Act::Apply(_) | Act::StoreMute | Act::StoreVoice | Act::StoreBrightness => Some(act),
+    };
+    if let Some(later) = later {
+        let _ = slow.send(later);
     }
 }
 
 fn act_slowly(device: &Device, act: Act) {
     match act {
         Act::Apply(command) => settings::apply(device, command.setting, command.phase),
-        Act::StoreVolume => device.voice.store_volume(),
+        Act::StoreVoice => device.voice.store_settings(),
         Act::StoreMute => device.voice.store_mute(),
+        Act::StoreBrightness => device.brightness_control.persist(),
         Act::EndBrightnessDrag => device.brightness_control.end_drag(),
     }
 }
 
-fn newest_volume_drag(batch: Vec<Act>) -> Vec<Act> {
+fn merged(batch: Vec<Act>) -> Vec<Act> {
     let volume = |act: &Act| matches!(act, Act::Apply(Command { setting: Setting::Volume(_), .. }));
+    let store = |act: &Act| matches!(act, Act::StoreMute | Act::StoreVoice | Act::StoreBrightness);
     let last_volume = batch.iter().rposition(volume);
-    batch
-        .into_iter()
+    let later_duplicate = |index: usize, act: &Act| batch[index + 1..].contains(act);
+    let kept: Vec<bool> = batch
+        .iter()
         .enumerate()
-        .filter(|(index, act)| !matches!(act, Act::Apply(Command { setting: Setting::Volume(_), phase: Phase::Drag })) || Some(*index) == last_volume)
-        .map(|(_, act)| act)
-        .collect()
+        .map(|(index, act)| match act {
+            Act::Apply(Command { setting: Setting::Volume(_), phase: Phase::Drag }) => Some(index) == last_volume,
+            act if store(act) => !later_duplicate(index, act),
+            _ => true,
+        })
+        .collect();
+    batch.into_iter().zip(kept).filter_map(|(act, kept)| kept.then_some(act)).collect()
 }
 
 fn run_slowly(device: Device, acts: Receiver<Act>) {
     while let Ok(first) = acts.recv() {
         let batch: Vec<Act> = std::iter::once(first).chain(acts.try_iter()).collect();
-        for planned in newest_volume_drag(batch) {
+        for planned in merged(batch) {
             act_slowly(&device, planned);
         }
     }
@@ -533,11 +566,11 @@ mod tests {
         centre.set(1, volume(40, Phase::Drag), OPEN, now).unwrap();
         assert!(centre.screen(1, SCREEN, now).is_empty());
         assert!(centre.left(2, now).is_empty());
-        assert_eq!(centre.screen(1, "dashboard", now), [Act::StoreVolume, Act::EndBrightnessDrag]);
+        assert_eq!(centre.screen(1, "dashboard", now), [Act::StoreVoice, Act::EndBrightnessDrag]);
         assert!(centre.screen(1, "info", now).is_empty());
         let mut centre = opened(now);
         centre.set(1, volume(40, Phase::Drag), OPEN, now).unwrap();
-        assert_eq!(centre.left(1, now), [Act::StoreVolume]);
+        assert_eq!(centre.left(1, now), [Act::StoreVoice]);
         assert!(centre.set(1, volume(40, Phase::End), OPEN, now).is_err());
     }
 
@@ -550,7 +583,7 @@ mod tests {
         centre.set(1, volume(50, Phase::Drag), OPEN, next).unwrap();
         assert_eq!(centre.deadline(), Some(next + VOLUME_DRAG_TIMEOUT));
         assert!(centre.due(next + Duration::from_millis(999), || OPEN).0.is_empty());
-        assert_eq!(centre.due(next + VOLUME_DRAG_TIMEOUT, || OPEN).0, [Act::StoreVolume]);
+        assert_eq!(centre.due(next + VOLUME_DRAG_TIMEOUT, || OPEN).0, [Act::StoreVoice]);
         assert!(centre.due(next + VOLUME_DRAG_TIMEOUT * 2, || OPEN).0.is_empty());
         assert_eq!(centre.deadline(), None);
         centre.set(1, volume(60, Phase::Drag), OPEN, next + VOLUME_DRAG_TIMEOUT * 2).unwrap();
@@ -600,7 +633,7 @@ mod tests {
         let mut centre = opened(now);
         centre.set(1, volume(10, Phase::Drag), OPEN, now).unwrap();
         centre.set(1, volume(20, Phase::Drag), OPEN, now).unwrap();
-        assert_eq!(centre.screen(1, "dashboard", now), [Act::StoreVolume]);
+        assert_eq!(centre.screen(1, "dashboard", now), [Act::StoreVoice]);
         assert!(centre.due(now + Duration::from_secs(1), || OPEN).0.is_empty());
         let mut centre = opened(now);
         centre.set(1, volume(10, Phase::Drag), OPEN, now).unwrap();
@@ -693,10 +726,31 @@ mod tests {
         let drag = |value| Act::Apply(volume(value, Phase::Drag));
         let end = Act::Apply(volume(20, Phase::End));
         let auto = Act::Apply(command(Setting::AutoBrightness(true), Phase::Set));
-        assert_eq!(newest_volume_drag(vec![drag(10), auto, drag(20), Act::StoreMute, drag(30)]), [auto, Act::StoreMute, drag(30)]);
-        assert_eq!(newest_volume_drag(vec![drag(10), end, Act::StoreVolume]), [end, Act::StoreVolume]);
-        assert_eq!(newest_volume_drag(vec![end, drag(30)]), [end, drag(30)]);
-        assert!(newest_volume_drag(Vec::new()).is_empty());
+        assert_eq!(merged(vec![drag(10), auto, drag(20), Act::StoreMute, drag(30)]), [auto, Act::StoreMute, drag(30)]);
+        assert_eq!(merged(vec![drag(10), end, Act::StoreVoice]), [end, Act::StoreVoice]);
+        assert_eq!(merged(vec![end, drag(30)]), [end, drag(30)]);
+        assert!(merged(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn the_slow_worker_stores_each_kind_once_a_batch() {
+        let end = Act::Apply(volume(20, Phase::End));
+        let batch = vec![Act::StoreMute, Act::StoreVoice, Act::StoreMute, end, Act::StoreBrightness, Act::StoreVoice, Act::StoreMute];
+        assert_eq!(merged(batch), [end, Act::StoreBrightness, Act::StoreVoice, Act::StoreMute]);
+    }
+
+    #[test]
+    fn an_unmute_never_overtakes_a_voice_mode_waiting_for_its_write() {
+        let voice = Voice::unmuted();
+        voice.choose_mode(Mode::WakeWord);
+        voice.choose_mute(true);
+        let mut waiting = Vec::new();
+        waiting.extend(act_on_voice(&voice, Setting::VoiceMode(Mode::Off)));
+        assert_eq!(voice.active_mode(), Mode::Off);
+        waiting.extend(act_on_voice(&voice, Setting::MicrophoneMute(false)));
+        assert!(!voice.muted());
+        assert_eq!(voice.active_mode(), Mode::Off);
+        assert_eq!(waiting, [Act::StoreVoice, Act::StoreMute]);
     }
 
     #[test]
@@ -716,8 +770,8 @@ mod tests {
         centre.screen(2, SCREEN, now);
         centre.set(1, volume(10, Phase::Drag), OPEN, now).unwrap();
         assert!(centre.set(2, volume(90, Phase::Drag), OPEN, now).unwrap().is_empty());
-        assert_eq!(centre.left(1, now), [Act::StoreVolume]);
+        assert_eq!(centre.left(1, now), [Act::StoreVoice]);
         assert_eq!(centre.due(now + Duration::from_millis(125), || OPEN).0, [Act::Apply(volume(90, Phase::Drag))]);
-        assert_eq!(centre.screen(2, "dashboard", now), [Act::StoreVolume]);
+        assert_eq!(centre.screen(2, "dashboard", now), [Act::StoreVoice]);
     }
 }

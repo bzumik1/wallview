@@ -486,7 +486,7 @@ impl Brightness {
         self.shared.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn persist(&self) {
+    pub fn persist(&self) {
         let _store = self.shared.store.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(error) = store(&self.settings()) {
             crate::log_warning!("brightness: cannot store settings: {error}");
@@ -507,6 +507,16 @@ impl Brightness {
 
     pub fn set_auto(&self, auto: bool) {
         self.update(|state| state.set_auto(auto));
+    }
+
+    pub fn choose_auto(&self, auto: bool) -> bool {
+        let mut state = self.lock();
+        let before = state.settings;
+        state.set_auto(auto);
+        let changed = state.settings != before;
+        drop(state);
+        self.changed();
+        changed
     }
 
     pub fn set_minimum(&self, minimum: u32) {

@@ -18,6 +18,7 @@ ZERO = base64.b64encode(bytes(32)).decode()
 STUBS = os.environ["STUBS"]
 AGENT_LOG = os.environ["AGENT_LOG"]
 SWITCH = "/data/wallview/control-centre"
+DROPPED_CLIENT = "ui: Resource temporarily unavailable"
 STORAGE_READY = "/run/wallview/storage-ready"
 MUTE_FILE = "/data/wallview/microphone-mute"
 VOICE_FILE = "/data/wallview/voice"
@@ -352,6 +353,7 @@ async def a_dead_client(panel, home_assistant):
     await home_assistant.until("plain Auto before the dead client", lambda: home_assistant.value("auto_brightness") is True and round(home_assistant.value("display_brightness") or 0) == 37, 10)
     await panel.measure_from_now()
     values = [20 + (step * 7) % 60 for step in range(8 * 20)]
+    drops = log_count(DROPPED_CLIENT)
     reading = asyncio.ensure_future(panel.drain(len(values) / 8))
     marks = {}
     start = time.monotonic()
@@ -369,12 +371,15 @@ async def a_dead_client(panel, home_assistant):
         if "mute seen" not in marks and "mute" in marks and panel.state["voice"]["muted"]:
             marks["mute seen"] = elapsed
             home_assistant.switch("microphone_mute", False)
+        if "dropped" not in marks and log_count(DROPPED_CLIENT) > drops:
+            marks["dropped"] = elapsed
         await asyncio.sleep(1 / 8)
     panel.set("volume", values[-1], "end")
     await reading
     check("the light loop keeps following the sensor", "light seen" in marks and marks["light seen"] - marks["light"] < 6, marks)
     check("voice settings from Home Assistant still reach the panel", "mute seen" in marks and marks["mute seen"] - marks["mute"] < 2, marks)
     check("the live client keeps getting states", panel.gaps and max(panel.gaps) < 1.2, max(panel.gaps or [0]))
+    check("the dead client is dropped while the live one is measured", "dropped" in marks, marks)
     dead.settimeout(5)
     try:
         while dead.recv(1 << 20):
