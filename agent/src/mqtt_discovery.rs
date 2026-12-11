@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 
+use crate::brightness;
 use crate::device::Device;
 
 const DISCOVERY_PREFIX: &str = "homeassistant";
@@ -69,6 +70,8 @@ pub fn configs(device: &Device, topics: &Topics) -> Vec<(String, Value)> {
                 "brightness": true,
                 "brightness_scale": device.max_brightness(),
                 "supported_color_modes": ["brightness"],
+                "effect": true,
+                "effect_list": brightness::EFFECTS,
             }),
         ),
         sensor("illuminance", "Illuminance", json!({"device_class": "illuminance", "unit_of_measurement": "lx"})),
