@@ -29,7 +29,7 @@ Jakub's decision (2026-12-11): the control centre comes down all the way. Its sh
 | How the UI draws | GPU (GLES through Panfrost, `femtovg`) as a Wayland client; a software presenter on direct DRM and as fallback ([rendering](#rendering)) |
 | WebKit backup | stays on direct DRM, without native screens ([WebKit mode](#webkit-mode), step 10 dropped) |
 | Factory reset | the Home Assistant button plus a hold on the panel, or golden's rescue screen; no power-cycle trigger ([factory reset](#factory-reset)) |
-| Screensaver on the panel | local timer with Off, Black, Clock; photos only in Home Assistant; default Black after 2 min, wake on presence on |
+| Screensaver on the panel | local timer with Off, Black, Clock; photos only in Home Assistant; default Clock after 2 min, wake on presence on (Jakub, 2026-12-11; Black was the default before) |
 | Rollback notice | in Home Assistant and on the Info screen, not as its own screen |
 | Settings at the panel | a pull-down control centre from the top edge: brightness and Auto brightness, volume, voice mode, microphone mute, display off, (i); each mirrors a Home Assistant entity (Jakub, 2026-12-06); the open sheet covers the whole display (Jakub, 2026-12-11) |
 | Brightness while Auto is on | a temporary offset on the automatic level, from the panel and from Home Assistant alike; a fixed brightness only with Auto off (Jakub, 2026-12-06) |
@@ -386,7 +386,7 @@ The agent's update state ([`ota.md`](ota.md#agent-and-home-assistant)) drives a 
 
 ### Display off, screensaver and night
 
-- **Local idle timer**, configured from Home Assistant and running without it: select "Screensaver" (Off, Black, Clock), number "Screensaver delay" (30 s to 60 min, default 2 min), switch "Wake on presence" (default on). Photo screensavers stay in Home Assistant (for example WallPanel); with them the panel's timer is set to Off.
+- **Local idle timer**, configured from Home Assistant and running without it: select "Screensaver" (Off, Black, Clock), number "Screensaver delay" (30 s to 60 min, default 2 min), switch "Wake on presence" (default on). The default mode is Clock (Jakub, 2026-12-11): after idle the panel shows the clock; Black stays a mode. Photo screensavers stay in Home Assistant (for example WallPanel); with them the panel's timer is set to Off.
 - **Black:** backlight off and a black UI surface on top, so the browser draws nothing (less heat and CPU) while its Home Assistant connection stays up and the dashboard is current at wake-up. Turning the Display light off in Home Assistant does the same.
 - **Clock:** the native clock at the lowest auto brightness, night palette in a dark room, shifting against image retention; only with synchronised time and a known time zone, otherwise Black.
 - **Wake:** a touch (only wakes, never reaches the dashboard) or Presence; the backlight comes on at once with a native frame, which fades out once the dashboard has drawn (target: at most 150 ms from touch to a fresh dashboard frame).
