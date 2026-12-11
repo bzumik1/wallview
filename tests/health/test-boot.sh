@@ -24,7 +24,7 @@ stub() {
 }
 
 real_paths() {
-	grep -o -E '[^ "<>(=]*(/proc/[^ "<>);]*|/dev/watchdog|/dev/kmsg|/dev/\$|/sys/class/block|/run/wallview)' "$1" |
+	grep -o -E '[^ "<>(=]*(/proc/[^ "<>);]*|/dev/watchdog|/dev/kmsg|/dev/\$|/sys/class/block|/sys/kernel/reboot|/run/wallview)' "$1" |
 		grep -v -e "^$ROOT/" -e '^/proc/\$child/stat$' -e '^/proc/sys/vm/drop_caches$'
 }
 
@@ -32,12 +32,13 @@ setup() {
 	CURRENT=$1
 	ROOT=$(mktemp -d)
 	cd "$ROOT" || exit 1
-	mkdir -p bin proc sys/class/block/mmcblk0p3 dev run/wallview stub
+	mkdir -p bin proc sys/kernel/reboot sys/class/block/mmcblk0p3 dev run/wallview stub
 	echo "1000.00 0.00" > proc/uptime
 	echo "/dev/root / erofs ro 0 0" > proc/mounts
 	printf 'PARTNAME=misc\nDEVNAME=mmcblk0p3\n' > sys/class/block/mmcblk0p3/uevent
 	dd if=/dev/zero of=dev/mmcblk0p3 bs=512 count=2048 2>/dev/null
 	: > dev/kmsg
+	echo warm > sys/kernel/reboot/mode
 	: > proc/sysrq-trigger
 	: > calls
 	sed -e "s|> */dev/kmsg|>> /dev/kmsg|g" \
@@ -50,6 +51,7 @@ setup() {
 		-e "s|/proc/\\[0-9\\]\\*/comm|$ROOT/proc/[0-9]*/comm|g" \
 		-e "s|/proc/\\\$1/|$ROOT/proc/\$1/|g" \
 		-e "s|/sys/class/block|$ROOT/sys/class/block|g" \
+		-e "s|/sys/kernel/reboot|$ROOT/sys/kernel/reboot|g" \
 		-e "s|/run/wallview|$ROOT/run/wallview|g" \
 		-e "s|conv=\([a-z,]*\)|conv=\1,notrunc|g" \
 		"$BOOT_TOOL" > bin/wallview-boot
@@ -60,6 +62,10 @@ setup() {
 	stub reboot <<EOF
 #!/bin/sh
 echo "reboot \$*" >> "$ROOT/calls"
+EOF
+	stub dmesg <<EOF
+#!/bin/sh
+cat "$ROOT/stub/dmesg" 2>/dev/null
 EOF
 	stub sync <<EOF
 #!/bin/sh
@@ -196,6 +202,40 @@ expect_status 0
 expect_kmsg "<13>wallview-reboot: by=wallview-boot reason=install-panel"
 expect_call "wallview-log shutdown --by wallview-boot install-panel"
 expect_call "reboot -f"
+teardown
+
+mode() {
+	[ "$(cat "$ROOT/sys/kernel/reboot/mode")" = "$1" ] || fail "reboot mode '$(cat "$ROOT/sys/kernel/reboot/mode")', expected '$1'"
+}
+
+setup "a manual reboot in the rescue system is planned and goes through the RK809"
+echo "rootfs / rootfs rw 0 0" > "$ROOT/proc/mounts"
+boot reboot --force rescue
+expect_status 0
+grep -qx "reboot -f" "$ROOT/calls" || fail "no forced reboot"
+mode cold
+[ ! -e "$ROOT/run/wallview/unplanned-restart" ] || fail "a manual reboot is marked as unplanned"
+teardown
+
+setup "a supervisor reboot stays a reset of the SoC"
+echo "rootfs / rootfs rw 0 0" > "$ROOT/proc/mounts"
+boot reboot --force --health 2 "display stuck"
+expect_status 0
+mode warm
+[ -e "$ROOT/run/wallview/unplanned-restart" ] || fail "a supervisor reboot is not marked as unplanned"
+teardown
+
+setup "a reboot after a thermal emergency stays a reset of the SoC"
+echo "rootfs / rootfs rw 0 0" > "$ROOT/proc/mounts"
+echo "reboot: HARDWARE PROTECTION reboot (Temperature too high)" > "$ROOT/stub/dmesg"
+boot reboot --force rescue
+expect_status 0
+mode warm
+teardown
+
+setup "init arms the watchdog before it plans the restart"
+awk '/^arm_at_shutdown\(\)/,/^}/' "$ROOT/bin/wallview-boot" | grep -A 1 -x "	arm_watchdog shutdown" | grep -qx "	plan_restart" ||
+	fail "the shutdown action does not arm first and then plan the restart"
 teardown
 
 setup "a refused reboot leaves neither a requester line nor a marker"

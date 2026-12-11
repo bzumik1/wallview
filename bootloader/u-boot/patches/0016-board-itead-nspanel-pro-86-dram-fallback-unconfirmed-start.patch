@@ -1,0 +1,43 @@
+diff --git a/board/itead/nspanel_pro_86/nspanel_pro_86.env b/board/itead/nspanel_pro_86/nspanel_pro_86.env
+index 52e0a5d..38fc3f2 100644
+--- a/board/itead/nspanel_pro_86/nspanel_pro_86.env
++++ b/board/itead/nspanel_pro_86/nspanel_pro_86.env
+@@ -1,14 +1,18 @@
+ wv_iface=mmc
+ wv_part=0#recovery
+ wv_img=0x201ff800
++wv_osreg=0xff0102
++wv_wdt=0xff1e00
+ wv_boot=
+ 	mw.l 0xff2b00c0 1;
++	run wv_dram;
+ 	if run wv_load; then
+ 		fdt move ${wv_fdt} 0x0b000000 0x20000 &&
+ 		fdt set /watchdog@ff1e0000 status okay &&
+ 		fdt mknode /reserved-memory optee@8400000 &&
+ 		fdt set /reserved-memory/optee@8400000 reg <0x0 0x8400000 0x0 0x1e00000> &&
+ 		fdt set /reserved-memory/optee@8400000 no-map &&
++		run wv_pmic &&
+ 		abootimg addr ${wv_img} &&
+ 		bootm ${wv_img} ${wv_img} 0x0b000000;
+ 	fi
+@@ -38,3 +42,19 @@ wv_dtb=
+ 	setexpr wv_a ${wv_rsce} + 304 && setexpr.l wv_n *${wv_a} &&
+ 	setexpr wv_n ${wv_n} * 200 && setexpr wv_fdt ${wv_rsce} + ${wv_n} &&
+ 	fdt addr ${wv_fdt}
++wv_dram=
++	if setexpr.l wv_n *${wv_osreg}14 && test ${wv_n} = 57444d02 &&
++		setexpr.l wv_n *${wv_osreg}1c && test ${wv_n} = 57565401; then
++		run wv_confirmed || run wv_fallback;
++	fi
++wv_confirmed=
++	read ${wv_iface} 0#misc ${wv_img} 7fe 1 &&
++	setexpr wv_a ${wv_img} + c && setexpr.l wv_n *${wv_a} && test ${wv_n} = 303d5345 &&
++	setexpr wv_a ${wv_img} + 10 && setexpr.l wv_n *${wv_a} && test ${wv_n} = 0
++wv_fallback=
++	mw.l ${wv_wdt}04 0;
++	mw.l ${wv_wdt}0c 76;
++	sleep 60
++wv_pmic=
++	fdt rm /i2c@ff180000/pmic@20 rockchip,system-power-controller;
++	true

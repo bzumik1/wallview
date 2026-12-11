@@ -24,8 +24,9 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 - [Writing the open boot chain](open-boot-chain-write.md): mainline TPL, SPL, TF-A and U-Boot on the dev panel: protection design, pins, the staged write S1 to S5 with its results, failure modes.
 - [Open boot chain without USB](open-boot-chain-no-usb.md): the study behind it, the `kexec` trials and the reset measurements.
 - [Open boot chain rescue](open-boot-chain-rescue.md): micro-USB rescue after opening the panel, a last resort.
-- [Mainline U-Boot](mainline-uboot.md): replacing the vendor U-Boot without USB access (analysis; nothing run on a panel).
-- [DRAM at 666 MHz with an open boot chain](dram-666-open.md): whether the full open boot chain can keep today's DRAM rate (research).
+- [Mainline U-Boot](mainline-uboot.md): replacing the vendor U-Boot without USB access (analysis of 2026-12-01).
+- [DRAM at 666 MHz with an open boot chain](dram-666-open.md): whether the full open boot chain can keep today's DRAM rate (research, the one-shot trial on the closed panel and its results).
+- [DRAM at 666 MHz on every start](dram-666-every-start.md): the design and run plan of phase 2, with 333 MHz as the fallback (built, not run on a panel).
 
 ## Updates and migration
 

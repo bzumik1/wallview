@@ -427,6 +427,51 @@ EOF
 	*) expect "two rauc.slot= values: the first counts, as in wallview-state" has_event "present=yes slot=B name=system failure= partition=${D}p11 metadata=${D}p12" ;;
 	esac
 done
+for restart in 0x57565401:warm 0x575654ff:warm 0x57564702:cold 0x00000000:cold none:cold; do
+	run_case "restart-mode-${restart%:*}" - "$CMDLINE_A" <<EOF
+devmem() {
+	[ "\$*" = "0xff01021c 32" ] && [ "${restart%:*}" != none ] && echo "${restart%:*}"
+}
+AB_REBOOT_MODE=\$CASE/reboot-mode
+echo cold > "\$AB_REBOOT_MODE"
+ab_restart_mode
+EOF
+	expect "OS_REG7 ${restart%:*}: an unplanned restart is ${restart#*:}" \
+		all '[ "$(cat "$case_dir/reboot-mode")" = "${restart#*:}" ]'
+done
+
+run_case chain-counter - "$CMDLINE_A" <<'EOF'
+AB_REBOOT_MODE=$CASE/reboot-mode
+register=$((0x57565400))
+devmem() {
+	if [ $# = 3 ]; then
+		register=$(($3))
+		echo "counter cleared" >> "$EVENTS"
+	else
+		printf '0x%08X\n' "$register"
+	fi
+}
+start() {
+	[ $((register & 0xffffff00)) = $((0x57565400)) ] || register=$((0x57565400))
+	register=$((register + 1))
+	echo "start $1 counter $((register & 0xff))" >> "$EVENTS"
+	ab_restart_mode
+}
+start trial
+start trial
+start golden
+ab_confirm_chain
+start good
+register=$((0x57564702))
+ab_confirm_chain
+printf 'guard 0x%08x\n' "$register" >> "$EVENTS"
+EOF
+expect "a failed trial and its repair stay below the guard's fourth start" \
+	all 'has_event "start golden counter 3"' 'has_event "start good counter 1"' 'has_event "guard 0x57564702"' \
+	'[ "$(grep -c "counter cleared" "$case_dir/events")" = 1 ]'
+expect "the rescue system confirms the chain before the golden repair may reboot" \
+	all 'grep -q "save_log full t60 3; ab_confirm_chain; : > /run/wallview-log3" "$WALLVIEW/initramfs/init"' \
+	'grep -B 1 "save_log basic golden-repair 3" "$WALLVIEW/initramfs/ab.sh" | grep -qx "[[:space:]]*ab_confirm_chain"'
 run_case slot-none - "$CMDLINE_LEGACY" <<'EOF'
 ab_read_cmdline
 echo "present=$ab_present slot=$ab_slot" >> "$EVENTS"
@@ -762,7 +807,7 @@ run_case golden-no-log - "$CMDLINE_GOLDEN" < <(golden_no_log=yes golden_case cop
 expect "the 60 s log not saved yet: golden waits, logs it and reboots anyway" \
 	all 'logged "the 60 s log was not saved within 1 s"' golden_rebooted
 check "init marks log slot 3 as written after the t20 and t60 logs" \
-	[ "$(grep -c 'save_log full t[26]0 3; : > /run/wallview-log3) &$' "$INIT")" = 2 ]
+	[ "$(grep -c 'save_log full t[26]0 3; \(ab_confirm_chain; \)\{0,1\}: > /run/wallview-log3) &$' "$INIT")" = 2 ]
 check "init runs the golden repair in the background in golden only" grep -qx '\[ "$slot" = golden \] && ab_golden &' "$INIT"
 check "init marks SSH as started right after dropbear" \
 	bash -c 'grep -A1 "^[[:space:]]*dropbear -R" "$1" | tail -n 1 | grep -qx "[[:space:]]*: > /run/wallview-ssh"' sh "$INIT"

@@ -1,0 +1,14 @@
+diff --git a/include/debug_uart.h b/include/debug_uart.h
+index d5e397d5..216d2eb8 100644
+--- a/include/debug_uart.h
++++ b/include/debug_uart.h
+@@ -128,7 +128,8 @@ void printdec(unsigned int value);
+ 			(1 << CONFIG_DEBUG_UART_SHIFT), \
+ 		CONFIG_DEBUG_UART_SHIFT)
+ 
+-#ifdef CONFIG_DEBUG_UART
++#if defined(CONFIG_DEBUG_UART) && \
++	(!defined(CONFIG_TPL_BUILD) || defined(CONFIG_TPL_SERIAL))
+ 
+ /*
+  * Now define some functions - this should be inserted into the serial driver

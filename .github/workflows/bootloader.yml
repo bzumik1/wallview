@@ -29,7 +29,7 @@ env:
 jobs:
   bootloader:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -43,16 +43,28 @@ jobs:
           sh -n tools/build-bootloader.sh
           for f in tools/obc/*.sh; do sh -n "$f"; done
           shellcheck -S warning -e SC3043 tools/build-bootloader.sh tools/obc/*.sh
-          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py tools/obc/kexec-shim-check.py
+          python3 -I -m py_compile tools/obc/idb-check.py tools/obc/spl-dnl-check.py tools/obc/kexec-shim-check.py tools/obc/check-dram-666.py tools/obc/dram-regs-diff.py tools/obc/tpl-sram-check.py tools/obc/test-tpl-sram-check.py tools/obc/idb-pin-check.py
 
       - name: Test the boot guard decisions
         run: sh tools/obc/test-spl-guard.sh
+
+      - name: Test the DRAM 666 MHz start and table
+        run: |
+          sh tools/obc/test-dram-666.sh
+          TEST_SH=dash sh tools/obc/test-dram-panel.sh
+          TEST_SH=dash sh tools/obc/test-dram-fallback-gate.sh
+          python3 -I tools/obc/test-tpl-sram-check.py
 
       - name: Test the rescue script
         run: sh tools/obc/test-obc-rescue.sh
 
       - name: Build and check the kexec shim
         run: sh tools/obc/test-kexec-shim.sh
+
+      - name: Test the BOOT key gesture
+        run: |
+          sh tools/obc/test-boot-key.sh
+          sh tools/obc/test-boot-key-mutants.sh
 
       - name: Fetch rkbin
         run: |
@@ -99,9 +111,30 @@ jobs:
           $nm "$ub/tpl/u-boot-tpl" > "$syms/tpl"
           $nm "$ub/spl/u-boot-spl" > "$syms/spl"
           grep -q ' T board_init_f$' "$syms/u-boot"
-          if grep -E ' (mmc_bwrite|mmc_berase|mmc_hwpart_config|mmc_rpmb_[a-z_]*|dw_wdt_[a-z_]*|wdt_[a-z_]*|setup_boot_mode|rockchip_dnl_key_pressed)$' "$syms/u-boot"; then exit 1; fi
+          if grep -E ' (mmc_bwrite|mmc_berase|mmc_hwpart_config|mmc_rpmb_[a-z_]*|dw_wdt_[a-z_]*|wdt_[a-z_]*)$' "$syms/u-boot"; then exit 1; fi
+          grep -q ' T board_late_init$' "$syms/u-boot"
+          grep -q ' T setup_boot_mode$' "$syms/u-boot"
+          grep -q ' T rockchip_dnl_key_pressed$' "$syms/u-boot"
+          grep -q ' T wv_key_gesture$' "$syms/u-boot"
+          if grep -E ' (rockusb_[a-z_]*|fastboot_[a-z_]*|ums_[a-z_]*|usb_gadget_register_driver)$' "$syms/u-boot"; then exit 1; fi
+          if grep -E ' wv_key_[a-z_]*$' "$syms/tpl" "$syms/spl"; then exit 1; fi
+          sh tools/obc/test-boot-key.sh "$ub"
           grep -q ' T tpl_board_init$' "$syms/tpl"
           grep -q ' T tpl_board_dram_done$' "$syms/tpl"
+          grep -q ' T px30_sdram_use_666$' "$syms/tpl"
+          grep -q ' T tpl_board_dram_check$' "$syms/tpl"
+          grep -q ' D sdram_configs_666$' "$syms/tpl"
+          if grep -E ' (px30_sdram_use_666|tpl_board_dram_check|wv_dram_[a-z0-9_]*|wv_i2c_[a-z_]*|wv_vdd_log_[a-z_]*)$' "$syms/spl" "$syms/u-boot"; then exit 1; fi
+          grep -qx '# CONFIG_TPL_SERIAL is not set' "$HOME/out/a/u-boot.config"
+          grep -qx 'CONFIG_SPL_SERIAL=y' "$HOME/out/a/u-boot.config"
+          if grep -E ' (printascii|printch|printhex8|_debug_uart_[a-z]*)$' "$syms/tpl"; then exit 1; fi
+          grep -q ' T printascii$' "$syms/spl"
+          test "$(stat -c %s "$ub/tpl/u-boot-tpl.bin")" -le 10240
+          sh tools/obc/test-dram-666.sh "$ub"
+          sh tools/obc/test-dram-panel.sh "$ub"
+          python3 -I tools/obc/tpl-sram-check.py "$ub" "$HOME/out/a/idbloader.img"
+          python3 -I tools/obc/test-tpl-sram-check.py "$ub" "$HOME/out/a/idbloader.img"
+          python3 -I tools/obc/idb-pin-check.py "$HOME/out/a/idbloader.img" "$ub/tpl/u-boot-tpl.bin" "$ub/spl/u-boot-spl.bin" "$syms/spl" "$(aarch64-linux-gnu-gcc --version | head -1)"
           grep -q ' T board_spl_boot_failed$' "$syms/spl"
           grep -q ' T spl_board_init$' "$syms/spl"
           grep -q ' T wv_guard_write_failed_dnl$' "$syms/spl"
@@ -115,8 +148,23 @@ jobs:
             if awk '{ print $NF }' "$syms/$s" | grep -i -E 'board_brom_dnl_key_pressed|adc'; then exit 1; fi
           done
 
+      - name: Run the boot script in U-Boot's sandbox
+        env:
+          CROSS_COMPILE: ""
+        run: |
+          cp -a "$HOME/out/a/work/u-boot" "$HOME/out/sandbox"
+          make -C "$HOME/out/sandbox" mrproper
+          make -C "$HOME/out/sandbox" sandbox_defconfig
+          for o in EFI_LOADER UNIT_TEST CMD_UPL UPL; do echo "# CONFIG_$o is not set"; done >> "$HOME/out/sandbox/.config"
+          make -C "$HOME/out/sandbox" olddefconfig
+          make -C "$HOME/out/sandbox" NO_SDL=1 -j"$(nproc)" u-boot > "$HOME/out/sandbox.log" 2>&1 || { tail -40 "$HOME/out/sandbox.log"; exit 1; }
+          sh tools/obc/test-dram-fallback.sh "$HOME/out/a/work/u-boot" "$HOME/out/sandbox/u-boot"
+
       - name: Test obc-stage.sh on loop disks
         run: sudo sh tools/obc/test-obc-stage.sh "$HOME/out/a/idbloader.img" "$HOME/out/a/u-boot.itb"
+
+      - name: Test that test-obc-stage.sh catches mutants
+        run: sudo sh tools/obc/test-obc-stage-mutants.sh "$HOME/out/a/idbloader.img" "$HOME/out/a/u-boot.itb"
 
       - name: Upload images
         uses: actions/upload-artifact@v4

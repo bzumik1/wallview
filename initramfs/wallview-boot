@@ -8,6 +8,8 @@ HEALTH_PREFIX=WALLVIEW-HEALTH=
 PROVEN_SECTOR=2044
 PROVEN_PREFIX=WALLVIEW-PROVEN=
 NO_REBOOT=/run/wallview/no-reboot
+UNPLANNED=/run/wallview/unplanned-restart
+REBOOT_MODE=/sys/kernel/reboot/mode
 PERSISTENT_OFF=/run/wallview/health-off-persistent
 ARMED=/run/wallview/watchdog-armed
 REBOOT_FLOOR=900
@@ -92,6 +94,13 @@ feeder_running() {
 	[ $# -gt 1 ]
 }
 
+plan_restart() {
+	[ ! -e "$UNPLANNED" ] || return 0
+	! dmesg 2>/dev/null | grep -q "reboot: HARDWARE PROTECTION" || return 0
+	echo cold 2>/dev/null > "$REBOOT_MODE"
+	return 0
+}
+
 arm_watchdog() {
 	outcome=
 	for comm_file in /proc/[0-9]*/comm; do
@@ -164,6 +173,10 @@ reboot_panel() {
 	exec </dev/null >/dev/null 2>&1
 	kmsg "wallview-reboot: by=$by reason=$reason"
 	(trap '' TERM; sleep 60; echo b > /proc/sysrq-trigger) &
+	if [ "$by" = wallview-health ]; then
+		mkdir -p "${UNPLANNED%/*}"
+		: > "$UNPLANNED"
+	fi
 	command -v wallview-log >/dev/null && bounded 5 wallview-log shutdown --by "$by" "$reason"
 	misc=$(find_partition misc | head -n 1)
 	if [ -n "$misc" ]; then
@@ -175,6 +188,7 @@ reboot_panel() {
 	if grep -q " / erofs " /proc/mounts; then
 		reboot
 	else
+		plan_restart
 		reboot -f
 	fi
 	sleep 120
@@ -196,6 +210,7 @@ arm_at_shutdown() {
 	fi
 	exec </dev/null >/dev/null 2>&1
 	arm_watchdog shutdown
+	plan_restart
 	exit 0
 }
 

@@ -1,0 +1,133 @@
+diff --git a/drivers/ram/rockchip/sdram_px30.c b/drivers/ram/rockchip/sdram_px30.c
+index 3c1a0aa1..7e8f94eb 100644
+--- a/drivers/ram/rockchip/sdram_px30.c
++++ b/drivers/ram/rockchip/sdram_px30.c
+@@ -121,6 +121,28 @@ u32 addrmap[][8] = {
+ #define SERVER_MSCH0_BASE_ADDR		0xFF530000
+ #define DDR_GRF_BASE_ADDR		0xff630000
+ 
++static inline int px30_dram_built(u32 type)
++{
++	switch (type) {
++	case DDR4:
++		return IS_ENABLED(CONFIG_RAM_ROCKCHIP_DDR4);
++	case LPDDR2:
++		return IS_ENABLED(CONFIG_RAM_ROCKCHIP_LPDDR2);
++	case LPDDR3:
++		return IS_ENABLED(CONFIG_RAM_ROCKCHIP_LPDDR3);
++	case DDR3:
++		return !IS_ENABLED(CONFIG_RAM_ROCKCHIP_DDR4) &&
++		       !IS_ENABLED(CONFIG_RAM_ROCKCHIP_LPDDR2) &&
++		       !IS_ENABLED(CONFIG_RAM_ROCKCHIP_LPDDR3);
++	}
++	return 0;
++}
++
++static inline int px30_dram_is(u32 dramtype, u32 type)
++{
++	return px30_dram_built(type) && dramtype == type;
++}
++
+ struct dram_info dram_info;
+ 
+ struct px30_sdram_params sdram_configs[] = {
+@@ -218,7 +240,7 @@ static unsigned int calculate_ddrconfig(struct px30_sdram_params *sdram_params)
+ 	col = cap_info->col;
+ 	bank = cap_info->bk;
+ 
+-	if (sdram_params->base.dramtype == DDR4) {
++	if (px30_dram_is(sdram_params->base.dramtype, DDR4)) {
+ 		if (die_bw == 0)
+ 			ddrconf = 7 + bw;
+ 		else
+@@ -251,7 +273,7 @@ static void set_ctl_address_map(struct dram_info *dram,
+ 	u32 cs_pst, bg, max_row, ddrconf;
+ 	u32 i;
+ 
+-	if (sdram_params->base.dramtype == DDR4)
++	if (px30_dram_is(sdram_params->base.dramtype, DDR4))
+ 		/*
+ 		 * DDR4 8bit dram BG = 2(4bank groups),
+ 		 * 16bit dram BG = 1 (2 bank groups)
+@@ -268,7 +290,7 @@ static void set_ctl_address_map(struct dram_info *dram,
+ 		writel(cs_pst - 8, pctl_base + DDR_PCTL2_ADDRMAP0);
+ 
+ 	ddrconf = cap_info->ddrconfig;
+-	if (sdram_params->base.dramtype == DDR4) {
++	if (px30_dram_is(sdram_params->base.dramtype, DDR4)) {
+ 		for (i = 0; i < ARRAY_SIZE(d4_rbc_2_d3_rbc); i++) {
+ 			if (d4_rbc_2_d3_rbc[i] == ddrconf) {
+ 				ddrconf = 7 + i;
+@@ -290,11 +312,11 @@ static void set_ctl_address_map(struct dram_info *dram,
+ 			0xf << ((i - 12) * 8 % 32),
+ 			0xf << ((i - 12) * 8 % 32));
+ 
+-	if ((sdram_params->base.dramtype == LPDDR3 ||
+-	     sdram_params->base.dramtype == LPDDR2) &&
++	if ((px30_dram_is(sdram_params->base.dramtype, LPDDR3) ||
++	     px30_dram_is(sdram_params->base.dramtype, LPDDR2)) &&
+ 		 cap_info->row_3_4)
+ 		setbits_le32(pctl_base + DDR_PCTL2_ADDRMAP6, 1 << 31);
+-	if (sdram_params->base.dramtype == DDR4 && cap_info->bw != 0x2)
++	if (px30_dram_is(sdram_params->base.dramtype, DDR4) && cap_info->bw != 0x2)
+ 		setbits_le32(pctl_base + DDR_PCTL2_PCCFG, 1 << 8);
+ }
+ 
+@@ -452,9 +474,9 @@ static void enable_low_power(struct dram_info *dram,
+ 	 */
+ 	writel(0x1f1f0617, &dram->ddr_grf->ddr_grf_con[1]);
+ 
+-	if (sdram_params->base.dramtype == DDR4)
++	if (px30_dram_is(sdram_params->base.dramtype, DDR4))
+ 		grf_lp_con = (0x7 << 16) | (1 << 1);
+-	else if (sdram_params->base.dramtype == DDR3)
++	else if (px30_dram_is(sdram_params->base.dramtype, DDR3))
+ 		grf_lp_con = (0x7 << 16) | (1 << 0);
+ 	else
+ 		grf_lp_con = (0x7 << 16) | (1 << 2);
+@@ -528,7 +550,7 @@ static int sdram_init_(struct dram_info *dram,
+ 		udelay(1);
+ 	}
+ 
+-	if (sdram_params->base.dramtype == LPDDR3 &&
++	if (px30_dram_is(sdram_params->base.dramtype, LPDDR3) &&
+ 	    pctl_write_mr(dram->pctl, 3, 11, 3, LPDDR3))
+ 		return -1;
+ 
+@@ -547,11 +569,11 @@ redo_cs0_training:
+ 		goto redo_cs0_training;
+ 	}
+ 
+-	if (sdram_params->base.dramtype == LPDDR3) {
++	if (px30_dram_is(sdram_params->base.dramtype, LPDDR3)) {
+ 		mr8 = read_mr(dram, 1, 8);
+ 		if (mr8 < 0 || (mr8 & 0x3) != 0x3)
+ 			return -1;
+-	} else if (sdram_params->base.dramtype == LPDDR2) {
++	} else if (px30_dram_is(sdram_params->base.dramtype, LPDDR2)) {
+ 		mr8 = read_mr(dram, 1, 8);
+ 		if (mr8 < 0 || (mr8 & 0x3) != 0x0)
+ 			return -1;
+@@ -572,7 +594,7 @@ redo_cs1_training:
+ 		}
+ 	}
+ 
+-	if (sdram_params->base.dramtype == DDR4 &&
++	if (px30_dram_is(sdram_params->base.dramtype, DDR4) &&
+ 	    pctl_write_vrefdq(dram->pctl, 0x3, 5670,
+ 			      sdram_params->base.dramtype))
+ 		return -1;
+@@ -602,11 +624,11 @@ static int dram_detect_cap(struct dram_info *dram,
+ 	u32 bw = 1;
+ 	u32 dram_type = sdram_params->base.dramtype;
+ 
+-	if (dram_type != DDR4) {
++	if (!px30_dram_is(dram_type, DDR4)) {
+ 		/* detect col and bk for ddr3/lpddr3 */
+ 		coltmp = 12;
+ 		bktmp = 3;
+-		if (dram_type == LPDDR2)
++		if (px30_dram_is(dram_type, LPDDR2))
+ 			rowtmp = 15;
+ 		else
+ 			rowtmp = 16;
