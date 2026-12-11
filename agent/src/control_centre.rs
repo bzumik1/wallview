@@ -155,13 +155,13 @@ impl Slot {
         self.ready_at(control).is_none_or(|ready_at| now >= ready_at)
     }
 
-    fn queue(&mut self, client: u64, command: Command) -> Result<(), &'static str> {
+    fn queue(&mut self, client: u64, command: Command) {
         if Control::of(command.setting).lane() == Control::VoiceMode {
+            if self.queue.len() >= MOST_WAITING_VOICE_COMMANDS {
+                self.keep_newest_of_each_control();
+            }
             if self.queue.back().is_some_and(|(_, queued)| Control::of(queued.setting) == Control::of(command.setting)) {
                 self.queue.pop_back();
-            }
-            if self.queue.len() >= MOST_WAITING_VOICE_COMMANDS {
-                return Err("too many voice commands are waiting");
             }
         } else if command.phase != Phase::Drag {
             self.queue.clear();
@@ -169,7 +169,12 @@ impl Slot {
             self.queue.pop_back();
         }
         self.queue.push_back((client, command));
-        Ok(())
+    }
+
+    fn keep_newest_of_each_control(&mut self) {
+        let newest = |control| self.queue.iter().rev().find(|(_, queued)| Control::of(queued.setting) == control).copied();
+        let kept: VecDeque<(u64, Command)> = [Control::VoiceMode, Control::MicrophoneMute].into_iter().filter_map(newest).collect();
+        self.queue = kept;
     }
 }
 
@@ -179,6 +184,7 @@ pub struct ControlCentre {
     slots: BTreeMap<Control, Slot>,
     volume_drag: Option<(u64, Instant)>,
     brightness_drag: Option<u64>,
+    outside_voice_choices: u64,
 }
 
 impl ControlCentre {
@@ -227,6 +233,15 @@ impl ControlCentre {
         acts
     }
 
+    pub fn outside_voice_choices(&mut self, choices: u64) {
+        if choices != self.outside_voice_choices {
+            self.outside_voice_choices = choices;
+            if let Some(slot) = self.slots.get_mut(&Control::VoiceMode) {
+                slot.queue.clear();
+            }
+        }
+    }
+
     pub fn set(&mut self, client: u64, command: Command, gate: Gate, now: Instant) -> Result<Vec<Act>, &'static str> {
         if self.screens.get(&client).is_some_and(|screen| screen.left) {
             return Err("the control centre is not shown");
@@ -243,7 +258,7 @@ impl ControlCentre {
             slot.applied_at = Some(now);
             return Ok(self.applied(client, command, now));
         }
-        slot.queue(client, command)?;
+        slot.queue(client, command);
         Ok(Vec::new())
     }
 
@@ -443,6 +458,7 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let now = Instant::now();
+        centre.outside_voice_choices(device.voice.outside_choices());
         let acts = match event {
             None => Vec::new(),
             Some(Event::Left(client)) => centre.left(client, now),
@@ -795,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn waiting_voice_commands_keep_the_newest_of_a_run_and_are_bounded() {
+    fn waiting_voice_commands_keep_the_newest_of_a_run_and_collapse_when_full() {
         let now = Instant::now();
         let mut centre = opened(now);
         let mode = |mode| command(Setting::VoiceMode(mode), Phase::Set);
@@ -807,8 +823,60 @@ mod tests {
             let next = if index % 2 == 1 { mute(false) } else { mode(Mode::Off) };
             assert!(applied(centre.set(1, next, OPEN, now)).is_empty());
         }
-        assert_eq!(centre.set(1, mode(Mode::Button), OPEN, now), Err("too many voice commands are waiting"));
-        assert_eq!(centre.due(now + Duration::from_millis(500), || OPEN).0, [Act::Apply(mode(Mode::WakeWord))]);
+        assert!(applied(centre.set(1, mode(Mode::Button), OPEN, now)).is_empty());
+        let at = |millis| now + Duration::from_millis(millis);
+        assert_eq!(centre.due(at(500), || OPEN).0, [Act::Apply(mode(Mode::Off))]);
+        assert_eq!(centre.due(at(1000), || OPEN).0, [Act::Apply(mute(false))]);
+        assert_eq!(centre.due(at(1500), || OPEN).0, [Act::Apply(mode(Mode::Button))]);
+        assert_eq!(centre.deadline(), None);
+    }
+
+    #[test]
+    fn a_voice_choice_from_outside_clears_the_waiting_panel_voice_commands() {
+        let now = Instant::now();
+        let at = |millis| now + Duration::from_millis(millis);
+        let mode = |mode| command(Setting::VoiceMode(mode), Phase::Set);
+        let unmute = command(Setting::MicrophoneMute(false), Phase::Set);
+
+        let voice = Voice::unmuted();
+        let mut centre = opened(now);
+        centre.outside_voice_choices(voice.outside_choices());
+        run_on(&voice, applied(centre.set(1, mode(Mode::Button), OPEN, at(0))));
+        assert!(applied(centre.set(1, mode(Mode::Off), OPEN, at(100))).is_empty());
+        assert!(applied(centre.set(1, unmute, OPEN, at(200))).is_empty());
+        voice.set_muted(true);
+        centre.outside_voice_choices(voice.outside_choices());
+        assert_eq!(centre.deadline(), None);
+        run_on(&voice, centre.due(at(500), || OPEN).0);
+        run_on(&voice, centre.due(at(1000), || OPEN).0);
+        assert!(voice.muted());
+
+        let voice = Voice::unmuted();
+        let mut centre = opened(now);
+        centre.outside_voice_choices(voice.outside_choices());
+        run_on(&voice, applied(centre.set(1, mode(Mode::Button), OPEN, at(0))));
+        assert!(applied(centre.set(1, mode(Mode::WakeWord), OPEN, at(100))).is_empty());
+        voice.set_mode(Mode::Off);
+        centre.outside_voice_choices(voice.outside_choices());
+        run_on(&voice, centre.due(at(500), || OPEN).0);
+        assert_eq!(voice.mode(), Mode::Off);
+    }
+
+    #[test]
+    fn an_unmute_sent_after_a_mute_is_still_applied() {
+        let now = Instant::now();
+        let at = |millis| now + Duration::from_millis(millis);
+        let mute = command(Setting::MicrophoneMute(true), Phase::Set);
+        let unmute = command(Setting::MicrophoneMute(false), Phase::Set);
+        let voice = Voice::unmuted();
+        let mut centre = opened(now);
+        run_on(&voice, applied(centre.set(1, mute, OPEN, at(0))));
+        assert!(voice.muted());
+        assert!(applied(centre.set(1, unmute, OPEN, at(100))).is_empty());
+        let (acts, _) = centre.due(at(500), || OPEN);
+        assert_eq!(acts, [Act::Apply(unmute)]);
+        run_on(&voice, acts);
+        assert!(!voice.muted());
     }
 
     #[test]

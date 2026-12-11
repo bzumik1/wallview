@@ -242,6 +242,7 @@ struct Shared {
     mute_store: Mutex<Option<Instant>>,
     mute_unsaved: AtomicBool,
     settings_unsaved: AtomicBool,
+    outside_choices: AtomicU64,
     panel_wake_word: OnceLock<bool>,
     status: Mutex<&'static str>,
     changes: AtomicU64,
@@ -295,6 +296,7 @@ impl Voice {
                 mute_store: Mutex::new(None),
                 mute_unsaved: AtomicBool::new(false),
                 settings_unsaved: AtomicBool::new(false),
+                outside_choices: AtomicU64::new(0),
                 panel_wake_word: OnceLock::new(),
                 status: Mutex::new(STATUS_DISCONNECTED),
                 changes: AtomicU64::new(0),
@@ -330,11 +332,16 @@ impl Voice {
         self.shared.muted.load(Ordering::SeqCst)
     }
 
+    pub fn outside_choices(&self) -> u64 {
+        self.shared.outside_choices.load(Ordering::SeqCst)
+    }
+
     pub fn mutings(&self) -> u64 {
         self.shared.mutings.load(Ordering::SeqCst)
     }
 
     pub fn set_muted(&self, muted: bool) {
+        self.shared.outside_choices.fetch_add(1, Ordering::SeqCst);
         if self.choose_mute(muted) {
             self.store_mute();
         }
@@ -551,6 +558,7 @@ impl Voice {
     }
 
     pub fn set_mode(&self, mode: Mode) {
+        self.shared.outside_choices.fetch_add(1, Ordering::SeqCst);
         self.choose_mode(mode);
         self.store_settings();
     }
