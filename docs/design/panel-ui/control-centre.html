@@ -400,6 +400,23 @@ function sendThrottled(control, value) {
 	}
 }
 
+const FLICK = 0.4;
+const THRESHOLD = { pull: 96, catch: 160, sheet: 272, close: 312 };
+
+function releaseOpens(edge, speed, start) {
+	if (speed >= FLICK && edge >= 24) return true;
+	if (speed <= -FLICK && edge <= SHEET_H - 24) return false;
+	return start === 'pull' || start === 'catch' ? edge >= THRESHOLD[start] : edge > THRESHOLD[start];
+}
+
+function speedAtLift(trace, now) {
+	const from = now - 80;
+	let base = trace[0];
+	for (const sample of trace) if (sample.t <= from) base = sample;
+	const span = now - Math.max(base.t, from, trace[0].t);
+	return span > 0 ? (trace[trace.length - 1].e - base.e) / span : 0;
+}
+
 const settleTime = opens => opens ? clamp(220 * (1 - P.open), 90, 220) : clamp(150 * P.open, 80, 150);
 
 function animateOpen(to, duration) {
@@ -441,10 +458,12 @@ function point(event) {
 	return { x: (event.clientX - rect.left) / scale, y: (event.clientY - rect.top) / scale, t: performance.now() };
 }
 
-function controlAt(event) {
+function controlAt(event, at) {
 	const element = document.elementFromPoint(event.clientX, event.clientY);
 	const owner = element && element.closest('[data-ctl]');
-	return owner ? owner.dataset.ctl : null;
+	if (!owner) return null;
+	const control = owner.dataset.ctl;
+	return (control === 'mute' || control === 'displayoff') && at.y > 272 ? null : control;
 }
 
 let ramp = null;
@@ -566,13 +585,13 @@ proto.addEventListener('pointerdown', event => {
 	if (animating && P.open > 0 && at.y <= P.open * SHEET_H) {
 		cancelAnimationFrame(animation);
 		animating = false;
-		gesture = { kind: 'catch', start: at, last: at, velocity: 0, from: P.open };
+		gesture = { kind: 'catch', start: at, from: P.open, trace: [{ e: P.open * SHEET_H, t: at.t }] };
 	} else if (P.open === 0 && at.y < 8) {
-		gesture = { kind: 'pull', start: at, last: at, velocity: 0, pulling: false };
+		gesture = { kind: 'pull', start: at, pulling: false, trace: [{ e: 0, t: at.t }] };
 	} else if (P.open === 1 && settled) {
 		clearTimeout(idleTimer);
-		const control = controlAt(event);
-		gesture = { kind: 'sheet', start: at, last: at, velocity: 0, control, mode: null, bri: sliderFraction(P.bri), vol: P.vol };
+		const control = controlAt(event, at);
+		gesture = { kind: 'sheet', start: at, control, mode: null, bri: sliderFraction(P.bri), vol: P.vol, trace: [{ e: SHEET_H, t: at.t }] };
 		if (control) press(control);
 	}
 });
@@ -582,14 +601,13 @@ proto.addEventListener('pointermove', event => {
 	const at = point(event);
 	const dx = at.x - gesture.start.x;
 	const dy = at.y - gesture.start.y;
-	const dt = Math.max(1, at.t - gesture.last.t);
-	gesture.samples = (gesture.samples || []).concat([at]).filter(sample => at.t - sample.t <= 80);
-	const first = gesture.samples[0];
-	gesture.velocity = gesture.samples.length > 1 ? (at.y - first.y) / Math.max(1, at.t - first.t) : (at.y - gesture.last.y) / dt;
-	gesture.last = at;
-	if (gesture.kind === 'catch') {
-		P.open = clamp(gesture.from + dy / SHEET_H, 0, 1);
+	const follow = open => {
+		P.open = open;
+		gesture.trace.push({ e: open * SHEET_H, t: at.t });
 		render();
+	};
+	if (gesture.kind === 'catch') {
+		follow(clamp(gesture.from + dy / SHEET_H, 0, 1));
 		return;
 	}
 	if (gesture.kind === 'pull') {
@@ -602,17 +620,14 @@ proto.addEventListener('pointermove', event => {
 				return;
 			}
 		}
-		P.open = clamp(at.y / SHEET_H, 0, 1);
-		render();
+		follow(clamp(at.y / SHEET_H, 0, 1));
 		return;
 	}
 	if (!gesture.mode) {
-		if (Math.hypot(dx, dy) < 6) return;
 		const slider = gesture.control === 'bri' || gesture.control === 'vol';
+		if (Math.hypot(dx, dy) < (slider ? 6 : 8)) return;
 		if (slider) gesture.mode = Math.abs(dy) >= 1.5 * Math.abs(dx) ? 'none' : 'slide';
-		else if (dy < 0 && Math.abs(dy) >= Math.abs(dx)) gesture.mode = 'close';
-		else if (Math.hypot(dx, dy) > 8) gesture.mode = 'none';
-		else return;
+		else gesture.mode = dy < 0 && Math.abs(dy) >= Math.abs(dx) ? 'close' : 'none';
 		press(null);
 	}
 	if (gesture.mode === 'slide' && gesture.control === 'bri') {
@@ -623,26 +638,21 @@ proto.addEventListener('pointermove', event => {
 		setVolume(clamp(Math.round(gesture.vol + dx / (TRACK - MIN_FILL) * 99), 0, 100), 'drag');
 		render();
 	} else if (gesture.mode === 'close') {
-		P.open = clamp(1 + dy / SHEET_H, 0, 1);
-		render();
+		follow(clamp(1 + dy / SHEET_H, 0, 1));
 	}
 });
 
-function endGesture(event) {
+function endGesture(event, cancelled = false) {
 	if (!gesture) return;
 	const at = point(event);
-	const dy = at.y - gesture.start.y;
 	const current = gesture;
 	gesture = null;
 	P.pressed = null;
-	if (current.kind === 'catch') {
-		const opens = current.velocity >= 0.4 || (current.velocity > -0.4 && P.open >= 0.5);
-		animateOpen(opens ? 1 : 0, settleTime(opens));
-		return;
-	}
-	if (current.kind === 'pull') {
-		if (!current.pulling) return;
-		const opens = current.velocity > -0.4 && (dy >= 96 || (current.velocity >= 0.4 && dy >= 24));
+	const speed = cancelled ? 0 : speedAtLift(current.trace, at.t);
+	const edge = P.open * SHEET_H;
+	if (current.kind === 'catch' || current.kind === 'pull') {
+		if (current.kind === 'pull' && !current.pulling) return;
+		const opens = releaseOpens(edge, speed, current.kind);
 		animateOpen(opens ? 1 : 0, settleTime(opens));
 		return;
 	}
@@ -651,9 +661,9 @@ function endGesture(event) {
 		current.control === 'bri' ? setBrightness(current.fraction ?? sliderFraction(P.bri), 'end') : setVolume(P.vol, 'end');
 		render();
 	} else if (current.mode === 'close') {
-		if (current.velocity < 0.4 && (-dy > 48 || (current.velocity <= -0.4 && -dy >= 24))) close();
-		else animateOpen(1, settleTime(true));
-	} else if (!current.mode) {
+		if (releaseOpens(edge, speed, current.control === 'close' ? 'close' : 'sheet')) animateOpen(1, settleTime(true));
+		else close();
+	} else if (!current.mode && !cancelled) {
 		tapControl(current.control, at);
 		render();
 	} else {
@@ -661,7 +671,7 @@ function endGesture(event) {
 	}
 }
 proto.addEventListener('pointerup', endGesture);
-proto.addEventListener('pointercancel', () => { gesture = null; P.pressed = null; if (P.open < 1) animateOpen(0, settleTime(false)); else render(); });
+proto.addEventListener('pointercancel', event => endGesture(event, true));
 
 document.querySelectorAll('[data-ha]').forEach(button => button.addEventListener('click', () => {
 	const action = button.dataset.ha;
