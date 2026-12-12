@@ -13,7 +13,7 @@ dbus = "0.9"
 futures = "0.3"
 mdns-sd = "0.13"
 pbkdf2 = { version = "0.12", features = ["hmac"] }
-prost = "0.13"
+prost = "0.14"
 num-complex = { version = "0.4", default-features = false, features = ["std"] }
 num-traits = { version = "0.2", default-features = false, features = ["std"] }
 regex = { version = "1", default-features = false, features = ["std"] }
