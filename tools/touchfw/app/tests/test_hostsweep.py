@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -351,6 +352,20 @@ class Gate(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual([line[:48].strip() for line in lines if line.endswith("  FAIL")], ["main_scan: (e) max W"])
 
+    def test_a_worse_mean_wait_and_wait_probability_fail(self):
+        ours = {"rom thread loop": [[1, 40], [2, 20]]}
+        ok, _, lines = gated([gate_record(h, 1000.0, profile=ours) for h in GRID],
+                             [gate_record(h, 1001.0) for h in GRID])
+        self.assertFalse(ok)
+        self.assertEqual([line[:48].strip() for line in lines if line.endswith("  FAIL")],
+                         ["main_scan: (e) mean W", "main_scan: (e) P(W>=1)"])
+
+    def test_the_attribution_of_an_unsound_sweep_fails(self):
+        paths = gate_files([gate_record(h, 1000.0) for h in GRID], [gate_record(h, 1001.0) for h in GRID[:-1]])
+        lines = []
+        self.assertFalse(hostsweep.attribute(*paths, out=lines.append))
+        self.assertEqual(lines, ["ATTRIBUTION: UNSOUND (run gate for the reason)"])
+
     def test_a_mixture_only_failure_names_no_region(self):
         ref = {"rom thread loop": [[2, 10]], "cb_row": [[1, 80]]}
         ours = {"rom thread loop": [[2, 20]], "cb_row": [[1, 60]]}
@@ -383,6 +398,30 @@ class WaitProfileStatistics(unittest.TestCase):
         self.assertEqual(region(0x9000, mnemonic="wfi"), "rom WFI")
         self.assertEqual(region(0x9000, depth=1), "rom handler")
         self.assertEqual(region(0x2000), "other")
+
+
+class GateRecords(unittest.TestCase):
+    def test_handler_classes_and_the_wait_loop_window(self):
+        conversion = {"exc": mainscan.CONVERSION, "pc": 0xC260}
+        self.assertEqual(hostsweep.handler_class({**conversion, "behind": {"exc": 20}, "outer": {"exc": 17}}),
+                         "19 0xc260 chained in 17")
+        self.assertEqual(hostsweep.handler_class({**conversion, "pc": 0x0E94}), "19 flash")
+        self.assertEqual(hostsweep.handler_class({"exc": mainscan.BYTE}), "20")
+        self.assertTrue(hostsweep.in_window({**conversion, "pc": 0xC24E}))
+        self.assertFalse(hostsweep.in_window({**conversion, "pc": 0xC250}))
+        self.assertFalse(hostsweep.in_window({**conversion, "pc": 0xC274}))
+        self.assertFalse(hostsweep.in_window({"exc": mainscan.BYTE, "pc": 0xC260}))
+
+    def test_a_sampled_wait_starts_at_the_end_of_the_last_blocked_stretch(self):
+        def byte(begin, arrival, behind=None):
+            return {"exc": mainscan.BYTE, "begin": begin, "arrival": arrival, "behind": behind}
+        handlers = [byte(110, 100), byte(130, 100), byte(150, 140, behind={"exc": 19}), byte(400, 390),
+                    byte(170, None)]
+        run = {"cycle_ps": 2, "log": {"handlers": handlers}}
+        forks = types.SimpleNamespace(calls=types.SimpleNamespace(calls={"main_scan": [(100, 200), (390, 500)],
+                                                                         "noise_listen": [(300, 350)]}))
+        waits = hostsweep.sampled_waits(run, forks, [120], 0, 380)
+        self.assertEqual(waits, {"main_scan": [5.0, 5.0, 0.0], "noise_listen": []})
 
 
 class Attribution(unittest.TestCase):

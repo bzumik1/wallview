@@ -102,9 +102,10 @@ decision of 2026-12-12 on #275). The host shift over one byte period is the only
 asynchronous host clock, so the sweep is judged as a distribution and needs no alignment. The reference is our previous
 image for a developer and the vendor image for the reviewer.
 
-- Grid: the same integer host shifts on both images. The uniform part covers 0..2177 with one constant step and at
-  least 12 points (`three`: step 11, 198 points; `driver`: step 20, 109 points); the tool finds it by its step. Extra
-  shifts on both images count for the maxima only, never for a mean.
+- Grid: the same integer host shifts on both images. The uniform part starts at the smallest shift (0 in the sweeps
+  so far) and covers one byte period of 2177 cycles with one constant step and at least 12 points (`three`: step 11,
+  198 points; `driver`: step 20, 109 points); the tool finds it by its step. Extra shifts on both images, none below
+  the start, count for the maxima only, never for a mean.
 - Statistics for `main_scan` and `noise_listen`, over all calls of all runs, with no pairing per shift: (a) call
   duration max; (b) call duration mean over the uniform points; (c) active (non-WFI) cycles max; (d) active cycles mean
   over the uniform points; (e) the instruction wait W: mean, max and P(W≥1), P(W≥2), P(W≥3).
@@ -164,6 +165,10 @@ A flag is a candidate, which a per-instruction profile of the call classifies:
 - a refetch of the interrupted word after an exception return, because an interrupt lands on another instruction when
   our conversions end earlier, is counted and never credited. It fails only if a counted total that contains it ((a) to
   (d), handler and flash cycles) is longer than the reference's.
+
+`attribute` prints `ATTRIBUTION: FAIL` and exits 1 as soon as one flag is set, and `UNSOUND` when `gate` finds the
+sweep unsound. A FAIL there lists candidates, not the verdict, until the per-instruction profile has classified each
+of them.
 
 ## A phase is not a point on a circle
 

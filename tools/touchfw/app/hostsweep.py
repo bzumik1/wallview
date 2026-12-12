@@ -39,7 +39,6 @@ SOURCES = ("hostsweep.py", "mainscan.py", "accept.py", "rom.py", "../sim/chip.py
            "../sim/host.py", "../sim/system.py", "../sim/frontend.py")
 POINT = ("host", "periods", "frame", "row", "offset")
 LOOPS = ("main_scan", "noise_listen")
-WINDOW_PCS = (0xC24E, 0xC272)
 WINDOW_RESUME = 0xC250
 STACKED_PC = 24
 MIN_UNIFORM = 12
@@ -424,7 +423,7 @@ def handler_class(handler):
 
 def in_window(handler):
     pc = handler.get("pc")
-    return (handler["exc"] == mainscan.CONVERSION and pc is not None and WINDOW_PCS[0] <= pc <= WINDOW_PCS[1]
+    return (handler["exc"] == mainscan.CONVERSION and pc is not None and mainscan.LOOP[0] <= pc <= mainscan.LOOP[1]
             and pc != WINDOW_RESUME)
 
 
@@ -1116,7 +1115,7 @@ def gate(ours_path, ref_path, out=print):
     for problem in problems:
         out(f"UNSOUND: {problem}")
     if problems:
-        return False, []
+        return False, None
     ok = True
     out(f"{'statistic':48} {'ours':>16} {'reference':>16} {'delta':>13}  verdict")
     for label, a, b in gate_rows(ours, ref, uniform, hosts):
@@ -1267,6 +1266,9 @@ def attribute(ours_path, ref_path, out=print):
     _, ours = load_hosts(ours_path)
     _, ref = load_hosts(ref_path)
     _, positive = gate(ours_path, ref_path, out=lambda *_: None)
+    if positive is None:
+        out("ATTRIBUTION: UNSOUND (run gate for the reason)")
+        return False
     out(f"Attribution of every per-shift delta > 0 ({len(positive)} shift and statistic pairs)")
     path_costs = 0
     for host, stat in positive:
