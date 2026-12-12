@@ -14,7 +14,7 @@ All results are in `test-log.md`. Switching between the images runs from softwar
 
 Not done yet:
 - Host flow control: every test so far ran without CRTSCTS on the panel (RTS raised by the kernel and the agent). The agent from main reads `/data/wallview/radio-flow-control`; it is turned on once that agent is installed.
-- Switching from Home Assistant (see below) is in the agent, but the rootfs carries no images yet, so the select still offers only Off and Zigbee coordinator and a host flashes by hand.
+- Switching from Home Assistant (see below) is in the agent, and the rootfs carries the NCP and the RCP ([Images in WallView OS](#images-in-wallview-os)). The select still offers only Off and Zigbee coordinator: Thread waits for `otbr-agent` and `THREAD_READY`, and the router image is not shipped. The agent can now flash the NCP itself, and on a panel that still runs ITEAD's 8.0.2 NCP the Radio firmware update entity offers the one-way upgrade to 9.1.1.2 (see [the way back](zigbee-radio-firmware.md#way-back)).
 - `otbr-agent` for Thread is not in the rootfs yet, so the RCP has no user on the panel.
 
 ## Board manifests
