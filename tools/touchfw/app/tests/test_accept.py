@@ -1299,5 +1299,45 @@ class Exposure(unittest.TestCase):
             self.assertEqual([handler for handler in run["log"]["handlers"] if handler["again"]], [])
 
 
+@unittest.skipUnless(has_rom(), "the ROM dump is not in TOUCHFW_LOCAL")
+@support.needs_clang
+class BootOrder(unittest.TestCase):
+    CORNERS = (accept.BASE_CORNER, "word N=2 b=1 p=1", "uniform ws=1.0")
+    HORIZON_MS = 150
+
+    def test_the_first_afe_interrupt_of_every_boot_comes_after_the_reset_loads_its_constants(self):
+        import tempfile
+        from pathlib import Path
+        import rom
+        from unicorn.arm_const import UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10
+        _, _, _, system = accept.sim_imports()
+        from host import mainline_driver
+        constants = [0x40001050, rom.BY_SYMBOL["rom_irq3_line_done"].target | 1, -0xC250 & 0xFFFFFFFF]
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(support.build.build("vendor", tmp)[0]["image"])
+            loaded_at = accept.map_symbols(image.with_suffix(".map"))["mode_loop"]
+            for corner in self.CORNERS:
+                for name, fingers, _, driver in accept.wait_scenarios() + accept.quiet_scenarios():
+                    sim = system.vendor_system(str(image), panel=accept.replay_panel(fingers, {}), take_point="instr",
+                                               **accept.corner_options(corner))
+                    chip, seen = sim.chip, {}
+
+                    class Loaded:
+                        def on_entry(self, c):
+                            seen.setdefault("loaded", c.now())
+
+                    def on_event(event, t, data):
+                        if event == "exception" and data["exc"] == 19 and "irq3" not in seen:
+                            seen["irq3"] = t, [chip.mu.reg_read(r) for r in (UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10)]
+                    chip.add_call_watch(loaded_at, Loaded())
+                    chip.listen(on_event)
+                    if driver:
+                        sim.host.start("driver", mainline_driver)
+                    sim.run_ms(self.HORIZON_MS)
+                    self.assertIn("irq3", seen, (corner, name))
+                    self.assertLess(seen["loaded"], seen["irq3"][0], (corner, name))
+                    self.assertEqual(seen["irq3"][1], constants, (corner, name))
+
+
 if __name__ == "__main__":
     unittest.main()

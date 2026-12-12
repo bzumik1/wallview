@@ -54,7 +54,7 @@ STARTUP_TABLES = ((0x20000A8C, 0x232), (0x20000A90, 0x244), (0x20000A94, 0x320),
                   (0x20000A9C, 0x220))
 STARTUP_CALLBACKS = ((0x20000AB4, "cb_div"), (0x20000AB8, "cb_mod"), (0x20000ABC, "cb_edge"), (0x20000AC0, "cb_row"),
                      (0x20000AC4, "cb_afe_loader"))
-RESET_HANDLER_CYCLES = 37
+RESET_HANDLER_CYCLES = 30
 INIT_WINDOW_CYCLES = 655
 DIV_NONNEGATIVE = ((1, 17), (4, 38), (8, 65), (14, 124), (20, 168), (26, 212), (32, 256))
 DIV_SIGNED = ((4, 54), (8, 81), (14, 127), (20, 171), (26, 215), (32, 259))
@@ -110,11 +110,12 @@ FRAME_COUNTER = 0x2000000C
 TICK = 0x20000AA0
 TIMER_STATUS = 0x40000202
 AFE_IRQ_STATUS = 0x40001084
+AFE_IRQ_BASE = 0x40001050
 TICK_CYCLES = {"feed": 27, "stopped": 25, "full": 19}
-AFE_CYCLES = {"asleep": 20, "wfi ahead": 25, "mask not read": 20, "mask read": 25, "elsewhere": 23}
+AFE_CYCLES = {"asleep": 20, "wfi ahead": 24, "mask not read": 20, "mask read": 24, "elsewhere": 23}
 WAIT_LOOP_WFI, WAIT_LOOP_LOAD, WAIT_LOOP_MASK_READ, WAIT_LOOP_BRANCH = 0xC24E, 0xC250, 0xC25A, 0xC272
 STACKED_PC = 24
-IRQ3_REGISTERS = {"R8": AFE_IRQ_STATUS, "R9": rom.BY_SYMBOL["rom_irq3_line_done"].target | 1,
+IRQ3_REGISTERS = {"R8": AFE_IRQ_BASE, "R9": rom.BY_SYMBOL["rom_irq3_line_done"].target | 1,
                   "R10": -WAIT_LOOP_LOAD & 0xFFFFFFFF}
 I2C_FLASH_WINDOWS = (0x1DC0, 0x2000)
 I2C_REGISTERS = (0xD100, 0xD101, 0xD109, 0xD10B, 0xD10E, 0xD120, 0xD121, 0xD040, 0xD041, 0xD1F0, 0xD213, 0xD214,
@@ -651,7 +652,7 @@ class TargetAsm(unittest.TestCase):
         self.assertEqual(t.chip.io_store, {AFE_REG_1036: 0xF0})
         self.assertEqual(entry["cycles"], RESET_HANDLER_CYCLES)
         self.assertEqual({reg: t.chip.mu.reg_read(getattr(t.arm, f"UC_ARM_REG_{reg}")) for reg in IRQ3_REGISTERS},
-                         IRQ3_REGISTERS)
+                         dict.fromkeys(IRQ3_REGISTERS, 0x5A5A5A5A))
 
     def test_start_up_calls_the_rom_in_vendor_order_and_writes_the_app_region_and_the_int_pin(self):
         t = self.filled()

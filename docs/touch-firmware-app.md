@@ -1134,18 +1134,26 @@ Two corrections of the method, not relaxations, applied to both images alike (Op
 0xC25C to 0xC272 (the mask was read at 0xC25A). Asleep (0xC250) and 0xC252 to 0xC25A, where the pass still reads the
 mask, keep their PC, so no partial pass is repeated there. Bit 7 of 0x40001084 is the AFE interrupt acknowledge (write 1
 to clear), not the conversion start: the ROM's `irq3_line_done` starts the next conversion, so everything before the
-tail jump delays the start. The handler therefore keeps its three constants in r8-r10 from the reset on (V-t2, #275,
-decision of 2026-12-12): r8 = 0x40001084, r9 = `rom_irq3_line_done` + 1, r10 = -0xC250. `reset_handler` loads them
-with one more `ldm` from its start-up table (3 words, then `mov r8`/`r9`/`r10`), placed after the first MMIO write so
-that this write does not move; the reset takes 37 cycles at N = 0 instead of 30. The handler is `mov r0, r8`, the
-acknowledge (`ldrh`, `movs #0x80`, `orrs`, `strh`), `ldr r3, [sp, #24]; add r3, r10`, the two tests, the rewind store and
-`bx r9`: 32 bytes (V-s 44), no literal, no data read from flash. The first test (PC - 0xC250 at most 10) branches past
-the store for asleep and the unread mask, the second (PC - 0xC24E at most 0x24) branches past it for every PC outside
-the loop; the rewind falls through to the store. The store writes only the low byte, 0x50, because the high bytes are
-0x0000C2 on every rewound PC; Thumb-1 has no SP-relative `strb`, so it is `movs r2, #0x50; add r1, sp, #24; strb r2,
-[r1]` (r1 is dead after the acknowledge), one instruction more than a word store from a fourth reserved register
-would take; r11 stays free for `common_mode_rows`. N = 0: asleep 20,
-rewind 25, elsewhere 23 cycles in `test_irq3_afe` (V-s 24, 27, 27). The exposure of exception 19 has two values, one per
+tail jump delays the start. The handler therefore keeps its three constants in r8-r10 (V-t2 and V-t3, #275, decisions
+of 2026-12-12): r8 = 0x40001050, r9 = `rom_irq3_line_done` + 1, r10 = -0xC250. r8 is the AFE block base 0x34 below the
+status register, so the acknowledge is `ldrh r1, [r0, #0x34]` / `strh r1, [r0, #0x34]`, the same bus access with the
+same encoding size and cycles as at offset 0, and the low byte of r0 is already the 0x50 the rewind stores. The handler
+is `mov r0, r8`, the acknowledge (`ldrh`, `movs #0x80`, `orrs`, `strh`), `ldr r3, [sp, #24]; add r3, r10`, the two
+tests, the rewind store and `bx r9`: 30 bytes (V-s 44), no literal, no data read from flash. The first test (PC - 0xC250
+at most 10) branches past the store for asleep and the unread mask, the second (PC - 0xC24E at most 0x24) branches past
+it for every PC outside the loop; the rewind falls through to the store. The store writes only the low byte, because
+the high bytes are 0x0000C2 on every rewound PC; Thumb-1 has no SP-relative `strb`, so it is `add r1, sp, #24; strb r0,
+[r1]` (r1 is dead after the acknowledge). V-t2 had r8 = 0x40001084 and needed a third instruction, `movs r2, #0x50`,
+which cost 1 + ws cycles of start on the rewind path. `reset_handler` loads the constants after the vendor's post-NVIC
+stores, immediately before `bl mode_loop` (`adr r0`, `ldm r0, {r0-r2}`, three `mov`, from a 3-word table after the
+start-up tables), so everything up to `rom_nvic_init` is the start-up of V-s instruction for instruction: the reset
+takes 30 cycles to `rom_timer_load` again (V-t2 loaded them right after the first MMIO write, +7 cycles there, which
+broke G-BOOT-4's "nothing runs before `rom_timer_load` that the vendor does not run there"). This is safe because IRQ3
+needs a conversion, and the first conversion starts in the ROM scan code of frame 1, after `rom_frame_start`;
+`test_accept.BootOrder` checks it in every scenario of `wait_scenarios` and `quiet_scenarios` at `word` N = 0, N = 2 b1
+p1 and `uniform` ws 1.0: `mode_loop` is entered before the first exception 19 entry, and r8-r10 hold the constants
+there (first entry at about 28.9 ms, about 21700 cycles after the load). N = 0: asleep 20,
+rewind 24, elsewhere 23 cycles in `test_irq3_afe` (V-s 24, 27, 27; V-t2 rewind 25). The exposure of exception 19 has two values, one per
 path (`driver`, 500 ms): 5/7 at N = 0, 9/13 at `word` N = 1 b1 p1 and 13/19 at N = 2 (V-s 8/9, 13/15, 18/21); the lower
 value equals the vendor's 5/9/13, the higher one is above it. Jakub's grant allows that only with no lost wake-up and
 no corner in which the handler is longer than the vendor's, so `Exposure` pins the values and checks the limit for
@@ -1163,15 +1171,18 @@ three `mov`; r12 and lr are scratch for the caller, which does not keep a value 
 beats and the 32-byte frame stay as they were. A shorter save of r11 alone would take 8 cycles and 4 data beats off
 each call and move the fitted F1 residual. Checked on the 480 random and 195 targeted F1 inputs and 1500 more random
 maps: the single-call cycles of `common_mode_rows` and `noise_stat_cm` are equal per input to V-s, the RAM is equal
-except the stacked return address of the test call, so the F1 residual against the vendor is unchanged. Whether the
+except the stacked return address of the test call (with r8-r10 preset to 0; preset to the handler constants,
+V-s saves those into its frame where ours saves r11, so the saved slots differ too), so the F1 residual against the
+vendor is unchanged. Whether the
 ROM writes r8-r10 anywhere IRQ3 can be taken is a reviewer item (the ROM is outside the clean room).
 
-Layout against V-s: `irq3_afe` shrank to 32 bytes and `reset_handler` grew to 420, so the size-ordered placement moved
-`reset_handler` by -824 (before `tracker`), `tracker` and `irq4_i2c` by +420, `publish` to `raised_map_counter` by +16,
-`int_level` by +1552, `cb_div` by -1616, `irq_spin` by +2036, `irq3_afe` by +112, `irq1_tick` by -44, `irq2_gpio` by -8
-and `cb_mod` to `__aeabi_uidivmod` by +8. Each address mod 4 is kept, so the `word` timing is the same; the address mod
-16 changed for `tracker`, `irq4_i2c`, `reset_handler`, `irq_spin`, `irq1_tick`, `irq2_gpio`, `cb_mod`,
-`hardfault_handler` and the three `__aeabi_*` entries, so the `line` corners may differ there.
+Layout against V-s (V-t3): `irq3_afe` shrank to 30 bytes and `reset_handler` grew to 424, so the size-ordered placement
+moved `reset_handler` by -824 (before `tracker`), `tracker` and `irq4_i2c` by +424, `__aeabi_idiv` by -3660 (after
+`irq4_i2c`), `irq_spin` to `raised_map_counter` by +32, `int_level` by +1552, `irq3_afe` by +112, `cb_div` and `cb_mod`
+by +24, `hardfault_handler` by +24, `irq1_tick` by -44, `irq2_gpio` by -8 and `__aeabi_uidiv`, `__aeabi_uidivmod` by
++16. Each address mod 4 is kept, so the `word` timing is the same; the address mod 16 changed for `tracker`,
+`irq4_i2c`, `reset_handler`, `__aeabi_idiv`, `cb_div`, `cb_mod`, `hardfault_handler`, `irq1_tick` and `irq2_gpio`, so
+the `line` corners may differ there.
 
 First vendor runs of `GATE_MAIN_SCAN` (2026-12-10, reviewer, numbers only; 38 pairs: every `word` corner at N > 0 in
 `three`, `palm` and `driver`, `three` at N = 0 and `line` 8, `palm` at `line` 16, three of `touch` and `idle`, eight
