@@ -190,7 +190,7 @@ read_vendor() {
 		return 1
 		;;
 	2)
-		log "cannot write the vendor partition's Bluetooth files into $1"
+		log "cannot copy the vendor partition's Bluetooth files into $1"
 		return 1
 		;;
 	esac
@@ -319,8 +319,7 @@ provide() {
 
 start() {
 	mkdir -p "$RUN"
-	[ -e "$STATE" ] && return 0
-	echo pending > "$STATE"
+	(set -C; echo pending > "$STATE") 2>/dev/null || return 0
 	if [ "$BACKGROUND" = yes ]; then
 		provide < /dev/null > /dev/null 2>&1 &
 	else

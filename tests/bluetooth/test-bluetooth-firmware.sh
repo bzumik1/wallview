@@ -11,7 +11,7 @@ FAILED=0
 CURRENT=
 if [ -n "$TEST_BUSYBOX" ]; then
 	APPLETS=$(mktemp -d)
-	for applet in od dd awk head sha256sum losetup mount umount mountpoint fsync; do
+	for applet in od dd awk head sha256sum losetup mount umount mountpoint fsync readlink timeout; do
 		busybox --list | grep -qx "$applet" && ln -s "$(command -v busybox)" "$APPLETS/$applet"
 	done
 	PATH=$APPLETS:$PATH
@@ -469,6 +469,24 @@ if used fsync; then
 fi
 teardown
 
+setup "an interrupted copy that cannot be renamed is used where it is"
+vendor_files
+vendor_image
+start
+mv "$WALLVIEW_BTFW_STORE" "$WALLVIEW_BTFW_STORE.new"
+rm -rf "$WORK/firmware/rtl_bt" "$WORK/run/bluetooth-firmware" "$WORK/vendor.img"
+: > "$WORK/driver/unbind"
+: > "$WORK/driver/bind"
+mount --bind "$WORK/data/wallview" "$WORK/data/wallview"
+mount -o remount,bind,ro "$WORK/data/wallview"
+start
+umount "$WORK/data/wallview"
+logged "using $WALLVIEW_BTFW_STORE.new" || fail "not logged"
+installed_from_vendor || fail "not installed"
+reprobed || fail "not probed again"
+[ "$(state)" = "$WALLVIEW_BTFW_STORE.new" ] || fail "state $(state)"
+teardown
+
 setup "a loop device attached by a losetup that then fails is detached"
 vendor_files
 vendor_image
@@ -490,7 +508,7 @@ mkdir -p "$WORK/run/bluetooth-firmware.stage"
 mount -t tmpfs -o ro tmpfs "$WORK/run/bluetooth-firmware.stage"
 start
 umount "$WORK/run/bluetooth-firmware.stage"
-logged "cannot write the vendor partition's Bluetooth files" || fail "not logged"
+logged "cannot copy the vendor partition's Bluetooth files" || fail "not logged"
 logged "missing on the vendor partition" && fail "reported as missing on the vendor partition"
 nothing_installed || fail "installed"
 [ "$(state)" = none ] || fail "state $(state)"
@@ -523,7 +541,7 @@ vendor_image
 export WALLVIEW_BTFW_BACKGROUND=yes
 start
 polls=0
-until logged "probed again" || [ "$polls" -ge 100 ]; do
+until { [ "$(state)" != pending ] && logged "probed again"; } || [ "$polls" -ge 300 ]; do
 	sleep 0.1
 	polls=$((polls + 1))
 done
