@@ -268,7 +268,7 @@ Goal: HA discovers and adds the panel as an ESPHome device by itself; no MQTT br
 | Proximity | binary sensor | IR, range from a few to tens of cm, detects a hand, not a person in the room |
 | Backlight | light with brightness | |
 | Display | switch | |
-| Screensaver | switch + mode select (photos, clock, black) + delay | see phase 4 |
+| Screensaver | mode select (Off, Black, Clock) + delay + Wake on presence switch | photos stay in the dashboard; see phase 4 and [panel-ui.md](../panel-ui.md#display-off-screensaver-and-night) |
 | Displayed dashboard | select / text | central management of multiple panels |
 | Reload dashboard | button | page reload, instant |
 | Restart kiosk | button | restart Cog, frees memory, a few seconds |

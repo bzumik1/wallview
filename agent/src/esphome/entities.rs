@@ -15,6 +15,7 @@ use crate::incidents::{self, Reading, Sensor as IncidentSensor};
 use crate::media::{self, State as MediaState};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
+use crate::screensaver::{self, Change, MAXIMUM_DELAY, MINIMUM_DELAY};
 use crate::settings::{self, LightCommand, Setting};
 use crate::tokens::ApiLink;
 use crate::os_release;
@@ -79,6 +80,10 @@ pub const SPEAKER: u32 = 52;
 pub const SPEAKER_TUNING: u32 = 53;
 pub const FOLLOW_UP: u32 = 54;
 pub const MICROPHONE_MUTE: u32 = 57;
+pub const SCREENSAVER: u32 = 58;
+pub const SCREENSAVER_DELAY: u32 = 59;
+pub const WAKE_ON_PRESENCE: u32 = 60;
+pub const SCREEN: u32 = 61;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -247,6 +252,7 @@ pub fn list(device: &Device) -> Vec<Encoded> {
             ..Default::default()
         },
     ));
+    messages.extend(screensaver_entities());
     messages.extend(voice_entities());
     messages.push(media_player_entity());
     for sensor in &SENSORS {
@@ -569,6 +575,100 @@ pub fn handle_update(device: &Device, data: &[u8]) {
     }
 }
 
+fn screensaver_entities() -> Vec<Encoded> {
+    vec![
+        encode(
+            message_type::LIST_ENTITIES_SELECT,
+            ListEntitiesSelectResponse {
+                object_id: "screensaver".into(),
+                key: SCREENSAVER,
+                name: "Screensaver".into(),
+                icon: "mdi:power-sleep".into(),
+                options: screensaver::Mode::ALL.iter().map(|mode| mode.label().to_string()).collect(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_NUMBER,
+            ListEntitiesNumberResponse {
+                object_id: "screensaver_delay".into(),
+                key: SCREENSAVER_DELAY,
+                name: "Screensaver delay".into(),
+                icon: "mdi:timer-outline".into(),
+                min_value: MINIMUM_DELAY as f32,
+                max_value: MAXIMUM_DELAY as f32,
+                step: 1.0,
+                unit_of_measurement: "s".into(),
+                device_class: "duration".into(),
+                mode: NumberMode::Box as i32,
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "wake_on_presence".into(),
+                key: WAKE_ON_PRESENCE,
+                name: "Wake on presence".into(),
+                icon: "mdi:hand-wave".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: "screen".into(),
+                key: SCREEN,
+                name: "Screen".into(),
+                icon: "mdi:monitor".into(),
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ),
+    ]
+}
+
+pub fn screensaver_states(device: &Device) -> Vec<Encoded> {
+    let settings = device.screensaver.settings();
+    let screen = device.screensaver.screen();
+    vec![
+        encode(
+            message_type::SELECT_STATE,
+            SelectStateResponse { key: SCREENSAVER, state: settings.mode.label().into(), missing_state: false, ..Default::default() },
+        ),
+        encode(
+            message_type::NUMBER_STATE,
+            NumberStateResponse { key: SCREENSAVER_DELAY, state: settings.delay as f32, missing_state: false, ..Default::default() },
+        ),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: WAKE_ON_PRESENCE, state: settings.wake_on_presence, ..Default::default() }),
+        encode(
+            message_type::TEXT_SENSOR_STATE,
+            TextSensorStateResponse { key: SCREEN, state: screen.unwrap_or_default().into(), missing_state: screen.is_none(), ..Default::default() },
+        ),
+    ]
+}
+
+fn screensaver_change(keyed: bool, change: Result<Change, &'static str>) -> Result<Change, &'static str> {
+    if keyed {
+        change
+    } else {
+        Err("no API key is provisioned")
+    }
+}
+
+fn change_screensaver(device: &Device, keyed: bool, change: Result<Change, &'static str>) {
+    match screensaver_change(keyed, change) {
+        Ok(change) => device.screensaver.set(change),
+        Err(reason) => {
+            crate::log_notice!("screensaver: a setting from Home Assistant was refused: {reason}");
+            device.screensaver.refused();
+        }
+    }
+}
+
 fn voice_entities() -> Vec<Encoded> {
     vec![
         encode(
@@ -781,7 +881,7 @@ pub fn display_state(device: &Device) -> Encoded {
         LightStateResponse {
             key: DISPLAY,
             state: device.backlight_on(),
-            brightness: device.brightness() as f32 / max,
+            brightness: device.shown_brightness() as f32 / max,
             color_mode: ColorMode::Brightness as i32,
             effect: device.brightness_control.effect().into(),
             ..Default::default()
@@ -902,7 +1002,7 @@ pub fn bluetooth_proxy_state(device: &Device) -> Encoded {
 }
 
 fn display_brightness_state(device: &Device) -> Encoded {
-    let percent = percent_of_duty(device.brightness(), device.max_brightness());
+    let percent = percent_of_duty(device.shown_brightness(), device.max_brightness());
     encode(
         message_type::NUMBER_STATE,
         NumberStateResponse { key: DISPLAY_BRIGHTNESS, state: percent as f32, missing_state: false, ..Default::default() },
@@ -929,6 +1029,7 @@ pub fn all_states(device: &Device) -> Vec<Encoded> {
     let mut states = brightness_states(device);
     states.extend([url_state(device), bluetooth_proxy_state(device)]);
     states.push(presence_sensitivity_state(device));
+    states.extend(screensaver_states(device));
     states.extend(radio_states(device));
     states.extend(voice_states(device));
     if let Some((_, presence)) = presence_state(device) {
@@ -946,6 +1047,7 @@ fn light_command(command: LightCommandRequest, max_brightness: u32) -> LightComm
         effect: command.has_effect.then_some(command.effect),
         brightness: command.has_brightness.then_some(duty),
         on: command.has_state.then_some(command.state),
+        transition: command.has_transition_length,
     }
 }
 
@@ -973,10 +1075,15 @@ pub fn handle_button(device: &Device, data: &[u8]) {
     }
 }
 
-pub fn handle_select(device: &Device, data: &[u8]) {
+pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
     let Ok(command) = SelectCommandRequest::decode(data) else {
         return;
     };
+    if command.key == SCREENSAVER {
+        let mode = screensaver::Mode::from_label(&command.state).ok_or("an unknown screensaver option");
+        change_screensaver(device, keyed, mode.map(Change::Mode));
+        return;
+    }
     if command.key == RADIO_MODE {
         if let Some(mode) = Mode::from_label(&command.state) {
             device.radio.set_mode(mode);
@@ -1010,10 +1117,14 @@ fn number_setting(key: u32, state: f32) -> Option<Setting> {
     }
 }
 
-pub fn handle_switch(device: &Device, data: &[u8]) {
+pub fn handle_switch(device: &Device, data: &[u8], keyed: bool) {
     let Ok(command) = SwitchCommandRequest::decode(data) else {
         return;
     };
+    if command.key == WAKE_ON_PRESENCE {
+        change_screensaver(device, keyed, Ok(Change::WakeOnPresence(command.state)));
+        return;
+    }
     if let Some(setting) = switch_setting(command.key, command.state) {
         settings::apply(device, setting, Phase::Set);
         return;
@@ -1031,8 +1142,12 @@ pub fn handle_switch(device: &Device, data: &[u8]) {
     }
 }
 
-pub fn handle_number(device: &Device, data: &[u8]) -> Option<Encoded> {
+pub fn handle_number(device: &Device, data: &[u8], keyed: bool) -> Option<Encoded> {
     let command = NumberCommandRequest::decode(data).ok()?;
+    if command.key == SCREENSAVER_DELAY {
+        change_screensaver(device, keyed, screensaver::delay_from(command.state).map(Change::Delay));
+        return None;
+    }
     if !command.state.is_finite() {
         return None;
     }
@@ -1111,14 +1226,14 @@ mod tests {
             (json!({"control": "microphone_mute", "value": false}), switch_setting(MICROPHONE_MUTE, false)),
             (json!({"control": "voice_mode", "value": "off"}), select_setting(VOICE_ASSISTANT, voice::Mode::Off.label())),
             (json!({"control": "voice_mode", "value": "button"}), select_setting(VOICE_ASSISTANT, voice::Mode::Button.label())),
-            (json!({"control": "display_off"}), light_command(off.clone(), 1666).settings().first().copied()),
+            (json!({"control": "display_off"}), light_command(off.clone(), 1666).settings(true).first().copied()),
         ];
         for (message, home_assistant) in cases {
             let panel = control_centre::parse(&message).map(|command| command.setting).ok();
             assert!(panel.is_some(), "{message}");
             assert_eq!(panel, home_assistant, "{message}");
         }
-        assert_eq!(light_command(off, 1666).settings().len(), 1);
+        assert_eq!(light_command(off, 1666).settings(true).len(), 1);
     }
 
     #[test]
@@ -1136,6 +1251,36 @@ mod tests {
     }
 
     #[test]
+    fn the_screensaver_settings_are_config_entities_and_the_screen_a_diagnostic_one() {
+        let entities = screensaver_entities();
+        let select = entities.iter().find_map(|(kind, bytes)| (*kind == message_type::LIST_ENTITIES_SELECT).then(|| ListEntitiesSelectResponse::decode(bytes.as_slice()).unwrap())).unwrap();
+        assert_eq!((select.object_id.as_str(), select.name.as_str(), select.key), ("screensaver", "Screensaver", SCREENSAVER));
+        assert_eq!(select.options, ["Off", "Black", "Clock"]);
+        assert_eq!(select.entity_category, EntityCategory::Config as i32);
+        let delay = entities.iter().find_map(|(kind, bytes)| (*kind == message_type::LIST_ENTITIES_NUMBER).then(|| ListEntitiesNumberResponse::decode(bytes.as_slice()).unwrap())).unwrap();
+        assert_eq!((delay.object_id.as_str(), delay.min_value, delay.max_value, delay.step, delay.unit_of_measurement.as_str()), ("screensaver_delay", 30.0, 3600.0, 1.0, "s"));
+        assert_eq!(delay.entity_category, EntityCategory::Config as i32);
+        let wake = entities.iter().find_map(|(kind, bytes)| (*kind == message_type::LIST_ENTITIES_SWITCH).then(|| ListEntitiesSwitchResponse::decode(bytes.as_slice()).unwrap())).unwrap();
+        assert_eq!((wake.object_id.as_str(), wake.name.as_str(), wake.entity_category), ("wake_on_presence", "Wake on presence", EntityCategory::Config as i32));
+        let screen = entities.iter().find_map(|(kind, bytes)| (*kind == message_type::LIST_ENTITIES_TEXT_SENSOR).then(|| ListEntitiesTextSensorResponse::decode(bytes.as_slice()).unwrap())).unwrap();
+        assert_eq!((screen.object_id.as_str(), screen.name.as_str(), screen.entity_category), ("screen", "Screen", EntityCategory::Diagnostic as i32));
+        let keys = [SCREENSAVER, SCREENSAVER_DELAY, WAKE_ON_PRESENCE, SCREEN];
+        let others = [DISPLAY, MICROPHONE_MUTE, FOLLOW_UP, PRESENCE_SENSITIVITY, VOICE_ASSISTANT, 55, 56];
+        assert!(keys.iter().all(|key| !others.contains(key)));
+    }
+
+    #[test]
+    fn screensaver_settings_need_an_api_key_and_valid_values() {
+        assert_eq!(screensaver_change(true, Ok(Change::Delay(30))), Ok(Change::Delay(30)));
+        assert_eq!(screensaver_change(false, Ok(Change::Delay(30))), Err("no API key is provisioned"));
+        assert_eq!(screensaver_change(false, Ok(Change::WakeOnPresence(false))), Err("no API key is provisioned"));
+        assert_eq!(screensaver_change(true, screensaver::delay_from(29.0).map(Change::Delay)), Err("a delay that is not 30 to 3600 s"));
+        assert_eq!(screensaver_change(true, screensaver::delay_from(f32::NAN).map(Change::Delay)), Err("a delay that is not a number"));
+        assert_eq!(screensaver::Mode::from_label("Photos"), None);
+        assert_eq!(screensaver::Mode::from_label("Black").map(Change::Mode), Some(Change::Mode(screensaver::Mode::Black)));
+    }
+
+    #[test]
     fn reads_only_the_parts_that_a_light_command_holds() {
         let full = LightCommandRequest {
             has_state: true,
@@ -1146,7 +1291,7 @@ mod tests {
             effect: "Manual".into(),
             ..Default::default()
         };
-        assert_eq!(light_command(full, 1666), LightCommand { effect: Some("Manual".into()), brightness: Some(833), on: Some(true) });
+        assert_eq!(light_command(full, 1666), LightCommand { effect: Some("Manual".into()), brightness: Some(833), on: Some(true), ..Default::default() });
         let off = LightCommandRequest { has_state: true, brightness: 0.5, effect: "Auto".into(), ..Default::default() };
         assert_eq!(light_command(off, 1666), LightCommand { on: Some(false), ..Default::default() });
     }

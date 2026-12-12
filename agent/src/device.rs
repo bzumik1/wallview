@@ -13,6 +13,7 @@ use crate::kiosk::{self, Restart, Running};
 use crate::brightness::{Backlight, Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
+use crate::screensaver::{Screensaver, Sleep};
 use crate::storage::write_durably;
 use crate::tokens::{self, ApiLink, Tokens};
 use crate::update::Update;
@@ -80,6 +81,7 @@ pub struct Device {
     pub brightness_control: Brightness,
     pub presence: Presence,
     pub dark_room: DarkRoom,
+    pub screensaver: Screensaver,
     pub voice: Voice,
     pub media: Media,
     pub update: Update,
@@ -148,6 +150,7 @@ impl Device {
             brightness_control: Brightness::load(),
             presence: Presence::load(),
             dark_room: DarkRoom::default(),
+            screensaver: Screensaver::load(read(Path::new(BACKLIGHT).join("bl_power")).as_deref() != Some(BL_POWER_OFF)),
             voice: Voice::load(),
             media: Media::new(),
             update: Update::load(),
@@ -198,14 +201,14 @@ impl Device {
     }
 
     pub fn identify(&self) {
-        let on = self.backlight_on();
+        self.screensaver.identify(self);
         for _ in 0..3 {
             write_backlight(false);
             std::thread::sleep(std::time::Duration::from_millis(400));
             write_backlight(true);
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
-        write_backlight(on);
+        self.screensaver.enforce_backlight(self);
     }
 
     pub fn restart_kiosk(&self) {
@@ -291,6 +294,14 @@ impl Device {
             max_brightness: self.max_brightness(),
             curve: self.backlight_curve(),
         }
+    }
+
+    pub fn shown_brightness(&self) -> u32 {
+        self.brightness_control.shown_duty(&self.backlight())
+    }
+
+    pub fn display_awake(&self) -> bool {
+        self.backlight_on() && self.screensaver.sleep() == Sleep::None
     }
 
     pub fn turn_display_off(&self) {

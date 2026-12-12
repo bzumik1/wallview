@@ -832,7 +832,7 @@ impl Worker {
 
     fn announce(&mut self, now: Instant, request: &VoiceAssistantAnnounceRequest) -> Vec<Action> {
         crate::log_info!("voice: announcement{}", if request.preannounce_media_id.is_empty() { "" } else { " with the chime" });
-        self.device.set_backlight(true);
+        self.device.screensaver.display_on(&self.device);
         if self.playback_chime {
             self.pending_chime = true;
         }
@@ -942,7 +942,7 @@ impl Worker {
     }
 
     fn ring(&mut self) {
-        self.device.set_backlight(true);
+        self.device.screensaver.display_on(&self.device);
         if self.playback_answer || self.pipeline.announcing() {
             self.pending_chime = true;
         } else {
@@ -1111,7 +1111,7 @@ impl Worker {
                 Ok(())
             }
             Action::WakeDisplay => {
-                self.device.set_backlight(true);
+                self.device.screensaver.display_on(&self.device);
                 Ok(())
             }
         }

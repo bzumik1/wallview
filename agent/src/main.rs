@@ -26,6 +26,7 @@ mod presence;
 mod push;
 mod radio;
 mod redact;
+mod screensaver;
 mod settings;
 mod storage;
 mod tokens;
@@ -76,6 +77,7 @@ fn main() {
         storage::remove_leftovers();
     }
     thread::spawn(browser_grant::run);
+    device.screensaver.resume_after_the_clock(&device);
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {
@@ -95,6 +97,8 @@ fn main() {
     thread::spawn(move || presence::run(presence_device));
     let dark_room_device = device.clone();
     thread::spawn(move || dark_room::run(dark_room_device));
+    let screensaver_device = device.clone();
+    thread::spawn(move || screensaver::run(screensaver_device));
     start_improv_when_needed(device.clone());
     let update = device.update.clone();
     thread::spawn(move || update::run(update));

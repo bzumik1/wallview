@@ -1,5 +1,7 @@
 use std::fs;
+use std::io;
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -9,6 +11,7 @@ use crate::device::Device;
 use crate::storage;
 
 const SETTINGS_FILE: &str = "/data/wallview/brightness";
+const WAKE_DUTY_FILE: &str = "/run/wallview/screensaver-wake-duty";
 const TICK: Duration = Duration::from_millis(50);
 const SAMPLE_TICKS: u32 = 10;
 const IDLE: Duration = Duration::from_millis(500);
@@ -259,10 +262,14 @@ struct State {
     requested: Option<Level>,
     adjustment: f64,
     drag: Option<Drag>,
+    dimmed: Option<Backlight>,
 }
 
 impl State {
     fn set_auto(&mut self, auto: bool) {
+        if let Some(dimmed) = self.dimmed.filter(|_| !auto) {
+            self.dimmed = Some(Backlight { duty: self.automatic_duty(&dimmed).unwrap_or(dimmed.duty), ..dimmed });
+        }
         self.clear_adjustment();
         self.settings.auto = auto;
         if !auto {
@@ -344,6 +351,7 @@ impl State {
     }
 
     fn request(&mut self, level: Level, phase: Phase, backlight: &Backlight, now: Instant) -> Option<u32> {
+        let backlight = &self.dimmed.unwrap_or(*backlight);
         if phase != Phase::Set && !backlight.on {
             return None;
         }
@@ -421,9 +429,52 @@ impl State {
         }
     }
 
+    fn clock_duty(&self, backlight: &Backlight) -> u32 {
+        duty_of_percent(self.settings.minimum.min(self.settings.maximum), backlight.max_brightness)
+    }
+
+    fn dim(&mut self, backlight: &Backlight) -> u32 {
+        self.drag = None;
+        self.dimmed.get_or_insert(Backlight { on: true, ..*backlight });
+        self.clock_duty(backlight)
+    }
+
+    fn held_clock(&self, backlight: &Backlight) -> Option<u32> {
+        self.dimmed.map(|_| self.clock_duty(backlight)).filter(|duty| *duty != backlight.duty)
+    }
+
+    fn unless_dimmed(&mut self, duty: u32) -> Option<u32> {
+        match &mut self.dimmed {
+            Some(dimmed) => {
+                dimmed.duty = duty;
+                None
+            }
+            None => Some(duty),
+        }
+    }
+
+    fn automatic_duty(&self, backlight: &Backlight) -> Option<u32> {
+        self.goal(self.followed, backlight).filter(|_| self.settings.auto).map(|goal| self.limited_duty(goal, backlight))
+    }
+
+    fn wake_duty(&self) -> Option<u32> {
+        self.dimmed.map(|dimmed| self.automatic_duty(&dimmed).unwrap_or(dimmed.duty))
+    }
+
+    fn restored(&mut self, backlight: &Backlight) -> Option<u32> {
+        let dimmed = self.dimmed.take();
+        self.automatic_duty(backlight).or(dimmed.map(|dimmed| dimmed.duty))
+    }
+
+    fn remember_wake_duty(&self) {
+        if let Err(error) = write_wake_duty(Path::new(WAKE_DUTY_FILE), self.dimmed.map(|dimmed| dimmed.duty)) {
+            crate::log_notice!("brightness: cannot keep the brightness to wake to in {WAKE_DUTY_FILE}: {error}");
+        }
+    }
+
     fn ramp(&mut self, backlight: &Backlight, now: Instant) -> Option<u32> {
         self.end_silent_drag(now);
-        if !self.settings.auto || self.drag.is_some() {
+        if !self.settings.auto || self.drag.is_some() || self.dimmed.is_some() {
             return None;
         }
         let goal = self.limited(self.goal(self.followed, backlight)?, backlight.curve);
@@ -503,6 +554,9 @@ impl Brightness {
         let before = state.settings;
         change(&mut state);
         let changed = state.settings != before;
+        if state.dimmed.is_some() {
+            state.remember_wake_duty();
+        }
         drop(state);
         if changed {
             self.persist();
@@ -519,6 +573,9 @@ impl Brightness {
         let before = state.settings;
         state.set_auto(auto);
         let changed = state.settings != before;
+        if state.dimmed.is_some() {
+            state.remember_wake_duty();
+        }
         drop(state);
         self.changed();
         changed || self.unsaved()
@@ -556,9 +613,63 @@ impl Brightness {
         let Some(duty) = state.request(level, phase, &device.backlight(), Instant::now()) else {
             return;
         };
+        match state.unless_dimmed(duty) {
+            Some(duty) => device.write_brightness(duty),
+            None => state.remember_wake_duty(),
+        }
+        drop(state);
+        self.changed();
+    }
+
+    pub fn dim(&self, device: &Device) {
+        let mut state = self.lock();
+        let duty = state.dim(&device.backlight());
+        state.remember_wake_duty();
         device.write_brightness(duty);
         drop(state);
         self.changed();
+    }
+
+    pub fn restore(&self, device: &Device) {
+        let mut state = self.lock();
+        let dimmed = state.dimmed.is_some();
+        if let Some(duty) = state.restored(&device.backlight()) {
+            device.write_brightness(duty);
+        }
+        if dimmed {
+            state.remember_wake_duty();
+        }
+        drop(state);
+        self.changed();
+    }
+
+    pub fn shown_duty(&self, backlight: &Backlight) -> u32 {
+        self.lock().wake_duty().unwrap_or(backlight.duty)
+    }
+
+    pub fn take_wake_duty(&self) -> Option<Option<u32>> {
+        let duty = read_wake_duty(Path::new(WAKE_DUTY_FILE))?;
+        let state = self.lock();
+        if state.dimmed.is_some() {
+            return None;
+        }
+        state.remember_wake_duty();
+        Some(duty)
+    }
+}
+
+fn write_wake_duty(path: &Path, duty: Option<u32>) -> io::Result<()> {
+    match duty {
+        Some(duty) => storage::write_durably(path, format!("{duty}\n").as_bytes()),
+        None => fs::remove_file(path).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }),
+    }
+}
+
+fn read_wake_duty(path: &Path) -> Option<Option<u32>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Some(text.trim().parse::<u32>().ok()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(None),
     }
 }
 
@@ -572,6 +683,11 @@ pub fn run(device: Device) {
     let mut ramping = false;
     let mut steps = 0;
     loop {
+        let state = brightness.lock();
+        if let Some(duty) = state.held_clock(&device.backlight()) {
+            device.write_brightness(duty);
+        }
+        drop(state);
         let State { settings, followed, .. } = *brightness.lock();
         if !settings.auto {
             ramping = false;
@@ -739,8 +855,22 @@ mod tests {
 
         fn request(&mut self, level: Level, phase: Phase) -> bool {
             let duty = self.state.request(level, phase, &self.backlight, self.now);
-            self.backlight.duty = duty.unwrap_or(self.backlight.duty);
+            if let Some(shown) = duty.and_then(|duty| self.state.unless_dimmed(duty)) {
+                self.backlight.duty = shown;
+            }
             duty.is_some()
+        }
+
+        fn dim(&mut self) -> u32 {
+            self.backlight.duty = self.state.dim(&self.backlight);
+            self.shown()
+        }
+
+        fn restore(&mut self) -> u32 {
+            if let Some(duty) = self.state.restored(&self.backlight) {
+                self.backlight.duty = duty;
+            }
+            self.shown()
         }
 
         fn set(&mut self, percent: u32) -> bool {
@@ -1067,6 +1197,100 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_shows_the_auto_minimum_held_against_the_room_and_wakes_at_plain_auto_at_once() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        assert_eq!(panel.dim(), 10);
+        panel.room(70);
+        assert!(!panel.step());
+        assert_eq!(panel.shown(), 10);
+        assert_eq!(panel.restore(), 70);
+        assert!(!panel.step());
+    }
+
+    #[test]
+    fn the_clock_dims_a_fixed_brightness_and_the_wake_brings_it_back() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.state.set_auto(false);
+        panel.set(60);
+        assert_eq!(panel.dim(), 10);
+        assert_eq!(panel.dim(), 10);
+        assert_eq!(panel.restore(), 60);
+        assert_eq!(panel.restore(), 60);
+    }
+
+    #[test]
+    fn a_brightness_set_while_the_clock_shows_waits_for_the_wake() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.state.set_auto(false);
+        panel.set(60);
+        panel.dim();
+        assert!(panel.set(40));
+        assert_eq!(panel.shown(), 10);
+        assert_eq!(panel.restore(), 40);
+        let mut automatic = Panel::new(10, 80, Curve::Linear, 50);
+        automatic.dim();
+        assert!(automatic.set(70));
+        assert_eq!(automatic.reads(), (10, "Auto (adjusted)"));
+        assert_eq!(automatic.restore(), 70);
+    }
+
+    #[test]
+    fn auto_turned_off_while_the_clock_shows_keeps_the_automatic_brightness_of_that_moment() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.dim();
+        panel.room(70);
+        panel.state.set_auto(false);
+        panel.room(20);
+        assert_eq!(panel.restore(), 70);
+        let mut fixed = Panel::new(10, 80, Curve::Linear, 50);
+        fixed.state.set_auto(false);
+        fixed.dim();
+        fixed.state.set_auto(false);
+        assert_eq!(fixed.restore(), 50);
+    }
+
+    #[test]
+    fn during_the_clock_home_assistant_sees_the_brightness_the_panel_will_wake_to() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.state.set_auto(false);
+        panel.set(60);
+        assert_eq!(panel.state.wake_duty(), None);
+        panel.dim();
+        assert_eq!(panel.state.wake_duty(), Some(duty_of_percent(60, MAX)));
+        panel.set(40);
+        assert_eq!(panel.state.wake_duty(), Some(duty_of_percent(40, MAX)));
+        let mut automatic = Panel::new(10, 80, Curve::Linear, 50);
+        automatic.dim();
+        automatic.room(70);
+        assert_eq!(automatic.state.wake_duty(), Some(duty_of_percent(70, MAX)));
+    }
+
+    #[test]
+    fn the_clock_follows_a_new_auto_minimum() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.dim();
+        assert_eq!(panel.state.held_clock(&panel.backlight), None);
+        panel.state.set_minimum(20);
+        assert_eq!(panel.state.held_clock(&panel.backlight), Some(duty_of_percent(20, MAX)));
+        panel.backlight.duty = duty_of_percent(3, MAX);
+        panel.state.set_minimum(90);
+        assert_eq!(panel.state.held_clock(&panel.backlight), Some(duty_of_percent(90, MAX)));
+        panel.restore();
+        assert_eq!(panel.state.held_clock(&panel.backlight), None);
+    }
+
+    #[test]
+    fn a_wake_from_black_jumps_to_plain_auto_without_a_ramp() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 30);
+        panel.backlight.on = false;
+        panel.room(70);
+        assert_eq!(panel.restore(), 70);
+        let mut fixed = Panel::new(10, 80, Curve::Linear, 30);
+        fixed.state.set_auto(false);
+        assert_eq!(fixed.restore(), 30);
+    }
+
+    #[test]
     fn a_brightness_with_auto_off_is_fixed() {
         let mut panel = Panel::new(20, 70, Curve::Linear, 30);
         panel.state.set_auto(false);
@@ -1322,5 +1546,29 @@ mod tests {
             brightness.clear_adjustment();
             assert_eq!((brightness.changes(), brightness.effect()), (1, "Auto"));
         }
+    }
+
+    #[test]
+    fn the_brightness_to_wake_to_is_replaced_whole_and_an_unreadable_file_still_counts() {
+        let directory = std::env::temp_dir().join(format!("wallview-wake-duty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("screensaver-wake-duty");
+        assert_eq!(read_wake_duty(&path), None);
+        write_wake_duty(&path, Some(666)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "666\n");
+        assert_eq!(read_wake_duty(&path), Some(Some(666)));
+        write_wake_duty(&path, Some(83)).unwrap();
+        assert_eq!(read_wake_duty(&path), Some(Some(83)));
+        let names: Vec<_> = fs::read_dir(&directory).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(names, ["screensaver-wake-duty"]);
+        for unreadable in [&b""[..], b"\n", b"garbage\n", b"-5\n", b"66 6\n", b"\xff\xfe\x00"] {
+            fs::write(&path, unreadable).unwrap();
+            assert_eq!(read_wake_duty(&path), Some(None), "{unreadable:?}");
+        }
+        write_wake_duty(&path, None).unwrap();
+        assert_eq!(read_wake_duty(&path), None);
+        write_wake_duty(&path, None).unwrap();
+        fs::remove_dir_all(&directory).unwrap();
     }
 }
