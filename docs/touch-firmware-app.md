@@ -1110,8 +1110,9 @@ of the frames check, one switch each at the top of `accept.py`:
   ms behind the end, is no permission: it raises neither the number of events allowed nor the lost wake-ups nor the
   longest latency from `wfi`. A lost wake-up after the end counts when its call began before the end, in both images.
 
-Not built yet: the host phase sweep for the lost wake-ups of `main_scan`, and the tick sweep in steps of one cycle around
-the end of the row work. Until then every lost wake-up fails as before.
+Not on this branch yet: the host phase sweep for the lost wake-ups of `main_scan` (`tools/touchfw/app/hostsweep.py`
+`gate` and `attribute`, PR #298 commit 9ab91ec9, `docs/touch-firmware-sweep.md`), and the tick sweep in steps of one
+cycle around the end of the row work. Until then every lost wake-up fails as before.
 
 Two corrections of the method, not relaxations, applied to both images alike (Opus expert, 2026-12-11,
 `opus/touchfw-q2-decision.md` section 1):
