@@ -41,10 +41,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tools/fetch-radio-firmware.sh
+          tools/fetch-radio-firmware.sh && fetched=0 || fetched=$?
           gh api -X DELETE installation/token
           for attempt in 1 2 3 4 5; do
-            gh api "repos/$GH_REPO" --silent 2>/dev/null || exit 0
+            if gh api "repos/$GH_REPO" --silent 2>&1 | grep -q 'HTTP 401'; then
+              exit "$fetched"
+            fi
             sleep 2
           done
           echo "the job token still works after revoking it" >&2
