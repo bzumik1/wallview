@@ -40,6 +40,7 @@ const REBOOT_HOLD_SECONDS: &str = "600";
 const TOOL_LIMIT: Duration = Duration::from_secs(10);
 const RESTART_GRACE: Duration = Duration::from_secs(120);
 const HOLD_RENEWAL: Duration = Duration::from_secs(120);
+const HOLD_LIMIT: Duration = Duration::from_secs(900);
 const ROUTER_PROVEN: bool = false;
 const THREAD_READY: bool = false;
 const MARKER_PROBES: usize = 3;
@@ -159,13 +160,14 @@ fn reboots_held() -> bool {
 struct RebootHold {
     held: bool,
     deadline: Option<String>,
+    taken: Instant,
     renewed: Instant,
 }
 
 impl RebootHold {
     fn take(update: &Update) -> Result<RebootHold, String> {
         FLASHING.store(true, Ordering::SeqCst);
-        let mut hold = RebootHold { held: false, deadline: None, renewed: Instant::now() };
+        let mut hold = RebootHold { held: false, deadline: None, taken: Instant::now(), renewed: Instant::now() };
         if RESTARTING.load(Ordering::SeqCst) {
             return Err("The panel is restarting: apply the radio mode when it is back.".into());
         }
@@ -188,6 +190,10 @@ impl RebootHold {
             return;
         }
         self.renewed = Instant::now();
+        if self.taken.elapsed() >= HOLD_LIMIT {
+            crate::log_warning!("radio: the restart hold is not renewed after {} s", HOLD_LIMIT.as_secs());
+            return;
+        }
         if self.deadline.as_ref().is_some_and(|deadline| fs::read_to_string(NO_REBOOT_FILE).ok().as_ref() != Some(deadline)) {
             return;
         }

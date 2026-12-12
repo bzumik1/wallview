@@ -20,6 +20,7 @@ const BLOCK_RETRIES: usize = 3;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const RUN_TIMEOUT: Duration = Duration::from_secs(2);
 const MENU_RETURN: Duration = Duration::from_secs(15);
+const CANCEL_GAP: Duration = Duration::from_millis(2500);
 const MENU_PROMPT: &[u8] = b"BL > ";
 const UPLOAD_BEGINS: &[u8] = b"begin upload";
 const VERSION_START: &[u8] = b"Bootloader v";
@@ -164,10 +165,21 @@ fn status_message(text: &[u8]) -> Option<Result<(), String>> {
     Some(Err(if message.is_empty() { "the bootloader aborted the upload".into() } else { format!("the bootloader aborted the upload: {message}") }))
 }
 
+fn cancel_until_menu(link: &mut dyn Link, received: &mut Vec<u8>) -> io::Result<()> {
+    let deadline = Instant::now() + MENU_RETURN;
+    while Instant::now() < deadline {
+        link.send(&[CAN, CAN, CAN])?;
+        let window = CANCEL_GAP.min(deadline.saturating_duration_since(Instant::now()));
+        if wait_for(link, received, window, |text| find(text, MENU_PROMPT).is_some())? {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn left_xmodem(link: &mut dyn Link, mut received: Vec<u8>, block: usize) -> io::Result<String> {
     if find(&received, MENU_PROMPT).is_none() {
-        link.send(&[CAN, CAN, CAN])?;
-        wait_for(link, &mut received, MENU_RETURN, |text| find(text, MENU_PROMPT).is_some())?;
+        cancel_until_menu(link, &mut received)?;
     }
     Ok(match status_message(&received) {
         Some(Err(message)) => message,
@@ -193,9 +205,7 @@ pub fn upload(link: &mut dyn Link, image: &[u8], progress: &mut dyn FnMut(u8)) -
             Reply::Ack => progress(((index + 1) * 100 / blocks) as u8),
             Reply::Left(received) => return Ok(Upload::Failed(left_xmodem(link, received, index + 1)?)),
             Reply::Refused | Reply::Silent => {
-                link.send(&[CAN, CAN, CAN])?;
-                let mut received = Vec::new();
-                wait_for(link, &mut received, MENU_RETURN, |text| find(text, MENU_PROMPT).is_some())?;
+                cancel_until_menu(link, &mut Vec::new())?;
                 return Ok(Upload::Failed(format!("block {} of {blocks} was not acknowledged", index + 1)));
             }
         }

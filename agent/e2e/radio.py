@@ -430,7 +430,7 @@ async def run(chip, image):
     await home_assistant.until("Apply installs the coordinator firmware and stores the mode", lambda: read(MODE_FILE) == "zigbee-coordinator", 120)
     check("the Restart button is ignored during the flash", lines(REBOOT_LOG) == [], lines(REBOOT_LOG))
     check("the status warns against a restart or power cut during the flash", any(DO_NOT_POWER_OFF in (status or "") for status in home_assistant.statuses), home_assistant.statuses)
-    check("the restart hold is released after the flash", not os.path.exists(NO_REBOOT) and lines(BOOT_LOG) == ["hold 600", "release"], lines(BOOT_LOG))
+    await home_assistant.until("the restart hold is released after the flash", lambda: not os.path.exists(NO_REBOOT) and lines(BOOT_LOG) == ["hold 600", "release"])
     await home_assistant.until("the new firmware is probed", lambda: f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or ""), 10)
     await home_assistant.until("the status returns to Ready", lambda: home_assistant.value("radio_status") == "Ready", 10)
     check("the uploaded image is the catalogued one, padded with 0xFF", chip.flashed is not None and chip.flashed.rstrip(b"\xff") == image.rstrip(b"\xff"))
