@@ -256,6 +256,11 @@ fn a_flash_and_an_os_update_never_run_together() {
     assert!(refusal.contains("restarting"), "{refusal}");
     assert!(!flashing());
     super::restart_issued(false);
+    assert!(super::begin_restart());
+    super::restart_issued(true);
+    let refusal = RebootHold::take(&update).err().unwrap_or_default();
+    assert!(refusal.contains("restarting"), "{refusal}");
+    super::RESTARTING.store(false, Ordering::SeqCst);
     FLASHING.store(true, Ordering::SeqCst);
     assert!(!super::begin_restart());
     FLASHING.store(false, Ordering::SeqCst);
@@ -308,6 +313,18 @@ fn a_hold_file_caught_while_it_is_written_is_read_again() {
     assert!(!super::held_until(|| Some("400\n".into()), Some(500), Duration::ZERO));
     assert!(!super::held_until(|| Some("soon\n".into()), Some(500), Duration::ZERO));
     assert!(super::held_until(|| Some("400\n".into()), None, Duration::ZERO));
+}
+
+#[test]
+fn a_probe_after_a_host_upload_knows_the_bootloader_may_still_be_in_xmodem() {
+    let bridge = radio(Mode::ZigbeeCoordinator, &[]);
+    assert_eq!(bridge.take_reprobe(), None);
+    bridge.request_probe(true);
+    bridge.request_probe(false);
+    assert_eq!(bridge.take_reprobe(), Some(true));
+    assert_eq!(bridge.take_reprobe(), None);
+    bridge.request_probe(false);
+    assert_eq!(bridge.take_reprobe(), Some(false));
 }
 
 #[test]

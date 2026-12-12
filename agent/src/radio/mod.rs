@@ -213,8 +213,11 @@ impl RebootHold {
 impl Drop for RebootHold {
     fn drop(&mut self) {
         if self.held {
-            let replaced = self.deadline.as_ref().is_some_and(|deadline| fs::read_to_string(NO_REBOOT_FILE).ok().as_ref() != Some(deadline));
-            if replaced {
+            let current = fs::read_to_string(NO_REBOOT_FILE).ok();
+            let replaced = self.deadline.is_some() && current != self.deadline;
+            if replaced && current.is_none() {
+                crate::log_notice!("radio: the restart hold was removed by someone else");
+            } else if replaced {
                 crate::log_notice!("radio: the restart hold was changed by someone else and stays");
             } else if !command::run(BOOT_TOOL, &["release"], TOOL_LIMIT) {
                 crate::log_warning!("radio: cannot release the restart hold of the health supervisor");
@@ -247,6 +250,7 @@ struct State {
     last_error: String,
     marker: Option<Mode>,
     reprobe: bool,
+    probe_after_upload: bool,
     probing: bool,
 }
 
@@ -522,30 +526,35 @@ impl Radio {
         self.bridge_kind(&state) == Some(kind)
     }
 
-    fn request_probe(&self) {
-        self.state().reprobe = true;
+    fn request_probe(&self, after_upload: bool) {
+        {
+            let mut state = self.state();
+            state.reprobe = true;
+            state.probe_after_upload |= after_upload;
+        }
         self.changed();
     }
 
-    fn take_reprobe(&self) -> bool {
+    fn take_reprobe(&self) -> Option<bool> {
         let mut state = self.state();
-        let reprobe = std::mem::take(&mut state.reprobe);
-        if reprobe {
-            state.busy = true;
-            state.probing = true;
-            state.step = CHECKING.into();
-            state.progress = None;
+        if !std::mem::take(&mut state.reprobe) {
+            return None;
         }
-        reprobe
+        state.busy = true;
+        state.probing = true;
+        state.step = CHECKING.into();
+        state.progress = None;
+        Some(std::mem::take(&mut state.probe_after_upload))
     }
 
-    fn reprobe(&self) {
+    fn reprobe(&self, after_upload: bool) {
         let (was_bootloader, marker) = {
             let state = self.state();
             (matches!(state.running, Some(Running::Bootloader(_))), state.marker)
         };
         let hint = marker.and_then(Mode::needs).or(self.mode().needs());
-        match Serial::open().and_then(|mut serial| probe_after_hand_flash(&mut serial, hint, was_bootloader)) {
+        let may_hold_xmodem = was_bootloader || after_upload;
+        match Serial::open().and_then(|mut serial| probe_after_hand_flash(&mut serial, hint, may_hold_xmodem)) {
             Ok(running) => {
                 self.set_running(Some(running.clone()));
                 if let Some(mode) = marker.filter(|_| running.firmware().is_some()) {
@@ -770,8 +779,8 @@ pub fn run(radio: Radio, node_name: String, friendly_name: String, serial_number
     let mut retry = RETRY_FIRST;
     let mut last_error = String::new();
     loop {
-        if radio.take_reprobe() {
-            radio.reprobe();
+        if let Some(after_upload) = radio.take_reprobe() {
+            radio.reprobe(after_upload);
             continue;
         }
         if let Some(job) = radio.take_job() {
@@ -900,12 +909,12 @@ fn bridge(radio: &Radio, kind: BridgeKind, node_name: &str, friendly_name: &str,
     let reap = |session: &mut Option<Session>, refused_logged: &mut Vec<std::net::IpAddr>| {
         if session.as_ref().is_some_and(Session::finished) {
             let finished = session.take().unwrap();
-            let probe = kind == BridgeKind::Recovery || finished.saw_upload();
+            let uploaded = finished.saw_upload();
             finished.stop(&serial);
             refused_logged.clear();
             crate::log_info!("radio: Zigbee host disconnected");
-            if probe {
-                radio.request_probe();
+            if kind == BridgeKind::Recovery || uploaded {
+                radio.request_probe(uploaded);
             }
         }
     };
@@ -951,10 +960,10 @@ fn bridge(radio: &Radio, kind: BridgeKind, node_name: &str, friendly_name: &str,
     Ok(())
 }
 
-fn probe_after_hand_flash(serial: &mut dyn link::Link, hint: Option<Firmware>, was_bootloader: bool) -> io::Result<Running> {
+fn probe_after_hand_flash(serial: &mut dyn link::Link, hint: Option<Firmware>, may_hold_xmodem: bool) -> io::Result<Running> {
     let mut running = flasher::probe(serial, hint)?;
     for _ in 0..REPROBES {
-        if !was_bootloader || running != Running::Silent {
+        if !may_hold_xmodem || running != Running::Silent {
             break;
         }
         bootloader::cancel(serial)?;
