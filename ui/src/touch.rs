@@ -50,6 +50,10 @@ impl Touches {
         None
     }
 
+    pub fn held(&self) -> bool {
+        !self.points.is_empty()
+    }
+
     #[cfg(test)]
     pub fn points(&self) -> &[Point] {
         &self.points
@@ -88,9 +92,12 @@ mod tests {
     #[test]
     fn touches_while_awake_never_wake() {
         let mut touches = Touches::default();
+        assert!(!touches.held());
         assert_eq!(touches.handle(down(1), false), None);
+        assert!(touches.held());
         assert_eq!(touches.handle(Contact::Up { id: 1 }, false), None);
         assert!(touches.points().is_empty());
+        assert!(!touches.held());
     }
 
     #[test]

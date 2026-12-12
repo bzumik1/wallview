@@ -24,6 +24,7 @@ const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const HEARTBEAT_MIN: Duration = Duration::from_secs(1);
 const AGENT_SILENCE: Duration = Duration::from_secs(60);
 const MINUTE_LATE: Duration = Duration::from_millis(20);
+const OUTGOING_RETRY: Duration = Duration::from_millis(10);
 
 pub struct Options {
     pub fonts: PathBuf,
@@ -42,6 +43,7 @@ struct Agent {
     buffer: Vec<u8>,
     outgoing: Vec<u8>,
     reported: Option<Screen>,
+    stated: bool,
     next_attempt: Instant,
     delay: Duration,
     failed_once: bool,
@@ -63,6 +65,7 @@ impl Agent {
             buffer: Vec::new(),
             outgoing: Vec::new(),
             reported: None,
+            stated: false,
             next_attempt: now,
             delay: RECONNECT_FIRST,
             failed_once: false,
@@ -70,19 +73,20 @@ impl Agent {
     }
 
     fn report(&mut self, screen: Screen, now: Instant) {
-        if self.stream.is_some() && self.reported != Some(screen) {
+        if self.stream.is_some() && self.stated && self.reported != Some(screen) {
             self.reported = Some(screen);
             self.send(&screen_message(screen), now);
         }
     }
 
-    fn send(&mut self, line: &str, now: Instant) {
+    fn send(&mut self, line: &str, now: Instant) -> bool {
         if self.stream.is_none() {
-            return;
+            return false;
         }
         self.outgoing.extend_from_slice(line.as_bytes());
         self.outgoing.push(b'\n');
         self.flush(now);
+        self.stream.is_some()
     }
 
     fn flush(&mut self, now: Instant) {
@@ -121,6 +125,7 @@ impl Agent {
                 self.buffer.clear();
                 self.outgoing.clear();
                 self.reported = None;
+                self.stated = false;
                 self.delay = RECONNECT_FIRST;
                 self.failed_once = false;
             }
@@ -141,6 +146,7 @@ impl Agent {
         self.buffer.clear();
         self.outgoing.clear();
         self.reported = None;
+        self.stated = false;
         self.next_attempt = now + RECONNECT_FIRST;
         self.delay = RECONNECT_FIRST;
     }
@@ -244,7 +250,52 @@ enum Drawn {
 
 enum Pending {
     Frame(tiny_skia::Pixmap),
-    Solid { level: usize, opaque: bool },
+    Black,
+    Fading(u8),
+}
+
+#[derive(Clone, Copy)]
+struct Hiding {
+    hide: Hide,
+    alpha: Option<u8>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Uncover {
+    Fade(u8),
+    Wait,
+    Remove,
+}
+
+fn uncover(hiding: &mut Option<Hiding>, asleep: bool, touching: bool, now: Instant) -> Uncover {
+    if hiding.is_none() && asleep {
+        *hiding = Some(Hiding { hide: Hide::start(now), alpha: None });
+    }
+    let Some(current) = hiding else {
+        return Uncover::Remove;
+    };
+    let alpha = match current.hide.alpha(now) {
+        Some(alpha) => alpha,
+        None if touching || current.hide.guarding(now) => 0,
+        None => {
+            *hiding = None;
+            return Uncover::Remove;
+        }
+    };
+    if current.alpha == Some(alpha) {
+        return Uncover::Wait;
+    }
+    current.alpha = Some(alpha);
+    Uncover::Fade(alpha)
+}
+
+fn surface_name(drawn: &Drawn) -> &'static str {
+    match drawn {
+        Drawn::Frame(Kind::Clock { night: false }, ..) => "clock",
+        Drawn::Frame(Kind::Clock { night: true }, ..) => "night clock",
+        Drawn::Frame(..) => "frame",
+        Drawn::Black => "black",
+    }
 }
 
 struct Shown {
@@ -291,7 +342,8 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut facts: Option<Facts> = None;
     let mut shown: Option<Shown> = None;
     let mut pending: Option<Pending> = None;
-    let mut hide: Option<(Hide, usize)> = None;
+    let mut frame: Option<tiny_skia::Pixmap> = None;
+    let mut hiding: Option<Hiding> = None;
     let mut committed_at: Option<Instant> = None;
     let mut heard = start;
     let mut silent = false;
@@ -325,45 +377,41 @@ pub fn run(options: Options) -> Result<(), String> {
                 if show(&mut presenter, screen)? {
                     shown = None;
                 }
-                if hide.take().is_some() {
+                if hiding.take().is_some() {
                     log(format!("screen {}, the fade stops", screen.name()));
                     shown = None;
                 }
                 if shown.as_ref().is_none_or(|shown| shown.drawn != wanted) {
-                    if shown.as_ref().is_some_and(|shown| shown.screen != screen) {
-                        log(format!("screen {}", screen.name()));
+                    let before = shown.as_ref().map(|shown| (shown.screen, surface_name(&shown.drawn)));
+                    if before != Some((screen, surface_name(&wanted))) {
+                        log(format!("screen {}: {}", screen.name(), surface_name(&wanted)));
                     }
                     pending = Some(match &wanted {
                         Drawn::Frame(kind, ..) => {
                             let view = View { kind: *kind, facts: &current, strings: options.language.strings(), time };
                             Pending::Frame(crate::draw(&fonts, &view).0)
                         }
-                        Drawn::Black => Pending::Solid { level: 0, opaque: true },
+                        Drawn::Black => Pending::Black,
                     });
                     shown = Some(Shown { screen, drawn: wanted });
                 }
             }
             None if presenter.mapped() => {
                 let asleep = shown.as_ref().is_some_and(|shown| shown.screen.asleep());
-                if hide.is_none() && asleep {
+                if hiding.is_none() && asleep {
                     log(format!("screen {}, the surface uncovers the browser and fades", screen.name()));
-                    hide = Some((Hide::start(now), 0));
-                    pending = Some(Pending::Solid { level: 0, opaque: false });
                 }
                 shown = None;
-                match hide.map(|(fade, level)| (fade.level(now), level)) {
-                    Some((Some(level), at)) => {
-                        if level != at {
-                            hide = hide.map(|(fade, _)| (fade, level));
-                            pending = Some(Pending::Solid { level, opaque: false });
-                        }
-                    }
-                    _ => {
+                match uncover(&mut hiding, asleep, touches.held(), now) {
+                    Uncover::Fade(alpha) => pending = Some(Pending::Fading(alpha)),
+                    Uncover::Wait => {}
+                    Uncover::Remove => {
                         presenter.unmap()?;
                         log(format!("screen {}, surface removed", screen.name()));
-                        hide = None;
                         pending = None;
                         committed_at = None;
+                        frame = None;
+                        touches = Touches::default();
                     }
                 }
             }
@@ -373,16 +421,24 @@ pub fn run(options: Options) -> Result<(), String> {
                 committed_at = None;
             }
         }
-        if let Some(next) = &pending {
+        if let Some(next) = pending.take() {
             if presenter.has_feedback() {
                 committed_at.get_or_insert(now);
             }
-            let presented = match next {
-                Pending::Frame(pixmap) => presenter.present(|target| copy_pixmap(pixmap, target), true)?,
-                Pending::Solid { level, opaque } => presenter.present_solid(*level, *opaque)?,
+            let presented = match &next {
+                Pending::Frame(pixmap) => presenter.present(|target| copy_pixmap(pixmap, 255, target), true)?,
+                Pending::Black => presenter.present_solid(255, true)?,
+                Pending::Fading(0) => presenter.present_solid(0, false)?,
+                Pending::Fading(alpha) => match &frame {
+                    Some(pixmap) => presenter.present(|target| copy_pixmap(pixmap, *alpha, target), false)?,
+                    None => presenter.present_solid(*alpha, false)?,
+                },
             };
-            if presented {
-                pending = None;
+            match next {
+                next if !presented => pending = Some(next),
+                Pending::Frame(pixmap) => frame = screen.asleep().then_some(pixmap),
+                Pending::Black | Pending::Fading(0) => frame = None,
+                Pending::Fading(_) => {}
             }
         }
         agent.flush(now);
@@ -397,8 +453,11 @@ pub fn run(options: Options) -> Result<(), String> {
         if shown.as_ref().is_some_and(|shown| matches!(shown.drawn, Drawn::Frame(Kind::Clock { .. }, ..))) {
             timeout = timeout.min(crate::until_next_minute() + MINUTE_LATE);
         }
-        if let Some((fade, _)) = &hide {
-            timeout = timeout.min(fade.next_change(now));
+        if let Some(change) = hiding.and_then(|current| current.hide.next_change(now)) {
+            timeout = timeout.min(change);
+        }
+        if !agent.outgoing.is_empty() {
+            timeout = timeout.min(OUTGOING_RETRY);
         }
         let (events, agent_ready) = presenter.wait_with(timeout, agent.fd())?;
         if !clock_checked && presenter.mapped() {
@@ -407,7 +466,7 @@ pub fn run(options: Options) -> Result<(), String> {
                 log("the presentation clock is not CLOCK_MONOTONIC, presentation times are ignored");
             }
         }
-        let asleep = screen.asleep() && presenter.mapped() && hide.is_none();
+        let asleep = screen.asleep() && presenter.mapped() && hiding.is_none();
         let mut woken = false;
         for event in events {
             match event {
@@ -418,13 +477,14 @@ pub fn run(options: Options) -> Result<(), String> {
             }
         }
         if woken {
-            log(format!("touch on screen {}, waking", screen.name()));
-            agent.send(&wake_message(), Instant::now());
+            let told = agent.send(&wake_message(), Instant::now());
+            log(format!("touch on screen {}, waking{}", screen.name(), if told { "" } else { ", no agent to tell" }));
         }
         if agent_ready {
             for line in agent.read(Instant::now()) {
                 if let Some(new) = Facts::parse(&line) {
                     facts = Some(new);
+                    agent.stated = true;
                     heard = Instant::now();
                 }
             }
@@ -522,12 +582,15 @@ mod tests {
         let start = Instant::now();
         let mut agent = Agent::new(path.clone(), start);
         agent.report(Screen::Boot, start);
+        assert!(!agent.send(&wake_message(), start));
         agent.connect(start);
         let (mut server, _) = listener.accept().unwrap();
+        agent.report(Screen::Boot, start);
+        agent.stated = true;
         agent.report(Screen::Dashboard, start);
         agent.report(Screen::Dashboard, start);
         agent.report(Screen::Screensaver, start);
-        agent.send(&wake_message(), start);
+        assert!(agent.send(&wake_message(), start));
         agent.report(Screen::DisplayOff, start);
         assert_eq!(
             received(&mut server),
@@ -545,8 +608,63 @@ mod tests {
         agent.connect(start + RECONNECT_FIRST);
         let (mut server, _) = listener.accept().unwrap();
         agent.report(Screen::DisplayOff, start + RECONNECT_FIRST);
+        assert!(received(&mut server).is_empty());
+        agent.stated = true;
+        agent.report(Screen::DisplayOff, start + RECONNECT_FIRST);
         assert_eq!(received(&mut server), vec![r#"{"name":"display-off","type":"screen"}"#]);
         fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn uncovering_holds_then_fades_once_a_frame() {
+        let start = Instant::now();
+        let mut hiding = None;
+        assert_eq!(uncover(&mut hiding, false, false, start), Uncover::Remove);
+        assert!(hiding.is_none());
+        assert_eq!(uncover(&mut hiding, true, false, start), Uncover::Fade(255));
+        assert_eq!(uncover(&mut hiding, false, false, start + Duration::from_millis(30)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, start + crate::fade::HOLD), Uncover::Wait);
+        let mut alphas = Vec::new();
+        let mut now = start + crate::fade::HOLD;
+        while now < start + crate::fade::HOLD + crate::fade::FADE {
+            now += crate::fade::FRAME;
+            match uncover(&mut hiding, false, false, now) {
+                Uncover::Fade(alpha) => alphas.push(alpha),
+                Uncover::Wait => {}
+                Uncover::Remove => panic!("removed during the fade at {:?}", now - start),
+            }
+        }
+        assert_eq!(alphas.len(), 8, "{alphas:?}");
+        assert!(alphas.windows(2).all(|pair| pair[0] > pair[1]), "{alphas:?}");
+        assert_eq!(alphas.last(), Some(&0));
+        assert!(hiding.is_some());
+    }
+
+    #[test]
+    fn the_clear_surface_swallows_touches_for_a_second_and_to_the_end_of_a_touch() {
+        let start = Instant::now();
+        let at = |milliseconds: u64| start + Duration::from_millis(milliseconds);
+        let mut hiding = None;
+        uncover(&mut hiding, true, false, start);
+        assert_eq!(uncover(&mut hiding, false, false, at(250)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, false, at(500)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, at(999)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, at(1000)), Uncover::Remove);
+        assert!(hiding.is_none());
+        let mut hiding = None;
+        uncover(&mut hiding, true, false, start);
+        assert_eq!(uncover(&mut hiding, false, true, at(1000)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, true, at(3000)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, at(3001)), Uncover::Remove);
+        let mut hiding = None;
+        assert_eq!(uncover(&mut hiding, false, true, start), Uncover::Remove);
+    }
+
+    #[test]
+    fn names_the_surface_in_the_log() {
+        assert_eq!(surface_name(&drawn(Kind::Clock { night: true }, &Facts::default(), None)), "night clock");
+        assert_eq!(surface_name(&drawn(Kind::Clock { night: false }, &Facts::default(), None)), "clock");
+        assert_eq!(surface_name(&Drawn::Black), "black");
     }
 
     #[test]

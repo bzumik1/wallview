@@ -134,7 +134,7 @@ impl Presenter {
         pool.destroy();
         let (fd, mut solid_memory) = shared_memory(SOLID_BYTES * fade::LEVELS)?;
         for (level, pixel) in solid_memory.bytes().as_chunks_mut::<SOLID_BYTES>().0.iter_mut().enumerate() {
-            pixel.copy_from_slice(&[0, 0, 0, fade::alpha(level)]);
+            pixel.copy_from_slice(&[0, 0, 0, fade::level_alpha(level)]);
         }
         let pool = shm.create_pool(fd.as_fd(), (SOLID_BYTES * fade::LEVELS) as i32, &handle, ());
         let solids = (0..fade::LEVELS)
@@ -291,13 +291,13 @@ impl Presenter {
         Ok(true)
     }
 
-    pub fn present_solid(&mut self, level: usize, opaque: bool) -> Result<bool, String> {
+    pub fn present_solid(&mut self, alpha: u8, opaque: bool) -> Result<bool, String> {
         if self.window.is_none() {
             return Ok(false);
         }
-        let level = level.min(fade::LEVELS - 1);
+        let level = fade::nearest_level(alpha);
         if self.viewporter.is_none() {
-            let alpha = fade::alpha(level);
+            let alpha = fade::level_alpha(level);
             return self.present(|target| target.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| *pixel = [0, 0, 0, alpha]), opaque);
         }
         let buffer = self.solids[level].clone();
@@ -381,10 +381,8 @@ fn destroy(window: Window) {
     window.surface.destroy();
 }
 
-pub fn copy_pixmap(pixmap: &tiny_skia::Pixmap, target: &mut [u8]) {
-    for (source, target) in pixmap.data().as_chunks::<4>().0.iter().zip(target.as_chunks_mut::<4>().0) {
-        target.copy_from_slice(&[source[2], source[1], source[0], 255]);
-    }
+pub fn copy_pixmap(pixmap: &tiny_skia::Pixmap, alpha: u8, target: &mut [u8]) {
+    fade::premultiply(pixmap.data(), alpha, target);
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {

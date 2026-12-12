@@ -48,7 +48,7 @@ pub fn ui(pixmap: &tiny_skia::Pixmap, uid: Option<u32>, cycles: u32, shown: Dura
     for cycle in 0..cycles {
         log(format_args!("ui map {cycle}"));
         presenter.map()?;
-        if !presenter.present(|target| copy_pixmap(pixmap, target), true)? {
+        if !presenter.present(|target| copy_pixmap(pixmap, 255, target), true)? {
             return Err("no free buffer to map the UI".into());
         }
         log(format_args!("ui committed"));
