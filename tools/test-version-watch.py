@@ -20,13 +20,17 @@ def issue(number, key, title="Linux kernel: 6.18.63 → 6.18.67", body=None):
 
 
 class FakeUpstream:
-    def __init__(self, responses, tags=(), blobs=None):
+    def __init__(self, responses, tags=(), blobs=None, head=None):
         self.responses = responses
         self.tag_list = list(tags)
         self.blobs = blobs or {}
+        self.head = head
 
     def github(self, path):
         return self.responses[path]
+
+    def github_head(self, repo):
+        return "master", self.head
 
     def tags(self, url):
         return self.tag_list
@@ -459,6 +463,49 @@ class Rkbin(unittest.TestCase):
         responses["repos/r/contents/bin/rk33?ref=x"] = [{"name": f"f{n}", "path": f"f{n}", "sha": "s"} for n in range(1000)]
         with self.assertRaises(LookupError):
             watch.rkbin_blobs(FakeUpstream(responses), "r", "x")
+
+    def rkbin_at(self, head, files):
+        repo = "rockchip-linux/rkbin"
+        pinned = watch.single(watch.workflow_env(".github/workflows/bootloader.yml", "RKBIN_COMMIT"))
+        responses = {f"repos/{repo}/compare/{pinned}...{head}": {"ahead_by": 3, "status": "ahead"}}
+        for ref, listing in ((pinned, {"bin/rk33/px30_ddr_v2.12.bin": "a"}), (head, files)):
+            listing = {**listing, "RKBOOT/PX30MINIALL.ini": "i", "tools/boot_merger": "m"}
+            for directory, _ in watch.RKBIN_FILES:
+                responses[f"repos/{repo}/contents/{directory}?ref={ref}"] = [
+                    {"name": path.rsplit("/", 1)[1], "path": path, "sha": sha}
+                    for path, sha in listing.items()
+                    if path.rsplit("/", 1)[0] == directory
+                ]
+        return watch.rkbin(FakeUpstream(responses, head=head)), pinned
+
+    def test_the_hold_follows_the_files_not_the_head(self):
+        first, pinned = self.rkbin_at("b" * 40, {"bin/rk33/px30_ddr_v2.13.bin": "b"})
+        self.assertTrue(first.behind)
+        self.assertEqual(first.hold, f"{pinned} bin/rk33/px30_ddr_v2.12.bin= bin/rk33/px30_ddr_v2.13.bin=b")
+        self.assertEqual((first.notify_only, first.tracks_head), ("boot loader", True))
+        same_files, _ = self.rkbin_at("c" * 40, {"bin/rk33/px30_ddr_v2.13.bin": "b"})
+        self.assertNotEqual(first.title, same_files.title)
+        self.assertEqual(first.hold_id, same_files.hold_id)
+        new_blob, _ = self.rkbin_at("c" * 40, {"bin/rk33/px30_ddr_v2.13.bin": "d"})
+        self.assertNotEqual(first.hold_id, new_blob.hold_id)
+        unchanged, _ = self.rkbin_at("c" * 40, {"bin/rk33/px30_ddr_v2.12.bin": "a"})
+        self.assertFalse(unchanged.behind)
+
+
+class Builder(unittest.TestCase):
+    def builder_at(self, head):
+        repo = "NabuCasa/silabs-firmware-builder"
+        pinned = watch.single(watch.workflow_env(".github/workflows/radio-firmware.yml", "BUILDER_REF"))
+        responses = {f"repos/{repo}/compare/{pinned}...{head}": {"ahead_by": 2, "status": "ahead"}}
+        return watch.silabs_firmware_builder(FakeUpstream(responses, head=head)), pinned
+
+    def test_the_hold_is_the_pin(self):
+        first, pinned = self.builder_at("b" * 40)
+        later, _ = self.builder_at("c" * 40)
+        self.assertEqual((first.behind, first.newest, first.hold), (True, "b" * 12, pinned))
+        self.assertEqual((first.notify_only, first.tracks_head), ("radio image", True))
+        self.assertNotEqual(first.title, later.title)
+        self.assertEqual(first.hold_id, later.hold_id)
 
 
 if __name__ == "__main__":
