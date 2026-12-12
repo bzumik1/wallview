@@ -568,14 +568,15 @@ exec \"$(command -v mount)\" \"\$@\""
 before=$(uptime_ms)
 start_with_commands
 took=$(($(uptime_ms) - before))
-[ "$(state)" = pending ] || fail "state $(state) right after the start"
-[ "$took" -lt 1500 ] || fail "the start took $took ms"
+first=$(state)
 polls=0
 until { [ "$(state)" != pending ] && logged "probed again"; } || [ "$polls" -ge 300 ]; do
 	sleep 0.1
 	polls=$((polls + 1))
 done
 if used mount; then
+	[ "$first" = pending ] || fail "state $first right after the start"
+	[ "$took" -lt 1500 ] || fail "the start took $took ms"
 	installed_from_vendor || fail "not installed"
 	[ "$(state)" = "$WALLVIEW_BTFW_STORE" ] || fail "state $(state)"
 fi

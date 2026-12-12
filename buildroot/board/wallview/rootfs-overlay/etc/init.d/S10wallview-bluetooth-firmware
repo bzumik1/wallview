@@ -320,7 +320,7 @@ provide() {
 start() {
 	mkdir -p "$RUN"
 	(set -C; echo pending > "$STATE") 2>/dev/null || {
-		[ -e "$STATE" ] || log "cannot write $STATE"
+		[ -s "$STATE" ] || log "cannot write $STATE"
 		return 0
 	}
 	if [ "$BACKGROUND" = yes ]; then
