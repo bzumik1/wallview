@@ -51,7 +51,7 @@ jobs:
       - name: Render every screen
         run: cargo run --locked -q -- render "$RUNNER_TEMP/fonts" "$RUNNER_TEMP/render"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: panel-ui-renders
