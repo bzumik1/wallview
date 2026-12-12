@@ -1422,5 +1422,17 @@ class StaleIrq3(unittest.TestCase):
             self.assertEqual(len(stale["irq3"]) - 1, len(clean["irq3"]), corner)
 
 
+class PathTraceAccess(unittest.TestCase):
+    def test_a_read_is_logged_without_a_value_and_a_write_with_its_masked_value(self):
+        from types import SimpleNamespace
+        trace = accept.PathTrace.__new__(accept.PathTrace)
+        trace.target = SimpleNamespace(chip=SimpleNamespace(now=lambda: 7))
+        trace.events, trace.ack, trace.reads0 = [], None, 0
+        address = accept.PATH_RAM[0] + 0x800
+        trace.access(None, "r", address, 2, None)
+        trace.access(None, "w", address, 1, 0x1234)
+        self.assertEqual(trace.events, [(7, "r", address, 2, None), (7, "w", address, 1, 0x34)])
+
+
 if __name__ == "__main__":
     unittest.main()
