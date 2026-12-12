@@ -1,0 +1,41 @@
+WALLVIEW_RADIO_FIRMWARE_VERSION = radio-firmware-panel-20261130
+WALLVIEW_RADIO_GBL_DIR ?= $(BR2_EXTERNAL_WALLVIEW_PATH)/../out/radio-firmware
+WALLVIEW_RADIO_FIRMWARE_SITE = $(WALLVIEW_RADIO_GBL_DIR)
+WALLVIEW_RADIO_FIRMWARE_SITE_METHOD = file
+WALLVIEW_RADIO_FIRMWARE_SOURCE = nspanel_pro_zigbee_ncp_9.1.1.2.gbl
+WALLVIEW_RADIO_FIRMWARE_EXTRA_DOWNLOADS = \
+	nspanel_pro_openthread_rcp_3.1.1.0_GitHub-fb274efe6_gsdk_2026.6.1.gbl
+WALLVIEW_RADIO_FIRMWARE_LICENSE = LicenseRef-Silabs-MSLA, Zlib, BSD-3-Clause, Apache-2.0
+WALLVIEW_RADIO_FIRMWARE_REDISTRIBUTE = NO
+WALLVIEW_RADIO_FIRMWARE_FILES = \
+	$(WALLVIEW_RADIO_FIRMWARE_SOURCE) \
+	$(WALLVIEW_RADIO_FIRMWARE_EXTRA_DOWNLOADS)
+WALLVIEW_RADIO_FIRMWARE_TARGET = $(TARGET_DIR)/usr/share/wallview/radio
+
+define WALLVIEW_RADIO_FIRMWARE_CHECK_GBL_DIR
+	@for file in $(WALLVIEW_RADIO_FIRMWARE_FILES); do \
+		test -f "$(WALLVIEW_RADIO_GBL_DIR)/$$file" || { \
+			echo "wallview-radio-firmware: $(WALLVIEW_RADIO_GBL_DIR)/$$file is missing;" \
+				"run tools/fetch-radio-firmware.sh first (docs/radio-modes.md)" >&2; \
+			exit 1; \
+		}; \
+	done
+endef
+WALLVIEW_RADIO_FIRMWARE_PRE_DOWNLOAD_HOOKS += WALLVIEW_RADIO_FIRMWARE_CHECK_GBL_DIR
+
+define WALLVIEW_RADIO_FIRMWARE_EXTRACT_CMDS
+	$(foreach file,$(WALLVIEW_RADIO_FIRMWARE_FILES),cp $(WALLVIEW_RADIO_FIRMWARE_DL_DIR)/$(file) $(@D)/$(file)$(sep))
+endef
+
+define WALLVIEW_RADIO_FIRMWARE_INSTALL_TARGET_CMDS
+	rm -rf $(WALLVIEW_RADIO_FIRMWARE_TARGET)
+	$(foreach file,$(WALLVIEW_RADIO_FIRMWARE_FILES),$(INSTALL) -D -m 0644 $(@D)/$(file) $(WALLVIEW_RADIO_FIRMWARE_TARGET)/$(file)$(sep))
+	sed -n 's/^sha256  *\([0-9a-f]\{64\}\)  *\([^ ]*\.gbl\)$$/\1  \2/p' \
+		$(WALLVIEW_RADIO_FIRMWARE_PKGDIR)/wallview-radio-firmware.hash \
+		> $(WALLVIEW_RADIO_FIRMWARE_TARGET)/SHA256SUMS
+	test "$$(wc -l < $(WALLVIEW_RADIO_FIRMWARE_TARGET)/SHA256SUMS)" -eq $(words $(WALLVIEW_RADIO_FIRMWARE_FILES))
+	cd $(WALLVIEW_RADIO_FIRMWARE_TARGET) && sha256sum -c --strict --quiet SHA256SUMS
+	chmod 0644 $(WALLVIEW_RADIO_FIRMWARE_TARGET)/SHA256SUMS
+endef
+
+$(eval $(generic-package))

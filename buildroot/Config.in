@@ -1,1 +1,2 @@
 source "$BR2_EXTERNAL_WALLVIEW_PATH/package/wallview-wake-words/Config.in"
+source "$BR2_EXTERNAL_WALLVIEW_PATH/package/wallview-radio-firmware/Config.in"

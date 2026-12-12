@@ -26,11 +26,31 @@ jobs:
   rootfs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 355
+    permissions:
+      contents: write
     concurrency:
       group: rootfs-${{ github.ref }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Fetch the radio firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tools/fetch-radio-firmware.sh && fetched=0 || fetched=$?
+          gh api -X DELETE installation/token
+          for attempt in 1 2 3 4 5; do
+            if gh api "repos/$GH_REPO" --silent 2>&1 | grep -q 'HTTP 401'; then
+              exit "$fetched"
+            fi
+            sleep 2
+          done
+          echo "the job token still works after revoking it" >&2
+          exit 1
 
       - name: Free disk space
         run: |
@@ -129,10 +149,27 @@ jobs:
           else
             cat buildroot/board/wallview/keys/release-root.crt buildroot/board/wallview/keys/dev-root.crt | cmp - "$dir/etc/rauc/keyring.pem"
           fi
+          (cd "$dir/usr/share/wallview/radio" && sha256sum -c --strict SHA256SUMS)
+          (cd "$dir/usr/share/wallview/radio" && LC_ALL=C ls -A) | cmp - <({ echo SHA256SUMS; awk '{ print $2 }' "$dir/usr/share/wallview/radio/SHA256SUMS"; } | LC_ALL=C sort)
+          awk '$1 == "sha256" { print $2 "  " $3 }' buildroot/package/wallview-radio-firmware/wallview-radio-firmware.hash |
+            cmp - "$dir/usr/share/wallview/radio/SHA256SUMS"
           sudo rm -rf "$dir"
 
+      - name: Keep the radio firmware out of the caches
+        id: scrub
+        if: always()
+        run: |
+          rm -rf "$BR2_DL_DIR/wallview-radio-firmware" "$HOME"/br/build/wallview-radio-firmware-* "$HOME/br/build/buildroot-fs" "$HOME/br/target/usr/share/wallview/radio"
+          paths=()
+          for path in "$BR2_DL_DIR" "$HOME/br" "$HOME/.buildroot-ccache"; do
+            [ ! -e "$path" ] || paths+=("$path")
+          done
+          [ ${#paths[@]} -gt 0 ] || exit 0
+          found=$(find "${paths[@]}" -name '*.gbl' -print)
+          [ -z "$found" ] || { printf 'radio firmware left before the cache save:\n%s\n' "$found" >&2; exit 1; }
+
       - name: Save downloads and compiler cache
-        if: always() && steps.output.outputs.cache-hit != 'true'
+        if: always() && steps.scrub.outcome == 'success' && steps.output.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -141,15 +178,17 @@ jobs:
           key: buildroot-${{ env.BUILDROOT_VERSION }}-${{ github.run_id }}
 
       - name: Keep only installed results and stamps
+        id: prune
         if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
         run: |
           mv "$HOME/br/images" "$HOME/images"
           find "$HOME/br/build" -mindepth 2 -maxdepth 2 ! -name '.*' ! -path "$HOME/br/build/buildroot-config/*" -exec rm -rf {} +
           rm -rf "$HOME/br/build/buildroot-fs"
+          [ ! -e "$HOME/br/images" ]
           du -sh "$HOME/br"
 
       - name: Save Buildroot output
-        if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
+        if: inputs.variant != 'release' && steps.scrub.outcome == 'success' && steps.prune.outcome == 'success' && steps.output.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: /home/runner/br

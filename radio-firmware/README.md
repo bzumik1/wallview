@@ -2,7 +2,7 @@
 
 Build manifests for the EFR32MG21 radio of the NSPanel Pro 86: Zigbee NCP, Zigbee router and OpenThread RCP. How the images are used and flashed is in [docs/zigbee-radio-firmware.md](../docs/zigbee-radio-firmware.md) and [docs/radio-modes.md](../docs/radio-modes.md).
 
-`.github/workflows/radio-firmware.yml` builds them with [NabuCasa/silabs-firmware-builder](https://github.com/NabuCasa/silabs-firmware-builder) at a pinned commit, against the Silicon Labs Simplicity SDK named in each manifest, on every push that changes `radio-firmware/` or the workflow (on any branch) and on manual runs. The `.gbl` images are kept as workflow artefacts for 30 days, and any signed-in GitHub user can download them from this public repository. Today they are not part of the WallView OS image or of a release; [docs/radio-modes.md](../docs/radio-modes.md) plans both, which waits for the decision below.
+`.github/workflows/radio-firmware.yml` builds them with [NabuCasa/silabs-firmware-builder](https://github.com/NabuCasa/silabs-firmware-builder) at a pinned commit, against the Silicon Labs Simplicity SDK named in each manifest, on every push that changes `radio-firmware/` or the workflow (on any branch) and on manual runs. A run on main puts the `.gbl` images into a draft release of its own, which only accounts with push access can see; other runs keep nothing. The images proven on the panel go into the WallView OS image from a pinned draft release, and only there ([docs/radio-modes.md](../docs/radio-modes.md#images-in-wallview-os)).
 
 ## Licences
 
@@ -17,4 +17,4 @@ According to the SDK's component metadata, all three images therefore contain ob
 
 The MSLA version read is 20210909, as published in [zephyrproject-rtos/hal_silabs](https://github.com/zephyrproject-rtos/hal_silabs) (`LICENSES/LicenseRef-Silabs-MSLA.txt`); the SDK package may carry a newer version. It allows the licensed materials to be used only with Silicon Labs devices (§5.1.4), and compiled programs to be distributed to end users only in object code as part of an application that works with such a device, "not on a standalone basis" (§4.1.6, §4.2.5). A distributor must bind the recipients not to redistribute, modify or reverse engineer them (§5.4).
 
-The artefacts above can already be downloaded on their own. Whether and how WallView distributes built radio images is decided by the maintainer and tracked in #198.
+The maintainer decided (#198) that WallView distributes the images only as part of WallView OS, never on their own: no published release and no workflow artefacts.

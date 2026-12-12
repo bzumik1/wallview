@@ -1,0 +1,8 @@
+config BR2_PACKAGE_WALLVIEW_RADIO_FIRMWARE
+	bool "wallview-radio-firmware"
+	help
+	  The EFR32MG21 radio images proven on the panel (Zigbee
+	  coordinator NCP and OpenThread RCP) with a SHA256SUMS file,
+	  for the WallView agent's Radio mode. They come from a draft
+	  GitHub release: tools/fetch-radio-firmware.sh downloads them
+	  into WALLVIEW_RADIO_GBL_DIR before the build.
