@@ -2,9 +2,9 @@
 
 The panel's EFR32MG21 needs a different application for each Radio mode: an EmberZNet NCP for Zigbee coordinator, a Zigbee router, and an OpenThread RCP for Thread. ITEAD only ships the NCP (EmberZNet 8.0.2, see `zigbee-radio-firmware.md`), so all three images are built from Nabu Casa's open-source [silabs-firmware-builder](https://github.com/NabuCasa/silabs-firmware-builder) (the firmware of the Home Assistant Connect ZBT-1, also an EFR32MG21), with manifests for this board in `radio-firmware/manifests/`.
 
-## Status (2026-11-30)
+## Status
 
-| Image | Manifest | Version | Development panel |
+| Image | Manifest | Version | Development panel (2026-11-30) |
 | --- | --- | --- | --- |
 | Coordinator NCP | `nspanel_pro_zigbee_ncp.yaml` | EmberZNet 9.1.1.2, EZSP 19 | **running**; flashed from ITEAD 8.0.2, bootloader re-entry proven |
 | Thread RCP | `nspanel_pro_openthread_rcp.yaml` | OpenThread `SL-OPENTHREAD/3.1.1.0` | flashed and tested, then replaced by the NCP again; bootloader re-entry over Spinel proven |
@@ -14,7 +14,7 @@ All results are in `test-log.md`. Switching between the images runs from softwar
 
 Not done yet:
 - Host flow control: every test so far ran without CRTSCTS on the panel (RTS raised by the kernel and the agent). The agent from main reads `/data/wallview/radio-flow-control`; it is turned on once that agent is installed.
-- Switching from Home Assistant (see below) is in the agent, and the rootfs carries the NCP and the RCP ([Images in WallView OS](#images-in-wallview-os)). The select still offers only Off and Zigbee coordinator: Thread waits for `otbr-agent` and `THREAD_READY`, and the router image is not shipped. The agent can now flash the NCP itself, and on a panel that still runs ITEAD's 8.0.2 NCP the Radio firmware update entity offers the one-way upgrade to 9.1.1.2 (see [the way back](zigbee-radio-firmware.md#way-back)).
+- Switching from Home Assistant (see below) is in the agent, and the rootfs carries the NCP and the RCP ([Images in WallView OS](#images-in-wallview-os)). The select still offers only Off and Zigbee coordinator: Thread waits for `otbr-agent` and `THREAD_READY`, and Zigbee router waits for RFMCUEN to be proven (`ROUTER_PROVEN`); its image is not shipped. The agent can flash the NCP itself, so far only against the simulator and in the e2e tests, not yet on the panel. On a panel that still runs ITEAD's 8.0.2 NCP in Radio mode Zigbee coordinator, the Radio firmware update entity offers the upgrade to 9.1.1.2. The panel cannot go back to 8.0.2 by itself, because ITEAD's image is not in the OS; going back by hand needs that GBL and a ZHA restore (see [the way back](zigbee-radio-firmware.md#way-back)).
 - `otbr-agent` for Thread is not in the rootfs yet, so the RCP has no user on the panel.
 
 ## Board manifests
