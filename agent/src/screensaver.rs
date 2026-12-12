@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,10 +16,12 @@ const SETTINGS_FILE: &str = "/data/wallview/screensaver";
 const TICK: Duration = Duration::from_millis(100);
 const CLOCK_CHECK: Duration = Duration::from_secs(1);
 const PRESENCE_REARM: Duration = Duration::from_secs(5);
+const UI_GRACE: Duration = Duration::from_secs(10);
 pub const MINIMUM_DELAY: u32 = 30;
 pub const MAXIMUM_DELAY: u32 = 3600;
 pub const DEFAULT_DELAY: u32 = 120;
 const TOUCHSCREEN: &str = "WallView touchscreen";
+const RAW_TOUCHSCREEN: &str = "Hynitron cst3xx Touchscreen";
 const INPUT_CLASS: &str = "/sys/class/input";
 const INPUT_DEVICES: &str = "/dev/input";
 const RESCAN: Duration = Duration::from_secs(5);
@@ -29,6 +32,7 @@ const EV_ABS: u16 = 0x03;
 const BTN_TOUCH: u16 = 0x14a;
 const ABS_MT_TRACKING_ID: u16 = 0x39;
 const HOLDING_SCREENS: [&str; 7] = ["prompt", "update", "restart", "identify", "info", "setup", "control-centre"];
+const WAKING_SCREENS: [&str; 2] = ["prompt", "identify"];
 const SCREENS: [(&str, &str); 15] = [
     ("boot", "boot"),
     ("setup", "setup"),
@@ -148,11 +152,10 @@ pub fn delay_from(value: f32) -> Result<u32, &'static str> {
     if !value.is_finite() {
         return Err("a delay that is not a number");
     }
-    let delay = value.round();
-    if delay < MINIMUM_DELAY as f32 || delay > MAXIMUM_DELAY as f32 {
+    if value < MINIMUM_DELAY as f32 || value > MAXIMUM_DELAY as f32 {
         return Err("a delay that is not 30 to 3600 s");
     }
-    Ok(delay as u32)
+    Ok(value.round() as u32)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,19 +176,14 @@ impl Sleep {
         }
     }
 
-    fn lit(self) -> bool {
+    pub fn lit(self) -> bool {
         matches!(self, Sleep::None | Sleep::Clock)
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Origin {
-    Panel,
-    HomeAssistant,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Situation {
+    pub ui: bool,
     pub held: bool,
     pub clock: bool,
 }
@@ -228,9 +226,9 @@ impl Saver {
         self.presence_ignored = false;
     }
 
-    pub fn display_off(&mut self, origin: Origin, now: Instant) {
+    pub fn display_off(&mut self, now: Instant) {
         self.sleep = Sleep::Off;
-        self.presence_ignored = origin == Origin::Panel;
+        self.presence_ignored = true;
         self.not_near_since = (self.near == Some(false)).then_some(now);
     }
 
@@ -259,16 +257,18 @@ impl Saver {
     pub fn tick(&mut self, settings: &Settings, situation: Situation, now: Instant) {
         match self.sleep {
             Sleep::None => {
-                let resting = settings.mode == Mode::Off || situation.held || (settings.wake_on_presence && self.near == Some(true));
+                let resting =
+                    settings.mode == Mode::Off || !situation.ui || situation.held || (settings.wake_on_presence && self.near == Some(true));
                 if resting {
                     self.idle_since = now;
                 } else if now.duration_since(self.idle_since) >= settings.delay() {
                     self.sleep = asleep(settings.mode, situation.clock);
                 }
             }
-            Sleep::Clock | Sleep::Black => match asleep(settings.mode, situation.clock) {
-                Sleep::None => self.wake(now),
-                sleep => self.sleep = sleep,
+            Sleep::Clock | Sleep::Black => match (self.sleep, asleep(settings.mode, situation.clock)) {
+                (_, Sleep::None) => self.wake(now),
+                (Sleep::Black, Sleep::Clock) => {}
+                (_, sleep) => self.sleep = sleep,
             },
             Sleep::Off => {}
         }
@@ -286,15 +286,18 @@ pub fn screen_words(slug: &str) -> Option<&'static str> {
 #[derive(Default, Debug)]
 pub struct Screens {
     clients: BTreeMap<u64, Option<&'static str>>,
+    last_left: Option<Instant>,
 }
 
 impl Screens {
-    pub fn joined(&mut self, client: u64) {
-        self.clients.entry(client).or_insert(None);
+    pub fn left(&mut self, client: u64, now: Instant) {
+        if self.clients.remove(&client).is_some() && self.clients.is_empty() {
+            self.last_left = Some(now);
+        }
     }
 
-    pub fn left(&mut self, client: u64) {
-        self.clients.remove(&client);
+    pub fn present(&self, now: Instant) -> bool {
+        self.connected() || self.last_left.is_some_and(|left| now.duration_since(left) < UI_GRACE)
     }
 
     pub fn shown(&mut self, client: u64, name: &str) {
@@ -312,6 +315,18 @@ impl Screens {
     pub fn held(&self) -> bool {
         self.current().is_some_and(|screen| HOLDING_SCREENS.contains(&screen))
     }
+
+    fn waking(&self) -> bool {
+        self.current().is_some_and(|screen| WAKING_SCREENS.contains(&screen))
+    }
+}
+
+pub fn screen_shown(sleep: Sleep, screen: Option<&'static str>) -> Option<&'static str> {
+    match sleep {
+        Sleep::Clock | Sleep::Black => Some("screensaver"),
+        Sleep::Off => Some("display off"),
+        Sleep::None => screen.and_then(screen_words),
+    }
 }
 
 pub fn touch_down(kind: u16, code: u16, value: i32) -> bool {
@@ -328,9 +343,27 @@ struct Core {
     screens: Screens,
 }
 
+impl Core {
+    fn show(&mut self, client: u64, name: &str, now: Instant) {
+        let before = self.screens.current();
+        self.screens.shown(client, name);
+        if self.screens.current() != before && self.screens.waking() && self.saver.sleep() != Sleep::None {
+            self.saver.wake(now);
+        }
+    }
+
+    fn tick(&mut self, near: Option<bool>, clock_known: bool, now: Instant) {
+        let settings = self.settings;
+        self.saver.presence(near, &settings, now);
+        let situation = Situation { ui: self.screens.connected(), held: self.screens.held(), clock: clock_known && self.screens.present(now) };
+        self.saver.tick(&settings, situation, now);
+    }
+}
+
 struct Shared {
     core: Mutex<Core>,
     store: Mutex<()>,
+    unsaved: AtomicBool,
     changes: AtomicU64,
 }
 
@@ -381,7 +414,9 @@ impl Screensaver {
     pub fn load(backlight_on: bool) -> Self {
         let sleep = if backlight_on { Sleep::None } else { Sleep::Off };
         let core = Core { settings: read_settings(), saver: Saver::new(sleep, Instant::now()), screens: Screens::default() };
-        Screensaver { shared: Arc::new(Shared { core: Mutex::new(core), store: Mutex::new(()), changes: AtomicU64::new(0) }) }
+        Screensaver {
+            shared: Arc::new(Shared { core: Mutex::new(core), store: Mutex::new(()), unsaved: AtomicBool::new(false), changes: AtomicU64::new(0) }),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Core> {
@@ -397,7 +432,8 @@ impl Screensaver {
     }
 
     pub fn screen(&self) -> Option<&'static str> {
-        self.lock().screens.current()
+        let core = self.lock();
+        screen_shown(core.saver.sleep(), core.screens.current())
     }
 
     pub fn changes(&self) -> u64 {
@@ -409,13 +445,26 @@ impl Screensaver {
     }
 
     fn change(&self, device: &Device, change: impl FnOnce(&mut Core, Instant)) {
+        self.change_and_enforce(device, change, false);
+    }
+
+    fn change_and_enforce(&self, device: &Device, change: impl FnOnce(&mut Core, Instant), enforce: bool) {
         let mut core = self.lock();
         let before = core.saver.sleep();
         change(&mut core, Instant::now());
         let after = core.saver.sleep();
         if before != after {
             transition(device, before, after);
+            self.changed();
+        } else if enforce && after.lit() {
+            device.set_backlight(true);
+        } else if enforce {
+            device.turn_display_off();
         }
+    }
+
+    pub fn refused(&self) {
+        self.changed();
     }
 
     pub fn set(&self, change: Change) {
@@ -427,9 +476,23 @@ impl Screensaver {
         core.settings = settings;
         drop(core);
         self.changed();
+        self.store();
+    }
+
+    fn store(&self) {
         let _store = self.shared.store.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(error) = storage::write_durably(SETTINGS_FILE, self.settings().render().as_bytes()) {
-            crate::log_warning!("screensaver: cannot store the settings: {error}");
+        let stored = storage::write_durably(SETTINGS_FILE, self.settings().render().as_bytes());
+        let was_unsaved = self.shared.unsaved.swap(stored.is_err(), Ordering::SeqCst);
+        match stored {
+            Err(error) if !was_unsaved => crate::log_warning!("screensaver: cannot store the settings, trying again every second: {error}"),
+            Ok(()) if was_unsaved => crate::log_info!("screensaver: the settings are stored"),
+            _ => {}
+        }
+    }
+
+    fn store_if_unsaved(&self) {
+        if self.shared.unsaved.load(Ordering::SeqCst) {
+            self.store();
         }
     }
 
@@ -446,53 +509,42 @@ impl Screensaver {
     }
 
     pub fn display_on(&self, device: &Device) {
-        self.change(device, |core, now| core.saver.wake(now));
-        device.set_backlight(true);
+        self.change_and_enforce(device, |core, now| core.saver.wake(now), true);
     }
 
-    pub fn display_off(&self, device: &Device, origin: Origin) {
-        self.change(device, |core, now| core.saver.display_off(origin, now));
-        device.turn_display_off();
-    }
-
-    pub fn ui_joined(&self, client: u64) {
-        self.lock().screens.joined(client);
-        self.changed();
+    pub fn display_off(&self, device: &Device) {
+        self.change_and_enforce(device, |core, now| core.saver.display_off(now), true);
     }
 
     pub fn ui_left(&self, client: u64) {
-        self.lock().screens.left(client);
+        self.lock().screens.left(client, Instant::now());
         self.changed();
     }
 
-    pub fn ui_screen(&self, client: u64, name: &str) {
-        let mut core = self.lock();
-        let before = core.screens.current();
-        core.screens.shown(client, name);
-        let after = core.screens.current();
-        drop(core);
-        if before != after {
+    pub fn ui_screen(&self, device: &Device, client: u64, name: &str) {
+        let before = self.screen();
+        self.change(device, |core, now| core.show(client, name, now));
+        if self.screen() != before {
             self.changed();
         }
     }
 
     fn tick(&self, device: &Device, near: Option<bool>, clock_known: bool) {
-        self.change(device, |core, now| {
-            let settings = core.settings;
-            core.saver.presence(near, &settings, now);
-            let situation = Situation { held: core.screens.held(), clock: clock_known && core.screens.connected() };
-            core.saver.tick(&settings, situation, now);
-        });
+        self.change(device, |core, now| core.tick(near, clock_known, now));
     }
 }
 
-fn find_touchscreen(class: &Path) -> Option<PathBuf> {
+fn find_input(class: &Path, name: &str) -> Option<PathBuf> {
     fs::read_dir(class)
         .ok()?
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("event"))
-        .find(|entry| fs::read_to_string(entry.path().join("device/name")).is_ok_and(|name| name.trim() == TOUCHSCREEN))
+        .find(|entry| fs::read_to_string(entry.path().join("device/name")).is_ok_and(|found| found.trim() == name))
         .map(|entry| Path::new(INPUT_DEVICES).join(entry.file_name()))
+}
+
+fn find_touchscreen(class: &Path) -> Option<(PathBuf, bool)> {
+    find_input(class, TOUCHSCREEN).map(|path| (path, false)).or_else(|| find_input(class, RAW_TOUCHSCREEN).map(|path| (path, true)))
 }
 
 fn decode(bytes: &[u8]) -> (u16, u16, i32) {
@@ -500,10 +552,29 @@ fn decode(bytes: &[u8]) -> (u16, u16, i32) {
     (event.type_, event.code, event.value)
 }
 
-fn read_touches(mut file: File, device: &Device) -> io::Result<()> {
+fn readable(file: &File, timeout: Duration) -> io::Result<bool> {
+    let mut poll = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    let ready = unsafe { libc::poll(&mut poll, 1, timeout.as_millis() as libc::c_int) };
+    match ready {
+        -1 => {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted { Ok(false) } else { Err(error) }
+        }
+        0 => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+fn read_touches(mut file: File, raw: bool, device: &Device) -> io::Result<()> {
     let size = std::mem::size_of::<libc::input_event>();
     let mut buffer = vec![0u8; size * EVENTS_PER_READ];
     loop {
+        if !readable(&file, RESCAN)? {
+            if raw && find_input(Path::new(INPUT_CLASS), TOUCHSCREEN).is_some() {
+                return Ok(());
+            }
+            continue;
+        }
         let count = file.read(&mut buffer)?;
         if count < size {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the touchscreen went away"));
@@ -519,8 +590,9 @@ fn read_touches(mut file: File, device: &Device) -> io::Result<()> {
 
 fn watch_touches(device: Device) {
     let mut missing_reported = false;
+    let mut raw_reported = false;
     loop {
-        let Some(path) = find_touchscreen(Path::new(INPUT_CLASS)) else {
+        let Some((path, raw)) = find_touchscreen(Path::new(INPUT_CLASS)) else {
             if !missing_reported {
                 crate::log_notice!("screensaver: no \"{TOUCHSCREEN}\" input device, looking again every {} s", RESCAN.as_secs());
                 missing_reported = true;
@@ -529,10 +601,14 @@ fn watch_touches(device: Device) {
             continue;
         };
         missing_reported = false;
+        if raw && !raw_reported {
+            crate::log_warning!("screensaver: no \"{TOUCHSCREEN}\" input device, reading touches from \"{RAW_TOUCHSCREEN}\" instead");
+            raw_reported = true;
+        }
         match File::open(&path) {
             Ok(file) => {
                 crate::log_info!("screensaver: reading touches from {}", path.display());
-                if let Err(error) = read_touches(file, &device) {
+                if let Err(error) = read_touches(file, raw, &device) {
                     crate::log_notice!("screensaver: {}: {error}", path.display());
                 }
             }
@@ -547,11 +623,13 @@ pub fn run(device: Device) {
     if let Err(error) = thread::Builder::new().name("touch-activity".into()).spawn(move || watch_touches(touch_device)) {
         crate::log_warning!("screensaver: cannot start a thread: {error}");
     }
+    device.brightness_control.recover_wake_duty(&device);
     let mut clock_known: Option<(Instant, bool)> = None;
     loop {
         let now = Instant::now();
         if clock_known.is_none_or(|(checked_at, _)| now.duration_since(checked_at) >= CLOCK_CHECK) {
             clock_known = Some((now, clock::source().is_some() && clock::zone().is_some()));
+            device.screensaver.store_if_unsaved();
         }
         let known = clock_known.is_some_and(|(_, known)| known);
         device.screensaver.tick(&device, device.presence.near(), known);
@@ -563,7 +641,7 @@ pub fn run(device: Device) {
 mod tests {
     use super::*;
 
-    const AWAKE: Situation = Situation { held: false, clock: true };
+    const AWAKE: Situation = Situation { ui: true, held: false, clock: true };
 
     fn seconds(start: Instant, seconds: u64) -> Instant {
         start + Duration::from_secs(seconds)
@@ -619,7 +697,8 @@ mod tests {
         assert_eq!(delay_from(3600.0), Ok(3600));
         assert_eq!(delay_from(119.6), Ok(120));
         assert_eq!(delay_from(29.4), Err("a delay that is not 30 to 3600 s"));
-        assert_eq!(delay_from(3600.6), Err("a delay that is not 30 to 3600 s"));
+        assert_eq!(delay_from(29.9), Err("a delay that is not 30 to 3600 s"));
+        assert_eq!(delay_from(3600.2), Err("a delay that is not 30 to 3600 s"));
         assert_eq!(delay_from(-120.0), Err("a delay that is not 30 to 3600 s"));
         assert_eq!(delay_from(f32::NAN), Err("a delay that is not a number"));
         assert_eq!(delay_from(f32::INFINITY), Err("a delay that is not a number"));
@@ -682,10 +761,23 @@ mod tests {
     }
 
     #[test]
+    fn without_a_ui_the_timer_does_not_run() {
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        let no_ui = Situation { ui: false, held: false, clock: false };
+        saver.tick(&settings(Mode::Black), no_ui, seconds(start, 1000));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&settings(Mode::Black), AWAKE, seconds(start, 1119));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&settings(Mode::Black), AWAKE, seconds(start, 1120));
+        assert_eq!(saver.sleep(), Sleep::Black);
+    }
+
+    #[test]
     fn holding_screens_keep_the_panel_awake_and_restart_the_timer_from_full() {
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
-        let held = Situation { held: true, clock: true };
+        let held = Situation { ui: true, held: true, clock: true };
         saver.tick(&settings(Mode::Clock), held, seconds(start, 1000));
         assert_eq!(saver.sleep(), Sleep::None);
         saver.tick(&settings(Mode::Clock), AWAKE, seconds(start, 1119));
@@ -698,33 +790,81 @@ mod tests {
     fn the_holding_screens_are_those_of_priority_one_to_six_and_the_control_centre() {
         let mut screens = Screens::default();
         assert!(!screens.connected() && !screens.held() && screens.current().is_none());
-        screens.joined(1);
-        assert!(screens.connected() && !screens.held() && screens.current().is_none());
         for (slug, _) in SCREENS {
             screens.shown(1, slug);
             assert_eq!(screens.held(), HOLDING_SCREENS.contains(&slug), "{slug}");
             assert_eq!(screens.current(), Some(slug));
         }
         screens.shown(1, "something-new");
-        assert!(!screens.held() && screens.current().is_none());
+        assert!(screens.connected() && !screens.held() && screens.current().is_none());
     }
 
     #[test]
     fn the_newest_connection_tells_the_screen() {
+        let start = Instant::now();
         let mut screens = Screens::default();
-        screens.joined(1);
         screens.shown(1, "prompt");
-        screens.joined(2);
-        assert_eq!(screens.current(), None);
-        assert!(!screens.held());
         screens.shown(2, "dashboard");
         screens.shown(1, "info");
         assert_eq!(screens.current(), Some("dashboard"));
-        screens.left(2);
+        screens.left(2, start);
         assert_eq!(screens.current(), Some("info"));
         assert!(screens.held());
-        screens.left(1);
+        screens.left(1, start);
         assert!(!screens.connected() && screens.current().is_none());
+    }
+
+    #[test]
+    fn a_ui_counts_from_its_first_screen_and_for_ten_seconds_after_the_last_one_left() {
+        let start = Instant::now();
+        let mut screens = Screens::default();
+        assert!(!screens.present(start));
+        screens.left(1, start);
+        assert!(!screens.present(start));
+        screens.shown(1, "dashboard");
+        assert!(screens.present(start));
+        screens.left(1, start);
+        assert!(!screens.connected());
+        assert!(screens.present(start + Duration::from_millis(9_900)));
+        assert!(!screens.present(seconds(start, 10)));
+    }
+
+    #[test]
+    fn a_ui_that_leaves_during_the_clock_keeps_it_for_ten_seconds() {
+        let start = Instant::now();
+        let mut core = Core { settings: settings(Mode::Clock), saver: Saver::new(Sleep::None, start), screens: Screens::default() };
+        core.show(1, "dashboard", start);
+        core.tick(Some(false), true, seconds(start, 120));
+        assert_eq!(core.saver.sleep(), Sleep::Clock);
+        core.screens.left(1, seconds(start, 200));
+        core.tick(Some(false), true, start + Duration::from_millis(209_900));
+        assert_eq!(core.saver.sleep(), Sleep::Clock);
+        core.tick(Some(false), true, seconds(start, 210));
+        assert_eq!(core.saver.sleep(), Sleep::Black);
+        core.show(2, "dashboard", seconds(start, 211));
+        core.tick(Some(false), true, seconds(start, 212));
+        assert_eq!(core.saver.sleep(), Sleep::Black);
+    }
+
+    #[test]
+    fn a_prompt_or_identify_wakes_and_the_update_screen_does_not() {
+        for (screen, sleep) in [("prompt", Sleep::None), ("identify", Sleep::None), ("update", Sleep::Clock), ("restart", Sleep::Clock), ("dashboard", Sleep::Clock)] {
+            let start = Instant::now();
+            let mut core = Core { settings: settings(Mode::Clock), saver: Saver::new(Sleep::None, start), screens: Screens::default() };
+            core.show(1, "dashboard", start);
+            core.tick(Some(false), true, seconds(start, 120));
+            core.show(1, screen, seconds(start, 121));
+            assert_eq!(core.saver.sleep(), sleep, "{screen}");
+        }
+    }
+
+    #[test]
+    fn the_screen_sensor_names_the_agents_own_sleep_first() {
+        assert_eq!(screen_shown(Sleep::None, Some("control-centre")), Some("control centre"));
+        assert_eq!(screen_shown(Sleep::None, None), None);
+        assert_eq!(screen_shown(Sleep::Clock, Some("dashboard")), Some("screensaver"));
+        assert_eq!(screen_shown(Sleep::Black, None), Some("screensaver"));
+        assert_eq!(screen_shown(Sleep::Off, Some("dashboard")), Some("display off"));
     }
 
     #[test]
@@ -739,27 +879,28 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_falls_back_to_black_and_back_while_asleep() {
+    fn the_clock_falls_back_to_black_and_black_never_lights_by_itself() {
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
-        let no_clock = Situation { held: false, clock: false };
+        let no_clock = Situation { ui: true, held: false, clock: false };
         saver.tick(&settings(Mode::Clock), no_clock, seconds(start, 120));
         assert_eq!(saver.sleep(), Sleep::Black);
         saver.tick(&settings(Mode::Clock), AWAKE, seconds(start, 121));
-        assert_eq!(saver.sleep(), Sleep::Clock);
-        saver.tick(&settings(Mode::Clock), no_clock, seconds(start, 122));
         assert_eq!(saver.sleep(), Sleep::Black);
-        saver.tick(&settings(Mode::Black), AWAKE, seconds(start, 123));
+        let (mut saver, now) = sleeping(Mode::Clock);
+        saver.tick(&settings(Mode::Clock), no_clock, now);
+        assert_eq!(saver.sleep(), Sleep::Black);
+        saver.tick(&settings(Mode::Clock), AWAKE, now);
         assert_eq!(saver.sleep(), Sleep::Black);
     }
 
     #[test]
-    fn a_new_mode_applies_while_asleep_and_off_wakes() {
+    fn black_applies_while_asleep_and_off_wakes() {
         let (mut saver, now) = sleeping(Mode::Clock);
         saver.tick(&settings(Mode::Black), AWAKE, now);
         assert_eq!(saver.sleep(), Sleep::Black);
         saver.tick(&settings(Mode::Clock), AWAKE, now);
-        assert_eq!(saver.sleep(), Sleep::Clock);
+        assert_eq!(saver.sleep(), Sleep::Black);
         saver.tick(&settings(Mode::Off), AWAKE, now);
         assert_eq!(saver.sleep(), Sleep::None);
     }
@@ -775,7 +916,7 @@ mod tests {
         }
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
-        saver.display_off(Origin::Panel, start);
+        saver.display_off(start);
         saver.wake(start);
         assert_eq!(saver.sleep(), Sleep::None);
     }
@@ -800,7 +941,7 @@ mod tests {
         assert_eq!(saver.sleep(), Sleep::Black);
         let start = Instant::now();
         let mut off = Saver::new(Sleep::None, start);
-        off.display_off(Origin::HomeAssistant, start);
+        off.display_off(start);
         off.tick(&settings(Mode::Off), AWAKE, seconds(start, 1000));
         assert_eq!(off.sleep(), Sleep::Off);
     }
@@ -828,13 +969,15 @@ mod tests {
         let mut saver = Saver::new(Sleep::None, start);
         let wake = Settings::default();
         saver.presence(Some(true), &wake, start);
-        saver.display_off(Origin::HomeAssistant, start);
+        saver.display_off(start);
         saver.presence(Some(true), &wake, seconds(start, 10));
         assert_eq!(saver.sleep(), Sleep::Off);
         saver.presence(None, &wake, seconds(start, 11));
         saver.tick(&wake, AWAKE, seconds(start, 200));
         assert_eq!(saver.sleep(), Sleep::Off);
-        saver.presence(Some(true), &wake, seconds(start, 201));
+        saver.presence(Some(false), &wake, seconds(start, 201));
+        saver.presence(Some(false), &wake, seconds(start, 206));
+        saver.presence(Some(true), &wake, seconds(start, 207));
         assert_eq!(saver.sleep(), Sleep::None);
     }
 
@@ -857,7 +1000,7 @@ mod tests {
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
         saver.presence(Some(true), &wake, start);
-        saver.display_off(Origin::Panel, start);
+        saver.display_off(start);
         saver.presence(Some(false), &wake, seconds(start, 1));
         saver.presence(Some(true), &wake, seconds(start, 3));
         assert_eq!(saver.sleep(), Sleep::Off);
@@ -878,7 +1021,7 @@ mod tests {
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
         saver.presence(Some(false), &wake, start);
-        saver.display_off(Origin::Panel, seconds(start, 60));
+        saver.display_off(seconds(start, 60));
         saver.presence(Some(false), &wake, seconds(start, 64));
         saver.presence(Some(true), &wake, seconds(start, 64));
         assert_eq!(saver.sleep(), Sleep::Off);
@@ -893,7 +1036,7 @@ mod tests {
         let wake = Settings::default();
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
-        saver.display_off(Origin::Panel, start);
+        saver.display_off(start);
         saver.presence(Some(false), &wake, seconds(start, 1));
         saver.presence(None, &wake, seconds(start, 4));
         saver.presence(Some(false), &wake, seconds(start, 5));
@@ -902,13 +1045,17 @@ mod tests {
     }
 
     #[test]
-    fn display_off_from_home_assistant_wakes_on_presence_at_once() {
+    fn a_display_off_ignores_presence_for_five_seconds_even_with_nobody_near() {
         let wake = Settings::default();
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
         saver.presence(Some(false), &wake, start);
-        saver.display_off(Origin::HomeAssistant, start);
+        saver.display_off(start);
         saver.presence(Some(true), &wake, start + Duration::from_millis(100));
+        assert_eq!(saver.sleep(), Sleep::Off);
+        saver.presence(Some(false), &wake, seconds(start, 2));
+        saver.presence(Some(false), &wake, seconds(start, 7));
+        saver.presence(Some(true), &wake, seconds(start, 8));
         assert_eq!(saver.sleep(), Sleep::None);
     }
 
@@ -927,8 +1074,13 @@ mod tests {
             fs::create_dir_all(class.join(event).join("device")).unwrap();
             fs::write(class.join(event).join("device/name"), name).unwrap();
         }
-        assert_eq!(find_touchscreen(&class), Some(PathBuf::from("/dev/input/event1")));
+        assert_eq!(find_touchscreen(&class), Some((PathBuf::from("/dev/input/event1"), false)));
+        fs::create_dir_all(class.join("event2/device")).unwrap();
+        fs::write(class.join("event2/device/name"), "Hynitron cst3xx Touchscreen\n").unwrap();
+        assert_eq!(find_touchscreen(&class), Some((PathBuf::from("/dev/input/event1"), false)));
         fs::write(class.join("event1/device/name"), "cst226se\n").unwrap();
+        assert_eq!(find_touchscreen(&class), Some((PathBuf::from("/dev/input/event2"), true)));
+        fs::write(class.join("event2/device/name"), "gpio-keys\n").unwrap();
         assert_eq!(find_touchscreen(&class), None);
         fs::remove_dir_all(&class).unwrap();
         assert_eq!(find_touchscreen(&class), None);
@@ -936,6 +1088,8 @@ mod tests {
 
     #[test]
     fn decodes_input_events_of_the_kernel_layout() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<libc::input_event>(), 24);
         let event = libc::input_event { time: libc::timeval { tv_sec: 1, tv_usec: 2 }, type_: EV_KEY, code: BTN_TOUCH, value: 1 };
         let bytes = unsafe { std::slice::from_raw_parts((&event as *const libc::input_event).cast::<u8>(), std::mem::size_of::<libc::input_event>()) };
         assert_eq!(decode(bytes), (EV_KEY, BTN_TOUCH, 1));

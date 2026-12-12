@@ -9,7 +9,6 @@ use serde_json::Value;
 use crate::brightness::{Level, Phase};
 use crate::device::Device;
 use crate::esphome::KeyStore;
-use crate::screensaver::Origin;
 use crate::settings::{self, Setting};
 use crate::voice::{Mode, Voice, MAXIMUM_VOLUME};
 
@@ -330,7 +329,6 @@ fn check(screens: &HashMap<u64, Screen>, client: u64, command: &Command, gate: G
 }
 
 pub enum Event {
-    Joined(u64),
     Message(u64, Value),
     Left(u64),
 }
@@ -394,7 +392,7 @@ fn act(device: &Device, slow: &Sender<Act>, act: Act, seen: u64) {
         Act::Apply(Command { setting: setting @ (Setting::MicrophoneMute(_) | Setting::VoiceMode(_) | Setting::RememberedWakeWordMode), .. }) => act_on_voice(&device.voice, setting, seen),
         Act::Apply(Command { setting: Setting::AutoBrightness(auto), .. }) => device.brightness_control.choose_auto(auto).then_some(Act::StoreBrightness),
         Act::Apply(Command { setting: Setting::Display(false), .. }) => {
-            device.screensaver.display_off(device, Origin::Panel);
+            device.screensaver.display_off(device);
             None
         }
         Act::Apply(command @ Command { setting: Setting::Brightness(_) | Setting::Display(_), .. }) => {
@@ -475,10 +473,6 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
         centre.outside_voice_choices(seen);
         let acts = match event {
             None => Vec::new(),
-            Some(Event::Joined(client)) => {
-                device.screensaver.ui_joined(client);
-                Vec::new()
-            }
             Some(Event::Left(client)) => {
                 device.screensaver.ui_left(client);
                 centre.left(client, now)
@@ -486,7 +480,7 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
             Some(Event::Message(client, message)) => match message.get("type").and_then(Value::as_str) {
                 Some("screen") => {
                     let name = message.get("name").and_then(Value::as_str).unwrap_or_default();
-                    device.screensaver.ui_screen(client, name);
+                    device.screensaver.ui_screen(&device, client, name);
                     centre.screen(client, name, now)
                 }
                 Some("wake") => {
