@@ -17,7 +17,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | GPU Mali-G31 | Panfrost | works (Mesa, renders the kiosk) |
 | Touch CST226SE | `hynitron_cstxxx` + patch | works (multi-touch, correct orientation); controller firmware and experiments: [docs/touch-controller.md](docs/touch-controller.md) |
 | Wi-Fi RTL8723DS | `rtw88_8723ds` | works |
-| Bluetooth RTL8723DS | `hci_uart` H5 + `btrtl` | works (vendor firmware) |
+| Bluetooth RTL8723DS | `hci_uart` H5 + `btrtl` | works (vendor firmware from the panel's own `vendor` partition) |
 | Light/proximity sensor | `stk3310` | works |
 | Speaker (RK809 codec), microphones (PX30 PDM) | `rk817` codec, `rockchip_pdm` | works (playback; both PDM microphones measured with test signals, no person's speech recorded yet) |
 | Zigbee/Thread module EFR32MG21 | UART5 | Zigbee coordinator over the network (EZSP bridge in the agent, EmberZNet 9.1.1.2; used with the panel's radio for probing and flashing, no Zigbee network run through it yet); Thread RCP image tested, border router planned |
