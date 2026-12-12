@@ -32,6 +32,9 @@ const FLOW_CONTROL_FILE: &str = "/data/wallview/radio-flow-control";
 const FLASH_FILE: &str = "/data/wallview/radio-flash";
 const OTBR_AGENT: &str = "/usr/sbin/otbr-agent";
 const ROUTER_PROVEN: bool = false;
+const THREAD_READY: bool = false;
+const MARKER_PROBES: usize = 3;
+const MARKER_PROBE_GAP: Duration = Duration::from_secs(10);
 pub const BRIDGE_PORT: u16 = 6638;
 const SERVICE_TYPE: &str = "_zigbee-coordinator._tcp.local.";
 const IDLE: Duration = Duration::from_millis(500);
@@ -109,6 +112,7 @@ struct State {
     step: String,
     progress: Option<u8>,
     last_error: String,
+    marker: bool,
 }
 
 pub struct UpdateReport {
@@ -127,6 +131,10 @@ fn fits(mode: Mode, running: Option<&Running>) -> bool {
         (Some(firmware), Some(running)) => running.firmware() == Some(firmware),
         (Some(_), None) => false,
     }
+}
+
+fn ready_for(state: &State, mode: Mode) -> bool {
+    !(state.marker && mode.needs().is_some()) && fits(mode, state.running.as_ref())
 }
 
 fn file_name(image: &Image) -> String {
@@ -190,7 +198,7 @@ impl Radio {
             .filter(|mode| match mode {
                 Mode::Off | Mode::ZigbeeCoordinator => true,
                 Mode::ZigbeeRouter => ROUTER_PROVEN && self.image(Firmware::ZigbeeRouter).is_some(),
-                Mode::Thread => Path::new(OTBR_AGENT).exists() && self.image(Firmware::OpenThreadRcp).is_some(),
+                Mode::Thread => THREAD_READY && Path::new(OTBR_AGENT).exists() && self.image(Firmware::OpenThreadRcp).is_some(),
             })
             .collect()
     }
@@ -221,7 +229,7 @@ impl Radio {
             self.changed();
             return;
         }
-        if fits(mode, state.running.as_ref()) {
+        if ready_for(&state, mode) {
             state.pending = None;
             drop(state);
             self.store_mode(mode);
@@ -238,8 +246,10 @@ impl Radio {
         }
         let target = state.pending.map(|(mode, _)| mode).unwrap_or_else(|| self.mode());
         let in_bootloader = matches!(state.running, Some(Running::Bootloader(_)));
-        if target.needs().is_none() || (fits(target, state.running.as_ref()) && !in_bootloader) {
+        if target.needs().is_none() || (ready_for(&state, target) && !in_bootloader) {
             state.pending = None;
+            drop(state);
+            self.store_mode(target);
         } else if self.client_connected() {
             state.last_error = HOST_CONNECTED.into();
         } else {
@@ -303,10 +313,13 @@ impl Radio {
                 mode.label()
             );
         }
+        if state.marker {
+            return "A radio flash did not finish: press Apply radio mode to install the firmware again.".into();
+        }
         match &state.running {
             Some(Running::Bootloader(_)) => "The radio waits in its bootloader: choose a mode and press Apply radio mode.".into(),
             Some(Running::Silent) => "The radio does not answer.".into(),
-            Some(_) if fits(self.mode(), state.running.as_ref()) => "Ready".into(),
+            Some(_) if ready_for(&state, self.mode()) => "Ready".into(),
             Some(_) => "The radio firmware does not match the mode: press Apply radio mode.".into(),
             None => "Unknown".into(),
         }
@@ -338,9 +351,36 @@ impl Radio {
         }
     }
 
+    fn bridge_allowed(&self, state: &State) -> bool {
+        self.mode() == Mode::ZigbeeCoordinator
+            && !state.busy
+            && state.job.is_none()
+            && !state.marker
+            && !matches!(state.running, Some(Running::Bootloader(_)))
+    }
+
     fn wants_bridge(&self) -> bool {
         let state = self.state();
-        self.mode() == Mode::ZigbeeCoordinator && !state.busy && state.job.is_none() && !matches!(state.running, Some(Running::Bootloader(_)))
+        self.bridge_allowed(&state)
+    }
+
+    fn keep_bridge(&self, host_connected: bool) -> bool {
+        let mut state = self.state();
+        if host_connected && state.job.take().is_some() {
+            state.last_error = HOST_CONNECTED.into();
+            self.changed();
+        }
+        self.bridge_allowed(&state)
+    }
+
+    fn clear_marker(&self) {
+        match storage::remove_durably(FLASH_FILE) {
+            Ok(()) => {
+                self.state().marker = false;
+                self.changed();
+            }
+            Err(error) => crate::log_warning!("radio: cannot remove {FLASH_FILE}: {error}"),
+        }
     }
 
     fn set_running(&self, running: Option<Running>) {
@@ -372,6 +412,7 @@ impl Radio {
             let mut words = text.split_whitespace();
             Some((words.next()?.to_string(), Mode::from_id(words.next()?)?))
         });
+        self.state().marker = marker.is_some();
         let mut serial = match Serial::open() {
             Ok(serial) => serial,
             Err(error) => {
@@ -380,13 +421,26 @@ impl Radio {
             }
         };
         let hint = self.images.iter().map(|image| image.firmware).find(|firmware| marker.as_ref().is_some_and(|(id, _)| id == firmware.id()));
-        let running = match flasher::probe(&mut serial, hint.or(self.mode().needs())) {
+        let mut running = match flasher::probe(&mut serial, hint.or(self.mode().needs())) {
             Ok(running) => running,
             Err(error) => {
                 crate::log_notice!("radio: probe: {error}");
                 return;
             }
         };
+        for _ in 0..MARKER_PROBES {
+            if marker.is_none() || running != Running::Silent {
+                break;
+            }
+            thread::sleep(MARKER_PROBE_GAP);
+            match flasher::probe(&mut serial, hint) {
+                Ok(again) => running = again,
+                Err(error) => {
+                    crate::log_notice!("radio: probe: {error}");
+                    return;
+                }
+            }
+        }
         self.set_running(Some(running.clone()));
         let Some((firmware_id, mode)) = marker else {
             return;
@@ -400,9 +454,11 @@ impl Radio {
             });
             return;
         }
-        if let Err(error) = storage::remove_durably(FLASH_FILE) {
-            crate::log_warning!("radio: cannot remove {FLASH_FILE}: {error}");
+        if running.firmware().is_none() {
+            crate::log_notice!("radio: an interrupted flash left the radio silent, waiting for Apply radio mode");
+            return;
         }
+        self.clear_marker();
         if running.firmware().is_some_and(|firmware| firmware.id() == firmware_id) && fits(mode, Some(&running)) {
             self.store_mode(mode);
         }
@@ -444,6 +500,7 @@ impl Radio {
                 Job::Switch(mode) => {
                     let firmware = mode.needs().ok_or("this mode needs no radio firmware")?;
                     if running.firmware() == Some(firmware) {
+                        radio.clear_marker();
                         radio.store_mode(mode);
                         return Ok(());
                     }
@@ -473,6 +530,8 @@ impl Radio {
             .and_then(|fallback| Radio::payload(fallback).ok());
         storage::write_durably(FLASH_FILE, format!("{} {}\n", image.firmware.id(), mode.id()).as_bytes())
             .map_err(|error| format!("cannot record the flash in {FLASH_FILE}: {error}"))?;
+        self.state().marker = true;
+        self.changed();
         crate::log_notice!("radio: installing {} ({}) over {}", target.name, image.sha256, running.describe());
         let outcome = flasher::install(serial, &target, fallback.as_ref(), running, &mut |step| self.report(step));
         let (now, result) = match outcome {
@@ -490,10 +549,8 @@ impl Radio {
             }
             Ok(Outcome::NotStarted { running: now, error }) | Ok(Outcome::Stuck { running: now, error }) => (now, Err(error)),
         };
-        if !matches!(now, Running::Bootloader(_)) {
-            if let Err(error) = storage::remove_durably(FLASH_FILE) {
-                crate::log_warning!("radio: cannot remove {FLASH_FILE}: {error}");
-            }
+        if now.firmware().is_some() {
+            self.clear_marker();
         }
         if !fits(self.mode(), Some(&now)) {
             self.store_mode(Mode::Off);
@@ -639,8 +696,11 @@ fn bridge(radio: &Radio, node_name: &str, friendly_name: &str, serial_number: &s
         }
     };
 
-    while radio.wants_bridge() {
+    loop {
         reap(&mut session, &mut refused_logged);
+        if !radio.keep_bridge(session.is_some()) {
+            break;
+        }
         match listener.accept() {
             Ok((stream, peer)) => {
                 reap(&mut session, &mut refused_logged);

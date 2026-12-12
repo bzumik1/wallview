@@ -131,7 +131,7 @@ def gbl_tag(identifier, value):
 def build_image(metadata):
     code = bytearray(b"\xa5" * 4000)
     code[0:8] = struct.pack("<II", 0x20001000, 0x4E9D)
-    data = gbl_tag(0x03A617EB, struct.pack(">I", 0x03000000) + struct.pack("<I", 0))
+    data = gbl_tag(0x03A617EB, struct.pack("<II", 0x03000000, 0))
     data += gbl_tag(0xF40A0AF4, bytes(28))
     data += gbl_tag(0xF60808F6, json.dumps(metadata).encode())
     data += gbl_tag(0xFE0101FE, struct.pack("<I", 0x4000) + bytes(code))

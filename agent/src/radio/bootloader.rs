@@ -156,14 +156,24 @@ pub fn upload(link: &mut dyn Link, image: &[u8], progress: &mut dyn FnMut(u8)) -
             }
         }
     }
-    match send_until_acknowledged(link, &[EOT])? {
-        Some(Reply::Ack) => {}
-        _ => {
-            finish_status(link)?;
-            return Ok(Upload::Failed("the end of the upload was not acknowledged".into()));
+    end_upload(link)
+}
+
+fn end_upload(link: &mut dyn Link) -> io::Result<Upload> {
+    let mut received = Vec::new();
+    for _ in 0..=BLOCK_RETRIES {
+        link.send(&[EOT])?;
+        wait_for(link, &mut received, STATUS_TIMEOUT, |text| status_message(text).is_some() || text.last() == Some(&NAK))?;
+        if status_message(&received).is_some() {
+            break;
+        }
+        if received.last() == Some(&NAK) {
+            received.clear();
         }
     }
-    Ok(match finish_status(link)? {
+    let status = status_message(&received);
+    wait_for(link, &mut received, MENU_TIMEOUT, |text| find(text, MENU_PROMPT).is_some())?;
+    Ok(match status {
         Some(Ok(())) => Upload::Complete,
         Some(Err(message)) => Upload::Failed(message),
         None => Upload::Failed("the bootloader reported no upload result".into()),

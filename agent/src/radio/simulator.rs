@@ -29,6 +29,7 @@ enum State {
 #[derive(Default)]
 pub struct Faults {
     pub lose_block_replies: Vec<usize>,
+    pub lose_end_reply: bool,
     pub reject_uploads: usize,
     pub cut_uploads: usize,
     pub silent_new_application: bool,
@@ -144,7 +145,9 @@ impl Chip {
 
     fn xmodem(&mut self, received: &mut Vec<u8>, byte: u8) {
         if self.input.is_empty() && byte == 0x04 {
-            self.emit(&[0x06]);
+            if !std::mem::take(&mut self.faults.lose_end_reply) {
+                self.emit(&[0x06]);
+            }
             let image = std::mem::take(received);
             match firmware_of(&image) {
                 Some(firmware) => {

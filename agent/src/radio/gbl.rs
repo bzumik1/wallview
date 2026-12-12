@@ -86,7 +86,7 @@ pub fn validate(data: &[u8]) -> Result<Image, String> {
                 if length != 8 {
                     return Err("the GBL header has the wrong length".into());
                 }
-                let version = u32::from_be_bytes([value[0], value[1], value[2], value[3]]);
+                let version = word(value, 0);
                 if version >> 24 != GBL_MAJOR {
                     return Err(format!("GBL version {version:#010x} is not version 3"));
                 }
@@ -174,7 +174,7 @@ pub mod tests {
     }
 
     fn header() -> (u32, Vec<u8>) {
-        let mut value = 0x0300_0000u32.to_be_bytes().to_vec();
+        let mut value = 0x0300_0000u32.to_le_bytes().to_vec();
         value.extend_from_slice(&PLAIN.to_le_bytes());
         (HEADER, value)
     }
@@ -195,6 +195,12 @@ pub mod tests {
     #[test]
     fn crc32_matches_zlib() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn test_images_start_like_the_built_ones() {
+        let data = image("{}", 1000);
+        assert_eq!(&data[..16], &[0xEB, 0x17, 0xA6, 0x03, 0x08, 0, 0, 0, 0, 0, 0, 0x03, 0, 0, 0, 0]);
     }
 
     #[test]

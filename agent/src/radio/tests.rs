@@ -63,6 +63,26 @@ fn lost_xmodem_replies_resend_the_block() {
 }
 
 #[test]
+fn a_lost_reply_to_the_end_of_the_upload_keeps_the_upload() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.lose_end_reply = true;
+    assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::Installed(_)));
+    assert_eq!(chip.uploads, 1);
+}
+
+#[test]
+fn an_unfinished_flash_never_counts_as_ready() {
+    let ncp = Running::Ezsp(super::ezsp::Info { protocol: 19, stack_version: "9.1.1.2".into() });
+    let mut state = super::State { running: Some(ncp), ..Default::default() };
+    assert!(super::ready_for(&state, super::Mode::ZigbeeCoordinator));
+    state.marker = true;
+    assert!(!super::ready_for(&state, super::Mode::ZigbeeCoordinator));
+    assert!(super::ready_for(&state, super::Mode::Off));
+    state.running = None;
+    assert!(!super::ready_for(&state, super::Mode::ZigbeeCoordinator));
+}
+
+#[test]
 fn two_failed_uploads_fall_back_to_the_previous_firmware() {
     let mut chip = Chip::running(Firmware::ZigbeeNcp);
     chip.faults.cut_uploads = 2;
