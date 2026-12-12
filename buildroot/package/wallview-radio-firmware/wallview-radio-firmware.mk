@@ -13,11 +13,13 @@ WALLVIEW_RADIO_FIRMWARE_FILES = \
 WALLVIEW_RADIO_FIRMWARE_TARGET = $(TARGET_DIR)/usr/share/wallview/radio
 
 define WALLVIEW_RADIO_FIRMWARE_CHECK_GBL_DIR
-	@test -d "$(WALLVIEW_RADIO_GBL_DIR)" || { \
-		echo "wallview-radio-firmware: $(WALLVIEW_RADIO_GBL_DIR) does not exist;" \
-			"run tools/fetch-radio-firmware.sh first (docs/radio-modes.md)" >&2; \
-		exit 1; \
-	}
+	@for file in $(WALLVIEW_RADIO_FIRMWARE_FILES); do \
+		test -f "$(WALLVIEW_RADIO_GBL_DIR)/$$file" || { \
+			echo "wallview-radio-firmware: $(WALLVIEW_RADIO_GBL_DIR)/$$file is missing;" \
+				"run tools/fetch-radio-firmware.sh first (docs/radio-modes.md)" >&2; \
+			exit 1; \
+		}; \
+	done
 endef
 WALLVIEW_RADIO_FIRMWARE_PRE_DOWNLOAD_HOOKS += WALLVIEW_RADIO_FIRMWARE_CHECK_GBL_DIR
 
@@ -26,6 +28,7 @@ define WALLVIEW_RADIO_FIRMWARE_EXTRACT_CMDS
 endef
 
 define WALLVIEW_RADIO_FIRMWARE_INSTALL_TARGET_CMDS
+	rm -rf $(WALLVIEW_RADIO_FIRMWARE_TARGET)
 	$(foreach file,$(WALLVIEW_RADIO_FIRMWARE_FILES),$(INSTALL) -D -m 0644 $(@D)/$(file) $(WALLVIEW_RADIO_FIRMWARE_TARGET)/$(file)$(sep))
 	sed -n 's/^sha256  *\([0-9a-f]\{64\}\)  *\([^ ]*\.gbl\)$$/\1  \2/p' \
 		$(WALLVIEW_RADIO_FIRMWARE_PKGDIR)/wallview-radio-firmware.hash \

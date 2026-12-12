@@ -18,6 +18,8 @@ else
 fi
 
 mkdir -p "$dir"
+dir=$(cd "$dir" && pwd)
+cd "$root"
 printf '%s\n' "$sums" | while read -r _ file; do
 	gh release download "$tag" --pattern "$file" --dir "$dir" --clobber
 done
