@@ -84,7 +84,7 @@ jobs:
           sed 's/^/round ${{ matrix.round }}: /' /home/runner/round/round-${{ matrix.round }}.tar.sha256 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload result
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: round-${{ matrix.round }}
           retention-days: 14
@@ -92,7 +92,7 @@ jobs:
 
       - name: Upload tree
         if: matrix.round == 1
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: chromium-root
           retention-days: 14
@@ -200,7 +200,7 @@ jobs:
               "Chromium tree for WallView OS, pin \`SNAPSHOT=$SNAPSHOT\`, uncompressed tar SHA-256 \`$TAR_SHA256\` (verify with \`zstd -dc | sha256sum\`). Sources: release chromium-sources-$SNAPSHOT-${TAR_SHA256:0:12}." \
               "$name.sha256sums" "$name.tar.zst" "$name.packages.txt" "$name.sources.txt" "$name.tar.sha256"
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: chromium-sources-list
           retention-days: 14
