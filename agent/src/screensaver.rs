@@ -33,6 +33,7 @@ const BTN_TOUCH: u16 = 0x14a;
 const ABS_MT_TRACKING_ID: u16 = 0x39;
 const HOLDING_SCREENS: [&str; 7] = ["prompt", "update", "restart", "identify", "info", "setup", "control-centre"];
 const WAKING_SCREENS: [&str; 2] = ["prompt", "identify"];
+const SLEEP_SCREENS: [&str; 2] = ["screensaver", "display-off"];
 const SCREENS: [(&str, &str); 15] = [
     ("boot", "boot"),
     ("setup", "setup"),
@@ -226,6 +227,12 @@ impl Saver {
         self.presence_ignored = false;
     }
 
+    pub fn black_after_a_restart(&mut self) {
+        if self.sleep == Sleep::None {
+            self.sleep = Sleep::Black;
+        }
+    }
+
     pub fn display_off(&mut self, now: Instant) {
         self.sleep = Sleep::Off;
         self.presence_ignored = true;
@@ -290,10 +297,12 @@ pub struct Screens {
 }
 
 impl Screens {
-    pub fn left(&mut self, client: u64, now: Instant) {
-        if self.clients.remove(&client).is_some() && self.clients.is_empty() {
+    pub fn left(&mut self, client: u64, now: Instant) -> bool {
+        let known = self.clients.remove(&client).is_some();
+        if known && self.clients.is_empty() {
             self.last_left = Some(now);
         }
+        known
     }
 
     pub fn present(&self, now: Instant) -> bool {
@@ -325,7 +334,7 @@ pub fn screen_shown(sleep: Sleep, screen: Option<&'static str>) -> Option<&'stat
     match sleep {
         Sleep::Clock | Sleep::Black => Some("screensaver"),
         Sleep::Off => Some("display off"),
-        Sleep::None => screen.and_then(screen_words),
+        Sleep::None => screen.filter(|screen| !SLEEP_SCREENS.contains(screen)).and_then(screen_words),
     }
 }
 
@@ -412,8 +421,12 @@ fn transition(device: &Device, before: Sleep, after: Sleep) {
 
 impl Screensaver {
     pub fn load(backlight_on: bool) -> Self {
-        let sleep = if backlight_on { Sleep::None } else { Sleep::Off };
-        let core = Core { settings: read_settings(), saver: Saver::new(sleep, Instant::now()), screens: Screens::default() };
+        let now = Instant::now();
+        let mut saver = Saver::new(Sleep::None, now);
+        if !backlight_on {
+            saver.display_off(now);
+        }
+        let core = Core { settings: read_settings(), saver, screens: Screens::default() };
         Screensaver {
             shared: Arc::new(Shared { core: Mutex::new(core), store: Mutex::new(()), unsaved: AtomicBool::new(false), changes: AtomicU64::new(0) }),
         }
@@ -463,6 +476,23 @@ impl Screensaver {
         }
     }
 
+    fn resume_after_the_clock(&self, device: &Device) {
+        let Some(duty) = device.brightness_control.take_wake_duty() else {
+            return;
+        };
+        crate::log_info!("screensaver: the agent restarted during the clock, black until a wake to brightness {duty}");
+        let mut core = self.lock();
+        let before = core.saver.sleep();
+        core.saver.black_after_a_restart();
+        let after = core.saver.sleep();
+        if before != after {
+            transition(device, before, after);
+        }
+        device.write_brightness(duty);
+        device.brightness_control.backlight_changed();
+        self.changed();
+    }
+
     pub fn refused(&self) {
         self.changed();
     }
@@ -508,6 +538,11 @@ impl Screensaver {
         self.touch_down(device);
     }
 
+    pub fn enforce_backlight(&self, device: &Device) {
+        let core = self.lock();
+        device.set_backlight(core.saver.sleep().lit());
+    }
+
     pub fn display_on(&self, device: &Device) {
         self.change_and_enforce(device, |core, now| core.saver.wake(now), true);
     }
@@ -517,8 +552,10 @@ impl Screensaver {
     }
 
     pub fn ui_left(&self, client: u64) {
-        self.lock().screens.left(client, Instant::now());
-        self.changed();
+        let known = self.lock().screens.left(client, Instant::now());
+        if known {
+            self.changed();
+        }
     }
 
     pub fn ui_screen(&self, device: &Device, client: u64, name: &str) {
@@ -552,7 +589,7 @@ fn decode(bytes: &[u8]) -> (u16, u16, i32) {
     (event.type_, event.code, event.value)
 }
 
-fn readable(file: &File, timeout: Duration) -> io::Result<bool> {
+fn readable(file: &impl AsRawFd, timeout: Duration) -> io::Result<bool> {
     let mut poll = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     let ready = unsafe { libc::poll(&mut poll, 1, timeout.as_millis() as libc::c_int) };
     match ready {
@@ -565,32 +602,31 @@ fn readable(file: &File, timeout: Duration) -> io::Result<bool> {
     }
 }
 
-fn read_touches(mut file: File, raw: bool, device: &Device) -> io::Result<()> {
+fn read_touches(file: &mut (impl Read + AsRawFd), timeout: Duration, replaced: impl Fn() -> bool, mut touched: impl FnMut(bool)) -> io::Result<()> {
     let size = std::mem::size_of::<libc::input_event>();
     let mut buffer = vec![0u8; size * EVENTS_PER_READ];
     loop {
-        if !readable(&file, RESCAN)? {
-            if raw && find_input(Path::new(INPUT_CLASS), TOUCHSCREEN).is_some() {
+        if !readable(file, timeout)? {
+            if replaced() {
                 return Ok(());
             }
             continue;
         }
-        let count = file.read(&mut buffer)?;
+        let count = match file.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
         if count < size {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the touchscreen went away"));
         }
-        let touched = buffer[..count].chunks_exact(size).map(decode).any(|(kind, code, value)| touch_down(kind, code, value));
-        if touched {
-            device.screensaver.touch_down(device);
-        } else {
-            device.screensaver.activity();
-        }
+        touched(buffer[..count].chunks_exact(size).map(decode).any(|(kind, code, value)| touch_down(kind, code, value)));
     }
 }
 
 fn watch_touches(device: Device) {
     let mut missing_reported = false;
     let mut raw_reported = false;
+    let mut open_failure_reported = false;
     loop {
         let Some((path, raw)) = find_touchscreen(Path::new(INPUT_CLASS)) else {
             if !missing_reported {
@@ -606,13 +642,20 @@ fn watch_touches(device: Device) {
             raw_reported = true;
         }
         match File::open(&path) {
-            Ok(file) => {
+            Ok(mut file) => {
+                open_failure_reported = false;
                 crate::log_info!("screensaver: reading touches from {}", path.display());
-                if let Err(error) = read_touches(file, raw, &device) {
+                let replaced = || raw && find_input(Path::new(INPUT_CLASS), TOUCHSCREEN).is_some();
+                let touched = |down| if down { device.screensaver.touch_down(&device) } else { device.screensaver.activity() };
+                if let Err(error) = read_touches(&mut file, RESCAN, replaced, touched) {
                     crate::log_notice!("screensaver: {}: {error}", path.display());
                 }
             }
-            Err(error) => crate::log_notice!("screensaver: cannot open {}: {error}", path.display()),
+            Err(error) if !open_failure_reported => {
+                crate::log_notice!("screensaver: cannot open {}: {error}, trying again every {} s", path.display(), REOPEN.as_secs());
+                open_failure_reported = true;
+            }
+            Err(_) => {}
         }
         thread::sleep(REOPEN);
     }
@@ -623,7 +666,7 @@ pub fn run(device: Device) {
     if let Err(error) = thread::Builder::new().name("touch-activity".into()).spawn(move || watch_touches(touch_device)) {
         crate::log_warning!("screensaver: cannot start a thread: {error}");
     }
-    device.brightness_control.recover_wake_duty(&device);
+    device.screensaver.resume_after_the_clock(&device);
     let mut clock_known: Option<(Instant, bool)> = None;
     loop {
         let now = Instant::now();
@@ -868,6 +911,27 @@ mod tests {
     }
 
     #[test]
+    fn awake_the_screen_sensor_does_not_repeat_the_uis_last_sleep_screen() {
+        assert_eq!(screen_shown(Sleep::None, Some("screensaver")), None);
+        assert_eq!(screen_shown(Sleep::None, Some("display-off")), None);
+        assert_eq!(screen_shown(Sleep::None, Some("dashboard")), Some("dashboard"));
+    }
+
+    #[test]
+    fn a_restart_during_the_clock_comes_back_black_and_one_in_off_stays_off() {
+        let start = Instant::now();
+        let mut awake = Saver::new(Sleep::None, start);
+        awake.black_after_a_restart();
+        assert_eq!(awake.sleep(), Sleep::Black);
+        awake.tick(&settings(Mode::Clock), AWAKE, seconds(start, 1));
+        assert_eq!(awake.sleep(), Sleep::Black);
+        let mut dark = Saver::new(Sleep::None, start);
+        dark.display_off(start);
+        dark.black_after_a_restart();
+        assert_eq!(dark.sleep(), Sleep::Off);
+    }
+
+    #[test]
     fn the_screen_sensor_uses_the_words_of_the_design() {
         assert_eq!(screen_words("signed-out"), Some("signed out"));
         assert_eq!(screen_words("dashboard-problem"), Some("dashboard problem"));
@@ -1084,6 +1148,40 @@ mod tests {
         assert_eq!(find_touchscreen(&class), None);
         fs::remove_dir_all(&class).unwrap();
         assert_eq!(find_touchscreen(&class), None);
+    }
+
+    fn event(kind: u16, code: u16, value: i32) -> Vec<u8> {
+        let event = libc::input_event { time: libc::timeval { tv_sec: 1, tv_usec: 2 }, type_: kind, code, value };
+        unsafe { std::slice::from_raw_parts((&event as *const libc::input_event).cast::<u8>(), std::mem::size_of::<libc::input_event>()) }.to_vec()
+    }
+
+    #[test]
+    fn the_touch_reader_tells_touch_downs_from_other_activity_and_ends_when_the_device_goes() {
+        use std::io::Write;
+        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        writer.write_all(&[event(EV_ABS, ABS_MT_TRACKING_ID, 3), event(EV_KEY, BTN_TOUCH, 1), event(0, 0, 0)].concat()).unwrap();
+        let mut batches = Vec::new();
+        let writing = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            writer.write_all(&[event(EV_ABS, ABS_MT_TRACKING_ID, -1), event(EV_KEY, BTN_TOUCH, 0), event(0, 0, 0)].concat()).unwrap();
+            thread::sleep(Duration::from_millis(100));
+        });
+        let ended = read_touches(&mut reader, Duration::from_millis(20), || false, |down| batches.push(down));
+        writing.join().unwrap();
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(batches, [true, false]);
+    }
+
+    #[test]
+    fn the_raw_touch_reader_stops_once_the_touchscreen_of_the_ui_is_there() {
+        let (mut reader, _writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let checks = std::cell::Cell::new(0);
+        let replaced = || {
+            checks.set(checks.get() + 1);
+            checks.get() == 3
+        };
+        assert!(read_touches(&mut reader, Duration::from_millis(10), replaced, |_| panic!("no touches")).is_ok());
+        assert_eq!(checks.get(), 3);
     }
 
     #[test]

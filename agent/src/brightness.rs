@@ -649,20 +649,14 @@ impl Brightness {
         self.lock().wake_duty().unwrap_or(backlight.duty)
     }
 
-    pub fn recover_wake_duty(&self, device: &Device) {
-        let Ok(text) = fs::read_to_string(WAKE_DUTY_FILE) else {
-            return;
-        };
+    pub fn take_wake_duty(&self) -> Option<u32> {
+        let text = fs::read_to_string(WAKE_DUTY_FILE).ok()?;
         let state = self.lock();
-        if state.dimmed.is_none() {
-            if let Ok(duty) = text.trim().parse::<u32>() {
-                crate::log_info!("brightness: the agent restarted during the clock, back to brightness {duty}");
-                device.write_brightness(duty);
-            }
-            state.remember_wake_duty();
+        if state.dimmed.is_some() {
+            return None;
         }
-        drop(state);
-        self.changed();
+        state.remember_wake_duty();
+        text.trim().parse::<u32>().ok()
     }
 }
 

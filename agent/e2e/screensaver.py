@@ -153,7 +153,15 @@ class HomeAssistant:
         self.entities = {entity.object_id: entity for entity in entities}
         self.keys = {entity.object_id: entity.key for entity in entities}
         self.states = {}
-        api.subscribe_states(lambda state: self.states.__setitem__(state.key, state))
+        self.updates = {}
+        api.subscribe_states(self.received)
+
+    def received(self, state):
+        self.states[state.key] = state
+        self.updates[state.key] = self.updates.get(state.key, 0) + 1
+
+    def sent(self, object_id):
+        return self.updates.get(self.keys[object_id], 0)
 
     def value(self, object_id):
         state = self.states.get(self.keys[object_id])
@@ -249,6 +257,9 @@ async def settings_and_no_ui(home_assistant, touchscreen):
     for value in [29.9, 3600.2]:
         home_assistant.api.number_command(home_assistant.keys["screensaver_delay"], value)
     await never("a delay outside 30 to 3600 s is refused", lambda: home_assistant.value("screensaver_delay") != DELAY, 1)
+    sent = home_assistant.sent("screensaver")
+    home_assistant.api.select_command(home_assistant.keys["screensaver"], "Photos")
+    await home_assistant.until("an unknown option is refused and the kept one sent again", lambda: home_assistant.sent("screensaver") > sent and home_assistant.value("screensaver") == "Clock")
     await until("the agent reads the touchscreen", lambda: log_count(f"reading touches from {TOUCHSCREEN}") == 1)
     silent = await Ui.open()
     touchscreen.down()
@@ -266,6 +277,7 @@ async def clock_and_home_assistant(home_assistant, panel):
     await home_assistant.until("the Display light is on during the clock", lambda: home_assistant.value("display") is True)
     await home_assistant.until("and shows the brightness the panel wakes to", lambda: home_assistant.percent() == 50)
     await home_assistant.until("Screen says screensaver", lambda: home_assistant.value("screen") == "screensaver")
+    panel.screen("screensaver")
     home_assistant.light(state=True, brightness=0.6)
     await home_assistant.until("a light brightness during the clock changes the brightness to wake to", lambda: home_assistant.percent() == 60)
     home_assistant.light(state=True, transition_length=1.0)
@@ -281,27 +293,46 @@ async def clock_and_home_assistant(home_assistant, panel):
     check("a wake from the UI ends it", await panel.sleep_is("none", 1), panel.state["display"])
     check("at the brightness set during the clock, at once", lit() and duty() == FORTY, (read(f"{BACKLIGHT}/bl_power"), duty()))
     await home_assistant.until("the Display light is on again", lambda: home_assistant.value("display") is True)
+    await home_assistant.until("Screen does not repeat the UI's screensaver after a wake", lambda: home_assistant.missing("screen"))
 
 
-async def holds_touches_and_modes(home_assistant, panel, touchscreen):
+async def holds_and_touches(home_assistant, panel, touchscreen):
     panel.screen("prompt")
     await home_assistant.until("Screen names the prompt", lambda: home_assistant.value("screen") == "prompt")
-    await never("a prompt holds the screensaver off", lambda: panel.state["display"]["sleep"] != "none" or not lit(), DELAY + 2)
+    await never("a prompt holds the screensaver off", lambda: not lit() or duty() != FORTY, DELAY + 2)
     panel.screen("dashboard")
     await home_assistant.until("Screen names the dashboard", lambda: home_assistant.value("screen") == "dashboard")
     await asyncio.sleep(DELAY / 2)
-    panel.send({"type": "set", "control": "brightness", "value": 30, "phase": "end"})
+    touchscreen.move()
     active = time.monotonic()
-    check("a set line restarts the timer", await panel.sleep_is("clock", DELAY + 3), panel.state["display"])
+    check("a touch on the dashboard restarts the timer", await panel.sleep_is("clock", DELAY + 3), panel.state["display"])
     elapsed = time.monotonic() - active
     check("so the clock comes a delay after it", DELAY - 0.5 < elapsed < DELAY + 1.5, f"{elapsed:.1f} s")
+    touchscreen.down()
+    check("a touch-down wakes the clock", await panel.sleep_is("none", 1), panel.state["display"])
+    check("at the brightness from before", lit() and duty() == FORTY, (read(f"{BACKLIGHT}/bl_power"), duty()))
+
+
+async def black_and_modes(home_assistant, panel, touchscreen):
     home_assistant.api.select_command(home_assistant.keys["screensaver"], "Black")
-    check("switching to Black during the clock turns the screen black", await panel.sleep_is("black"), panel.state["display"])
+    await home_assistant.until("Black", lambda: home_assistant.value("screensaver") == "Black")
+    check("the timer turns the screen black", await panel.sleep_is("black", DELAY + 3), panel.state["display"])
     check("the backlight is off", not lit(), read(f"{BACKLIGHT}/bl_power"))
+    home_assistant.api.number_command(home_assistant.keys["display_brightness"], 50)
+    await until("a brightness while black is set in the dark", lambda: duty() == FIXED_DUTY and not lit(), 2, lambda: (read(f"{BACKLIGHT}/bl_power"), duty()))
     home_assistant.api.select_command(home_assistant.keys["screensaver"], "Clock")
     touchscreen.move()
     touchscreen.lift()
-    await never("neither Clock again nor a moving or lifted finger lights a black screen", lambda: panel.state["display"]["sleep"] != "black" or lit(), 2)
+    await never("neither Clock again nor a moving or lifted finger lights a black screen", lit, 2)
+    touchscreen.down()
+    check("a touch-down wakes a black screen", await panel.sleep_is("none", 1), panel.state["display"])
+    check("at the brightness set while black", lit() and duty() == FIXED_DUTY, (read(f"{BACKLIGHT}/bl_power"), duty()))
+    home_assistant.api.number_command(home_assistant.keys["display_brightness"], 40)
+    await until("a fixed 40 % again", lambda: duty() == FORTY, 3, duty)
+    check("the clock again", await panel.sleep_is("clock", DELAY + 3), panel.state["display"])
+    home_assistant.api.select_command(home_assistant.keys["screensaver"], "Black")
+    check("switching to Black during the clock turns the screen black", await panel.sleep_is("black"), panel.state["display"])
+    check("the backlight is off", not lit(), read(f"{BACKLIGHT}/bl_power"))
     home_assistant.api.select_command(home_assistant.keys["screensaver"], "Off")
     check("Off wakes the panel", await panel.sleep_is("none"), panel.state["display"])
     check("at the brightness from before", lit() and duty() == FORTY, (read(f"{BACKLIGHT}/bl_power"), duty()))
@@ -328,6 +359,14 @@ async def auto_brightness(home_assistant, panel):
 
 
 async def presence(home_assistant, panel, touchscreen):
+    proximity(NEAR)
+    await never("somebody near holds the timer", lambda: not lit() or duty() != FORTY, DELAY + 2)
+    proximity(FAR)
+    check("the clock comes once nobody is near", await panel.sleep_is("clock", DELAY + 4), panel.state["display"])
+    proximity(NEAR)
+    check("somebody coming near wakes the clock", await panel.sleep_is("none", 1), panel.state["display"])
+    proximity(FAR)
+    await asyncio.sleep(1.5)
     home_assistant.light(state=False)
     check("Home Assistant turns the display off", await panel.sleep_is("off"), panel.state["display"])
     await asyncio.sleep(1)
@@ -372,9 +411,37 @@ async def two_uis(home_assistant, panel):
     await home_assistant.until("an unknown screen is unknown", lambda: home_assistant.missing("screen"))
 
 
+async def ui_leaving_and_screens(home_assistant, panel):
+    panel.screen("dashboard")
+    check("the clock with a UI", await panel.sleep_is("clock", DELAY + 3), panel.state["display"])
+    panel.close()
+    await never("a UI that leaves during the clock keeps it for a while", lambda: not lit() or duty() != CLOCK_DUTY, 8)
+    panel = await Ui.open()
+    panel.screen("dashboard")
+    await never("and a UI back within 10 s keeps it", lambda: not lit() or duty() != CLOCK_DUTY, 4)
+    panel.close()
+    await never("the clock stays for nearly 10 s after the UI left again", lambda: not lit(), 9)
+    await until("then it turns black", lambda: not lit(), 2)
+    panel = await Ui.open()
+    check("a new UI hears black", panel.state["display"]["sleep"] == "black", panel.state["display"])
+    panel.screen("update")
+    await never("the update screen does not wake", lit, 1.5)
+    panel.screen("prompt")
+    check("a prompt wakes", await panel.sleep_is("none", 1), panel.state["display"])
+    check("at the brightness from before", lit() and duty() == FORTY, (read(f"{BACKLIGHT}/bl_power"), duty()))
+    await home_assistant.until("Screen names the prompt", lambda: home_assistant.value("screen") == "prompt")
+    return panel
+
+
 async def clock_before_a_restart(panel):
     panel.screen("dashboard")
-    check("the clock before a restart", await panel.sleep_is("clock", DELAY + 3) and duty() == CLOCK_DUTY, (panel.state["display"], duty()))
+    await asyncio.sleep(DELAY / 2)
+    panel.send({"type": "set", "control": "brightness", "value": 40, "phase": "end"})
+    active = time.monotonic()
+    check("a set line restarts the timer", await panel.sleep_is("clock", DELAY + 3), panel.state["display"])
+    elapsed = time.monotonic() - active
+    check("so the clock comes a delay after it", DELAY - 0.5 < elapsed < DELAY + 1.5, f"{elapsed:.1f} s")
+    check("the clock before a restart", duty() == CLOCK_DUTY, (panel.state["display"], duty()))
     check("the brightness to wake to is kept outside the agent", read(WAKE_DUTY) == str(FORTY), read(WAKE_DUTY))
 
 
@@ -385,21 +452,38 @@ async def run():
     touchscreen = Touchscreen()
     panel = await settings_and_no_ui(home_assistant, touchscreen)
     await clock_and_home_assistant(home_assistant, panel)
-    await holds_touches_and_modes(home_assistant, panel, touchscreen)
+    await holds_and_touches(home_assistant, panel, touchscreen)
+    await black_and_modes(home_assistant, panel, touchscreen)
     await auto_brightness(home_assistant, panel)
     await presence(home_assistant, panel, touchscreen)
     await two_uis(home_assistant, panel)
+    panel = await ui_leaving_and_screens(home_assistant, panel)
     await clock_before_a_restart(panel)
     await api.disconnect()
 
 
 async def restarted():
-    await until("an agent restarted during the clock wakes at the brightness from before", lambda: lit() and duty() == FORTY, 3, lambda: (read(f"{BACKLIGHT}/bl_power"), duty()))
-    check("and forgets it", read(WAKE_DUTY) is None, read(WAKE_DUTY))
+    await until("an agent restarted during the clock comes back black, the backlight off", lambda: not lit() and duty() == FORTY, 3, lambda: (read(f"{BACKLIGHT}/bl_power"), duty()))
+    check("and forgets the brightness to wake to", read(WAKE_DUTY) is None, read(WAKE_DUTY))
     api, home_assistant = await session(read(f"{STUBS}/key"))
     await home_assistant.until("the settings are kept over a restart", lambda: (home_assistant.value("screensaver"), home_assistant.value("screensaver_delay"), home_assistant.value("wake_on_presence")) == ("Clock", DELAY, False))
+    await home_assistant.until("Screen says screensaver", lambda: home_assistant.value("screen") == "screensaver")
+    await home_assistant.until("and the Display light shows the brightness to wake to", lambda: home_assistant.percent() == 40)
+    panel = await Ui.open()
+    check("the UI hears black", panel.state["display"]["sleep"] == "black", panel.state["display"])
+    panel.screen("dashboard")
+    await never("black does not turn into the clock", lit, 2)
+    touchscreen = Touchscreen()
+    touchscreen.down()
+    check("a touch-down wakes it", await panel.sleep_is("none", 1), panel.state["display"])
+    check("at the brightness from before the restart", lit() and duty() == FORTY, (read(f"{BACKLIGHT}/bl_power"), duty()))
+    home_assistant.api.switch_command(home_assistant.keys["wake_on_presence"], True)
+    await home_assistant.until("Wake on presence on", lambda: home_assistant.value("wake_on_presence") is True)
     home_assistant.light(state=False)
     await until("the display is off before the next restart", lambda: not lit())
+    proximity(NEAR)
+    await asyncio.sleep(1.5)
+    panel.close()
     await api.disconnect()
 
 
@@ -408,6 +492,8 @@ async def restarted_dark():
     panel = await Ui.open()
     check("an agent that starts with the display off starts asleep", panel.state["display"]["sleep"] == "off", panel.state["display"])
     await home_assistant.until("Screen says display off", lambda: home_assistant.value("screen") == "display off")
+    await never("somebody near at the start does not wake it", lambda: panel.state["display"]["sleep"] != "off" or lit(), 2)
+    proximity(FAR)
     home_assistant.light(state=True)
     check("and Home Assistant wakes it", await panel.sleep_is("none") and lit(), panel.state["display"])
     panel.close()
