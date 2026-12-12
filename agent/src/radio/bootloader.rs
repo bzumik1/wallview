@@ -289,6 +289,7 @@ pub fn cancel(link: &mut dyn Link) -> io::Result<()> {
 pub enum UploadEvent {
     Began,
     Completed,
+    Aborted,
     Ended,
 }
 
@@ -305,6 +306,9 @@ impl UploadWatch {
             self.tail.push(byte);
             if self.uploading && self.tail.ends_with(COMPLETE) {
                 events.push(UploadEvent::Completed);
+            }
+            if self.uploading && self.tail.ends_with(ABORTED) {
+                events.push(UploadEvent::Aborted);
             }
             let marker = if self.uploading { MENU_PROMPT } else { UPLOAD_BEGINS };
             if self.tail.ends_with(marker) {

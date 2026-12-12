@@ -269,7 +269,45 @@ fn the_recovery_bridge_sees_when_a_host_upload_runs() {
     assert_eq!(watch.feed(b"load\r\nC"), vec![UploadEvent::Began]);
     assert!(watch.feed(&[0x06, 0x15, 0x06, b'C', b'B', b'L']).is_empty());
     assert_eq!(watch.feed(b"\r\nSerial upload complete\r\nBL > "), vec![UploadEvent::Completed, UploadEvent::Ended]);
-    assert_eq!(watch.feed(b"\r\nbegin upload\r\nC\x18\x18\r\nSerial upload aborted\r\ntimeout\r\nBL > "), vec![UploadEvent::Began, UploadEvent::Ended]);
+    assert_eq!(watch.feed(b"\r\nbegin upload\r\nC\x18\x18\r\nSerial upload abort"), vec![UploadEvent::Began]);
+    assert_eq!(watch.feed(b"ed"), vec![UploadEvent::Aborted]);
+    assert_eq!(watch.feed(b"\r\ntimeout\r\nBL > "), vec![UploadEvent::Ended]);
+}
+
+#[test]
+fn a_run_key_reaches_the_bootloader_only_during_or_after_a_complete_upload() {
+    let bridge = radio(Mode::ZigbeeCoordinator, &[]);
+    let gate = super::Gate::default();
+    assert!(gate.drops_run(true));
+    assert!(!gate.drops_run(false));
+    gate.uploaded.store(true, Ordering::SeqCst);
+    gate.uploading.store(true, Ordering::SeqCst);
+    assert!(!gate.drops_run(true));
+    assert!(!gate.drops_run(false));
+    let mut hold = None;
+    assert!(guard_upload(&bridge, &[UploadEvent::Aborted], &mut hold, &gate));
+    assert!(gate.drops_run(true));
+    assert!(gate.drops_run(false));
+    assert!(guard_upload(&bridge, &[UploadEvent::Ended], &mut hold, &gate));
+    assert!(gate.drops_run(true));
+    assert!(gate.drops_run(false));
+    gate.uploading.store(true, Ordering::SeqCst);
+    assert!(guard_upload(&bridge, &[UploadEvent::Completed, UploadEvent::Ended], &mut hold, &gate));
+    assert!(!gate.drops_run(true));
+    assert!(!gate.drops_run(false));
+}
+
+#[test]
+fn a_hold_file_caught_while_it_is_written_is_read_again() {
+    use std::cell::RefCell;
+    let reads = RefCell::new(vec![Some("700\n".to_string()), Some(String::new())]);
+    assert!(super::held_until(|| reads.borrow_mut().pop().flatten(), Some(500), Duration::ZERO));
+    let reads = RefCell::new(vec![Some(String::new()), Some(String::new())]);
+    assert!(!super::held_until(|| reads.borrow_mut().pop().flatten(), Some(500), Duration::ZERO));
+    assert!(!super::held_until(|| None, Some(500), Duration::ZERO));
+    assert!(!super::held_until(|| Some("400\n".into()), Some(500), Duration::ZERO));
+    assert!(!super::held_until(|| Some("soon\n".into()), Some(500), Duration::ZERO));
+    assert!(super::held_until(|| Some("400\n".into()), None, Duration::ZERO));
 }
 
 #[test]
