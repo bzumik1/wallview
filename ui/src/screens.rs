@@ -316,7 +316,7 @@ fn screensaver(canvas: &mut Canvas, view: &View, night: bool) {
     let style = Style::new(Weight::SemiBold, SAVER_DIGITS_SIZE, SAVER_DIGITS_SIZE).tabular(SAVER_DIGITS_TRACKING);
     let left = SAVER_EDGE - canvas.ink(&hour, &style).0;
     canvas.text(&plain(&hour), style, Frame::new(left, SAVER_HOUR_TOP, WIDTH, 1), (rgb(hour_color), rgb(hour_color)));
-    let left = WIDTH - SAVER_EDGE - canvas.ink(&minute, &style).1;
+    let left = WIDTH - SAVER_EDGE - canvas.ink("00", &style).1;
     canvas.text(&plain(&minute), style, Frame::new(left, SAVER_MINUTE_TOP, WIDTH, 1), (rgb(minute_color), rgb(minute_color)));
 }
 

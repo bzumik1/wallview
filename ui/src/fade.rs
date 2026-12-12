@@ -39,8 +39,8 @@ impl Hide {
         if fading >= FADE {
             return None;
         }
-        let frame_start = FRAME * (fading.as_nanos() / FRAME.as_nanos()) as u32;
-        let left = 1.0 - frame_start.as_secs_f32() / FADE.as_secs_f32();
+        let frame_end = (FRAME * (fading.as_nanos() / FRAME.as_nanos() + 1) as u32).min(FADE);
+        let left = 1.0 - frame_end.as_secs_f32() / FADE.as_secs_f32();
         Some((255.0 * left.powi(3)).round() as u8)
     }
 
@@ -83,15 +83,15 @@ mod tests {
         let at = |milliseconds: u64| hide.alpha(start + Duration::from_millis(milliseconds));
         assert_eq!(at(0), Some(255));
         assert_eq!(at(49), Some(255));
-        assert_eq!(at(50), Some(255));
-        assert_eq!(at(125), Some(44));
+        assert_eq!(at(50), Some(179));
+        assert_eq!(at(125), Some(22));
         assert_eq!(at(117), at(120));
         assert_eq!(at(199), Some(0));
         assert_eq!(at(200), None);
         let alphas: Vec<u8> = (50..200).map(|milliseconds| at(milliseconds).unwrap()).collect();
         assert!(alphas.windows(2).all(|pair| pair[0] >= pair[1]), "{alphas:?}");
-        let first_frame = 255 - at(67).unwrap();
-        let last_frame = at(183).unwrap() - at(199).unwrap();
+        let first_frame = 255 - at(50).unwrap();
+        let last_frame = at(166).unwrap() - at(183).unwrap();
         assert!(first_frame > 10 * last_frame, "{first_frame} then {last_frame}");
     }
 

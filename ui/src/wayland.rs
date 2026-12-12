@@ -340,10 +340,10 @@ impl Presenter {
     }
 
     pub fn wait(&mut self, timeout: Duration) -> Result<Vec<Event>, String> {
-        self.wait_with(timeout, None).map(|(events, _)| events)
+        self.wait_with(timeout, None, false).map(|(events, _)| events)
     }
 
-    pub fn wait_with(&mut self, timeout: Duration, other: Option<RawFd>) -> Result<(Vec<Event>, bool), String> {
+    pub fn wait_with(&mut self, timeout: Duration, other: Option<RawFd>, writing: bool) -> Result<(Vec<Event>, bool), String> {
         self.queue.flush().map_err(|error| format!("wayland: {error}"))?;
         let mut other_ready = false;
         let pending = std::mem::take(&mut self.state.events);
@@ -351,7 +351,8 @@ impl Presenter {
         if let Some(guard) = self.queue.prepare_read() {
             let mut fds = vec![libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 }];
             if let Some(fd) = other {
-                fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+                let events = if writing { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
+                fds.push(libc::pollfd { fd, events, revents: 0 });
             }
             let milliseconds = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, milliseconds) } > 0 {
