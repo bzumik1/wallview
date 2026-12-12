@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -37,6 +38,16 @@ SCENARIOS = {
 SOURCES = ("hostsweep.py", "mainscan.py", "accept.py", "rom.py", "../sim/chip.py", "../sim/periph.py",
            "../sim/host.py", "../sim/system.py", "../sim/frontend.py")
 POINT = ("host", "periods", "frame", "row", "offset")
+LOOPS = ("main_scan", "noise_listen")
+WINDOW_PCS = (0xC24E, 0xC272)
+WINDOW_RESUME = 0xC250
+STACKED_PC = 24
+MIN_UNIFORM = 12
+EPS = 1e-9
+GATE_REGIONS = ("rom thread loop", "rom WFI", "cb_row", "flash thread other", "flash handler", "rom handler")
+OUR_REGIONS = ("cb_row", "flash thread other", "flash handler")
+EXCLUDED = ("blocked", "disabled", "other")
+GATED_W = ("mean W", "max W", "P(W>=1)", "P(W>=2)", "P(W>=3)")
 
 
 class Swept(Exception):
@@ -92,6 +103,69 @@ class CallLog:
             self.asleep = self.open = None
 
 
+def region_of(ins, depth, in_cb):
+    if ins.address < accept.FLASH_CODE_END:
+        return "flash handler" if depth else ("cb_row" if in_cb else "flash thread other")
+    if ins.address >= accept.ROM_CODE:
+        if depth:
+            return "rom handler"
+        return "rom WFI" if ins.mnemonic == "wfi" else "rom thread loop"
+    return "other"
+
+
+class GateLog:
+    def __init__(self, sim, events, profile, log, calls):
+        self.chip, self.events, self.profile, self.log, self.calls = sim.chip, events, profile, log, calls
+        self.wcalls, self.unblocks, self.state, self.was_blocked = {}, [], "disabled", profile.blocked
+        settled = profile.settled
+
+        def settle(ins, start, end):
+            self.settle(ins, start, end)
+            settled(ins, start, end)
+        profile.settled = settle
+        sim.chip.insn_listeners.append(self.on_insn)
+        sim.chip.listen(self.on_event)
+
+    def settle(self, ins, start, end):
+        call = self.calls.open
+        if call is None or call[2] > start:
+            return
+        _, depth, in_cb, _ = self.profile.prev
+        region = self.state or region_of(ins, depth, in_cb)
+        cycles = round((end - start) / self.chip.cycle_ps, 2)
+        cycles = int(cycles) if cycles == int(cycles) else cycles
+        hist = self.wcalls.setdefault((call[0], call[2]), {}).setdefault(region, {})
+        hist[cycles] = hist.get(cycles, 0) + 1
+
+    def note_unblock(self):
+        if self.was_blocked and not self.profile.blocked:
+            self.unblocks.append(self.profile.t_last)
+        self.was_blocked = self.profile.blocked
+
+    def on_insn(self, address):
+        chip = self.chip
+        if not chip.enabled >> accept.IRQ4_LINE & 1:
+            self.state = "disabled"
+        elif chip.execution_priority() <= chip.irq_prio[accept.IRQ4_LINE]:
+            self.state = "blocked"
+        else:
+            self.state = None
+        self.note_unblock()
+
+    def on_event(self, event, t, data):
+        chip, profile = self.chip, self.profile
+        if event == "exception":
+            if data["exc"] == mainscan.CONVERSION:
+                sp = chip.mu.reg_read(self.events.sp)
+                self.log.handlers[-1]["pc"] = struct.unpack("<I", bytes(chip.read_ram(sp + STACKED_PC, 4)))[0]
+            if data.get("tail_chain") and profile.t_last is not None:
+                profile.track_blocking(max(profile.t_last, chip.now() - chip.config.tail_chain_cycles * chip.cycle_ps
+                                           - (chip.flash_read_ps if chip.fetch_model else 0)))
+        elif event == "exception_return":
+            profile.track_blocking(chip.now())
+        self.note_unblock()
+
+
 class Forks:
     def __init__(self, points, after_ps, host, jobs, last_frame=None):
         self.points, self.after_ps, self.host, self.jobs = points, after_ps, host, jobs
@@ -109,6 +183,7 @@ class Forks:
         sim.chip.listen(self.count)
         if not self.host or any(point.get("tick") is not None for point in self.points):
             sim.chip.schedule(self.after_ps, self.split, owner="accept")
+        self.gate = GateLog(sim, events, profile, log, self.calls)
 
     def count(self, event, t, data):
         if event == "exception" and (self.last_frame is None or self.frames() <= self.last_frame):
@@ -310,7 +385,114 @@ def summarise(run, forks, first, frames):
         "instructions": {**{region: regions[1]["regions"][region]["insns"] - regions[0]["regions"][region]["insns"]
                             for region in accept.ROM_REGIONS},
                          "flash handler": regions[1]["flash handler"] - regions[0]["flash handler"]},
-        "findings": len(run["findings"]), "misses": run["misses"]}
+        "findings": len(run["findings"]), "misses": run["misses"],
+        **scan_fields(run, first, frames), "loops": loop_calls(run, forks, low, high),
+        "wprof": merged_profile(forks.gate.wcalls, low, high),
+        "w20s": sampled_waits(run, forks, forks.gate.unblocks, low, high)}
+
+
+def scan_fields(run, first, frames):
+    cycle_ps, scan = run["cycle_ps"], run["main_scan"]
+    starts = run["events_all"]["frame_start"][first:first + frames + 1]
+    thread = [run["rom_frames_all"][at]["regions"]["rom thread"] for at in range(first, first + frames + 1)]
+    sleeps = Counter(sleep["call"] for sleep in scan["sleeps"])
+    scans = [{"insns": call["insns"], "cycles": {part: value / cycle_ps for part, value in call["ps"].items()},
+              "t": (call["t1"] - call["t0"]) / cycle_ps, "wfi": call["wfi"] / cycle_ps, "at": call["t0"] / cycle_ps,
+              "ends": [t / cycle_ps for t in call["ends"]], "sleeps": sleeps[at]}
+             for at, call in enumerate(scan["calls"]) if starts[0] <= call["t0"] < starts[-1]]
+    bursts = transfers(run)
+    phase = [next((round((t * cycle_ps - a) % BYTE_PS / cycle_ps) for a, b, _ in bursts if a <= t * cycle_ps <= b),
+                  None) for call in scans for t in call["ends"][:1]]
+    windows = [[at, sum(end < handler["begin"] / cycle_ps for end in call["ends"]), handler["pc"]]
+               for at, call in enumerate(scans) for handler in run["log"]["handlers"]
+               if in_window(handler) and call["at"] <= handler["begin"] / cycle_ps < call["at"] + call["t"]]
+    return {"thread": [[part[key] for key in ("insns", "cycles", "wait", "w1", "tail", "w3", "max")] for part in thread],
+            "scans": scans, "phase": phase, "windows": windows}
+
+
+def handler_class(handler):
+    key = str(handler["exc"])
+    pc = handler.get("pc")
+    if handler["exc"] == mainscan.CONVERSION and pc is not None:
+        key += f" {pc:#x}" if pc >= accept.ROM_CODE else " flash"
+    if handler.get("behind"):
+        key += " chained"
+    if handler.get("outer"):
+        key += f" in {handler['outer']['exc']}"
+    return key
+
+
+def in_window(handler):
+    pc = handler.get("pc")
+    return (handler["exc"] == mainscan.CONVERSION and pc is not None and WINDOW_PCS[0] <= pc <= WINDOW_PCS[1]
+            and pc != WINDOW_RESUME)
+
+
+def loop_calls(run, forks, low, high):
+    cycle_ps = run["cycle_ps"]
+    handlers = [handler for handler in run["log"]["handlers"] if handler["to"] is not None]
+    inner = accept.nested_handlers(run)
+    threads = {call["t0"]: call for call in run["main_scan"]["calls"]}
+    out = {}
+    for name in LOOPS:
+        rows = []
+        for t0, t1 in forks.calls.calls[name]:
+            if not low <= t0 < high:
+                continue
+            classes, waits, windows, total = {}, [], 0, 0.0
+            for handler in handlers:
+                if not t0 <= handler["begin"] < t1:
+                    continue
+                own = accept.own_time(handler, inner, handler["resumed"]) / cycle_ps
+                total += own
+                row = classes.setdefault(handler_class(handler), [0, 0.0, 0.0])
+                row[0] += 1
+                row[1] = round(row[1] + own, 2)
+                row[2] = round(max(row[2], own), 2)
+                windows += in_window(handler)
+                if handler["exc"] == mainscan.BYTE and handler["arrival"] is not None:
+                    waits.append(round((handler["begin"] - handler["arrival"]) / cycle_ps, 3))
+            t = (t1 - t0) / cycle_ps
+            scan = threads.get(t0) if name == "main_scan" else None
+            wfi = scan["wfi"] / cycle_ps if scan else 0.0
+            thread = ({part: round(value / cycle_ps, 2) for part, value in scan["ps"].items()} if scan
+                      else {"code": round(t - wfi - total, 2)})
+            rows.append({"t": round(t, 2), "wfi": round(wfi, 2), "thread": thread, "h": classes, "w20": waits,
+                         "windows": windows, "conversions": len(scan["ends"]) if scan else None})
+        out[name] = rows
+    return out
+
+
+def merged_profile(wcalls, low, high):
+    out = {name: {} for name in LOOPS}
+    for (name, t0), regions in wcalls.items():
+        if name not in out or not low <= t0 < high:
+            continue
+        for region, hist in regions.items():
+            into = out[name].setdefault(region, {})
+            for cycles, n in hist.items():
+                into[cycles] = into.get(cycles, 0) + n
+    return {name: {region: sorted([cycles, n] for cycles, n in hist.items()) for region, hist in regions.items()}
+            for name, regions in out.items()}
+
+
+def sampled_waits(run, forks, unblocks, low, high):
+    cycle_ps = run["cycle_ps"]
+    out = {name: [] for name in LOOPS}
+    for name in LOOPS:
+        windows = [(t0, t1) for t0, t1 in forks.calls.calls[name] if low <= t0 < high]
+        for handler in run["log"]["handlers"]:
+            if handler["exc"] != mainscan.BYTE or handler["arrival"] is None:
+                continue
+            if not any(t0 <= handler["begin"] < t1 for t0, t1 in windows):
+                continue
+            if handler.get("behind"):
+                out[name].append(0.0)
+                continue
+            at = bisect_right(unblocks, handler["begin"]) - 1
+            since = max(handler["arrival"], unblocks[at] if at >= 0 else handler["arrival"])
+            out[name].append(round(max(handler["begin"] - since, 0) / cycle_ps, 3))
+    return out
 
 
 def transfers(run):
@@ -817,6 +999,295 @@ def unreached(points, ours, vendor):
                   and not all(hosts & hit for hit in rows))
 
 
+def load_hosts(path):
+    lines = Path(path).read_text().splitlines()
+    records = {}
+    for line in lines[1:]:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        records[record["host"]] = record
+    return json.loads(lines[0]), records
+
+
+def uniform_points(points, period=PERIOD_CYCLES):
+    points = sorted(set(points))
+    if not points:
+        return None, []
+    base, present, best = points[0], set(points), None
+    for step in sorted({point - base for point in points if point > base}):
+        grid = [base + k * step for k in range(-(-period // step))]
+        if len(grid) >= MIN_UNIFORM and all(point in present for point in grid):
+            if best is None or len(grid) > len(best[1]):
+                best = (step, grid)
+    return best if best else (None, [])
+
+
+def gate_soundness(header_o, header_r, ours, ref):
+    problems = [f"headers differ in {key}" for key in ("scenario", "corner", "frames", "end_ms", "reference", "source",
+                                                       "early", "edges") if header_o.get(key) != header_r.get(key)]
+    if header_o.get("image") == header_r.get("image"):
+        problems.append("both files are of the same image")
+    if set(ours) != set(ref):
+        problems.append(f"point sets differ: {len(set(ours) ^ set(ref))} shifts in one file only")
+    for side, records in (("ours", ours), ("reference", ref)):
+        for host, record in records.items():
+            if not record.get("whole"):
+                problems.append(f"{side} {host}: window not whole")
+            elif record.get("findings") or record.get("misses"):
+                problems.append(f"{side} {host}: findings {record.get('findings')} misses {record.get('misses')}")
+            elif "wprof" not in record or "loops" not in record:
+                problems.append(f"{side} {host}: no W profile or loop records")
+    return problems
+
+
+def duration_stats(records, uniform, name):
+    calls = [records[host]["calls"][name] for host in sorted(records)]
+    mean_rows = [records[host]["calls"][name] for host in uniform]
+    n = sum(row["n"] for row in mean_rows)
+    return {"(a) duration max": max(row["cycles"][1] for row in calls),
+            "(b) duration mean": sum(row["cycles"][0] for row in mean_rows) / n,
+            "(c) active max": max(row["active"][1] for row in calls),
+            "(d) active mean": sum(row["active"][0] for row in mean_rows) / n}
+
+
+def wait_stats(hist):
+    cycles = sum(c * n for c, n in hist.items())
+    if not cycles:
+        return {"cycles": 0, "insns": 0, "mean W": 0.0, "max W": 0, "P(W>=1)": 0.0, "P(W>=2)": 0.0,
+                "P(W>=3)": 0.0, "fractional insns": 0}
+    return {"cycles": cycles, "insns": sum(hist.values()),
+            "mean W": sum(c * (c - 1) // 2 * n for c, n in hist.items()) / cycles,
+            "max W": max(hist) - 1,
+            **{f"P(W>={k})": sum((c - k) * n for c, n in hist.items() if c > k) / cycles for k in (1, 2, 3)},
+            "fractional insns": sum(n for c, n in hist.items() if c != int(c))}
+
+
+def gathered(records, hosts, name, regions):
+    out = {}
+    for host in hosts:
+        for region, rows in records[host]["wprof"][name].items():
+            if region in regions:
+                for cycles, n in rows:
+                    out[cycles] = out.get(cycles, 0) + n
+    return out
+
+
+def instruction_wait(records, uniform, hosts, name):
+    out = wait_stats(gathered(records, uniform, name, GATE_REGIONS))
+    out["max W"] = wait_stats(gathered(records, hosts, name, GATE_REGIONS))["max W"]
+    return out
+
+
+def other_stats(records, uniform):
+    hosts = sorted(records)
+    calls = sum(records[host]["calls"]["main_scan"]["n"] for host in uniform)
+    return {
+        "lost wake-ups": sum(len(records[host]["lost"]) for host in hosts),
+        "lost_elsewhere": sum(len(records[host]["lost_elsewhere"]) for host in hosts),
+        "IRQ4 blocked cycles mean per run": sum(records[host]["blocked"][0] for host in uniform) / len(uniform),
+        "IRQ4 blocked longest stretch": max(records[host]["blocked"][1] for host in hosts),
+        "handler+flash in main_scan max": max(records[host]["flash_and_handlers"][1] for host in hosts),
+        "handler+flash in main_scan mean": sum(records[host]["flash_and_handlers"][0] for host in uniform) / calls}
+
+
+def gate_rows(ours, ref, uniform, hosts):
+    rows = []
+    for name in LOOPS:
+        o, r = duration_stats(ours, uniform, name), duration_stats(ref, uniform, name)
+        rows += [(f"{name}: {key}", o[key], r[key]) for key in o]
+        o, r = instruction_wait(ours, uniform, hosts, name), instruction_wait(ref, uniform, hosts, name)
+        rows += [(f"{name}: (e) {key}", o[key], r[key]) for key in GATED_W]
+    o, r = other_stats(ours, uniform), other_stats(ref, uniform)
+    return rows + [(key, o[key], r[key]) for key in o]
+
+
+def gate(ours_path, ref_path, out=print):
+    header_o, ours = load_hosts(ours_path)
+    header_r, ref = load_hosts(ref_path)
+    problems = gate_soundness(header_o, header_r, ours, ref)
+    hosts = sorted(set(ours) & set(ref))
+    step, uniform = uniform_points(hosts)
+    if step is None:
+        problems.append(f"no uniform grid of at least {MIN_UNIFORM} points over 0..{PERIOD_CYCLES}")
+    out(f"{header_o['scenario']}, {header_o['corner']}: {len(hosts)} shifts, uniform step {step} "
+        f"({len(uniform)} points, mean), {len(hosts) - len(uniform)} extra (max only)")
+    for problem in problems:
+        out(f"UNSOUND: {problem}")
+    if problems:
+        return False, []
+    ok = True
+    out(f"{'statistic':48} {'ours':>16} {'reference':>16} {'delta':>13}  verdict")
+    for label, a, b in gate_rows(ours, ref, uniform, hosts):
+        good = a <= b + EPS and not (label in ("lost wake-ups", "lost_elsewhere") and a != 0)
+        ok &= good
+        out(f"{label:48} {a:16.6f} {b:16.6f} {a - b:+13.6f}  {'PASS' if good else 'FAIL'}")
+    for name in LOOPS:
+        for side, records in (("ours", ours), ("reference", ref)):
+            excluded = {region: sum(c * n for c, n in gathered(records, uniform, name, (region,)).items())
+                        for region in EXCLUDED}
+            out(f"{name}: {side} cycles not takeable or outside the regions (uniform): "
+                + ", ".join(f"{key} {value:.2f}" for key, value in excluded.items()))
+    out("not in this sweep: host-off duration <= reference (judged by the host-off runs)")
+    out(f"GATE: {'PASS' if ok else 'FAIL'}")
+    out("")
+    out("Everything below is information, not a gate.")
+    region_table(ours, ref, uniform, out)
+    sampled_table(ours, ref, uniform, hosts, out)
+    return ok, paired_table(ours, ref, out)
+
+
+def region_table(ours, ref, uniform, out=print):
+    out("")
+    out("Decomposition by region (uniform points): share of takeable cycles, per-cycle profile")
+    verdicts = {}
+    for name in LOOPS:
+        total = [sum(wait_stats(gathered(records, uniform, name, (region,)))["cycles"] for region in GATE_REGIONS)
+                 for records in (ours, ref)]
+        out(f"{name}")
+        for region in GATE_REGIONS:
+            o = wait_stats(gathered(ours, uniform, name, (region,)))
+            r = wait_stats(gathered(ref, uniform, name, (region,)))
+            worse = [key for key in GATED_W if o["cycles"] and r["cycles"] and o[key] > r[key] + EPS]
+            if o["cycles"] and not r["cycles"]:
+                worse = [key for key in GATED_W if o[key] > EPS]
+            verdicts[(name, region)] = worse
+            out(f"  {region:19} share {o['cycles'] / (total[0] or 1):.4f}/{r['cycles'] / (total[1] or 1):.4f} "
+                f"cycles {o['cycles']:.0f}/{r['cycles']:.0f} "
+                + " ".join(f"{key} {o[key]:.4f}/{r[key]:.4f}" for key in GATED_W)
+                + (f"  WORSE: {', '.join(worse)}" if worse else ""))
+        for region in GATE_REGIONS:
+            o, r = gathered(ours, uniform, name, (region,)), gathered(ref, uniform, name, (region,))
+            out(f"    {region} histogram cycles:insns ours/ref "
+                + " ".join(f"{c}:{o.get(c, 0)}/{r.get(c, 0)}" for c in sorted(set(o) | set(r))))
+    ours_worse = sorted(f"{name} {region}: {', '.join(keys)}" for (name, region), keys in verdicts.items()
+                        if keys and region in OUR_REGIONS)
+    rom_worse = sorted(f"{name} {region}: {', '.join(keys)}" for (name, region), keys in verdicts.items()
+                       if keys and region not in OUR_REGIONS)
+    out("per-region worse in our code: " + ("; ".join(ours_worse) or "none"))
+    out("per-region worse in ROM code: " + ("; ".join(rom_worse) or "none"))
+    return ours_worse, rom_worse
+
+
+def sampled_table(ours, ref, uniform, hosts, out=print):
+    out("")
+    out("Sampled per-entry W (information, not a gate)")
+    for name in LOOPS:
+        rows = []
+        for records in (ours, ref):
+            waits = [w for host in uniform for w in records[host]["w20s"][name]]
+            every = [w for host in hosts for w in records[host]["w20s"][name]]
+            n = len(waits) or 1
+            rows.append((len(waits), sum(waits) / n, max(every, default=0.0),
+                         *(sum(w >= k - EPS for w in waits) / n for k in (1, 2, 3))))
+        out(f"  {name}: entries {rows[0][0]}/{rows[1][0]} mean {rows[0][1]:.4f}/{rows[1][1]:.4f} "
+            f"max {rows[0][2]:.3f}/{rows[1][2]:.3f} P(W>=1..3) "
+            + " ".join(f"{a:.4f}/{b:.4f}" for a, b in zip(rows[0][3:], rows[1][3:])))
+
+
+PAIRED = (
+    ("main_scan max", lambda r: r["calls"]["main_scan"]["cycles"][1]),
+    ("main_scan mean", lambda r: r["calls"]["main_scan"]["cycles"][0] / r["calls"]["main_scan"]["n"]),
+    ("active max", lambda r: r["calls"]["main_scan"]["active"][1]),
+    ("active mean", lambda r: r["calls"]["main_scan"]["active"][0] / r["calls"]["main_scan"]["n"]),
+    ("noise_listen max", lambda r: r["calls"]["noise_listen"]["cycles"][1]),
+    ("noise_listen mean", lambda r: r["calls"]["noise_listen"]["cycles"][0] / r["calls"]["noise_listen"]["n"]),
+    ("handler+flash max", lambda r: r["flash_and_handlers"][1]),
+    ("blocked longest", lambda r: r["blocked"][1]))
+
+
+def paired_table(ours, ref, out=print):
+    out("")
+    out("Per-shift paired deltas (ours - reference): information, not a gate")
+    out(f"{'shift':>6} " + " ".join(f"{name:>17}" for name, _ in PAIRED) + "  lost o/r")
+    positive = []
+    for host in sorted(set(ours) & set(ref)):
+        deltas = [pick(ours[host]) - pick(ref[host]) for _, pick in PAIRED]
+        out(f"{host:6d} " + " ".join(f"{d:+17.2f}" for d in deltas)
+            + f"  {len(ours[host]['lost'])}/{len(ref[host]['lost'])}")
+        positive += [(host, name) for (name, _), d in zip(PAIRED, deltas) if d > EPS]
+    counts = {name: sum(1 for _, n in positive if n == name) for name, _ in PAIRED}
+    out("shifts with delta > 0: " + ", ".join(f"{key} {value}" for key, value in counts.items()))
+    return positive
+
+
+def worst_by_class(calls):
+    out = {}
+    for call in calls:
+        for key, (_, _, longest) in call["h"].items():
+            out[key] = max(out.get(key, 0.0), longest)
+    return out
+
+
+def delta_parts(o_calls, r_calls, r_all):
+    def summed_part(calls, part):
+        return sum(call["thread"].get(part, 0.0) for call in calls)
+    parts = sorted({key for call in o_calls + r_calls for key in call["thread"]})
+    out = {"t": sum(call["t"] for call in o_calls) - sum(call["t"] for call in r_calls),
+           "wfi": sum(call["wfi"] for call in o_calls) - sum(call["wfi"] for call in r_calls),
+           "thread": {part: round(summed_part(o_calls, part) - summed_part(r_calls, part), 2) for part in parts},
+           "count": {}, "length": {}, "flags": []}
+    classes = {}
+    for side, calls in ((0, o_calls), (1, r_calls)):
+        for call in calls:
+            for key, (n, total, _) in call["h"].items():
+                row = classes.setdefault(key, [0, 0.0, 0, 0.0])
+                row[2 * side] += n
+                row[2 * side + 1] += total
+    for key, (no, so, nr, sr) in classes.items():
+        mr = sr / nr if nr else (so / no if no else 0.0)
+        mo = so / no if no else mr
+        if no != nr:
+            out["count"][key] = round((no - nr) * mr, 2)
+        if no and abs(mo - mr) > EPS:
+            out["length"][key] = round(no * (mo - mr), 2)
+    worst_o, worst_r = worst_by_class(o_calls), worst_by_class(r_all)
+    base_r = {}
+    for key, value in worst_r.items():
+        base = key.split(" ")[0]
+        base_r[base] = max(base_r.get(base, 0.0), value)
+    for key, value in worst_o.items():
+        bound = worst_r.get(key, base_r.get(key.split(" ")[0]))
+        if bound is None or value > bound + EPS:
+            out["flags"].append(f"handler {key} longest {value} > reference {bound}")
+    conversions = [sum(call["conversions"] or 0 for call in calls) for calls in (o_calls, r_calls)]
+    for part in ("flash", "rom", "code"):
+        if part in out["thread"] and out["thread"][part] > EPS and conversions[0] <= conversions[1]:
+            out["flags"].append(f"thread {part} {out['thread'][part]:+.2f} with conversions "
+                                f"{conversions[0]}/{conversions[1]}")
+    out["windows"] = [sum(call["windows"] for call in o_calls), sum(call["windows"] for call in r_calls)]
+    out["conversions"] = conversions
+    out["residual"] = round(out["t"] - out["wfi"] - sum(out["thread"].values())
+                            - sum(out["count"].values()) - sum(out["length"].values()), 2)
+    return out
+
+
+def attribute(ours_path, ref_path, out=print):
+    _, ours = load_hosts(ours_path)
+    _, ref = load_hosts(ref_path)
+    _, positive = gate(ours_path, ref_path, out=lambda *_: None)
+    out(f"Attribution of every per-shift delta > 0 ({len(positive)} shift and statistic pairs)")
+    path_costs = 0
+    for host, stat in positive:
+        loop = "noise_listen" if stat.startswith("noise_listen") else "main_scan"
+        o, r = ours[host]["loops"][loop], ref[host]["loops"][loop]
+        if stat.endswith("max") and not stat.startswith(("handler", "blocked")):
+            key = (lambda call: call["t"] - call["wfi"]) if stat.startswith("active") else (lambda call: call["t"])
+            ko = max(range(len(o)), key=lambda at: key(o[at]))
+            kr = max(range(len(r)), key=lambda at: key(r[at]))
+            parts, which = delta_parts([o[ko]], [r[kr]], r), f"call {ko} vs {kr}"
+        else:
+            parts, which = delta_parts(o, r, r), "all calls"
+        path_costs += bool(parts["flags"])
+        out(f"{host:5d} {stat:17} {which:12} dt {parts['t']:+9.2f} wfi {parts['wfi']:+9.2f} thread {parts['thread']} "
+            f"entries {parts['count']} lengths {parts['length']} windows {parts['windows']} "
+            f"conv {parts['conversions']} residual {parts['residual']:+.2f}"
+            + (f" PATH COST: {'; '.join(parts['flags'])}" if parts["flags"] else ""))
+    out(f"ATTRIBUTION: {'FAIL' if path_costs else 'PASS'} ({path_costs} with a path of ours longer)")
+    return path_costs == 0
+
+
 def points_from(text):
     if Path(text).is_file():
         return json.loads(Path(text).read_text())
@@ -878,11 +1349,19 @@ def main():
     fine.add_argument("--out", required=True)
     show = sub.add_parser("summary")
     show.add_argument("sweep")
-    gate = sub.add_parser("judge")
-    gate.add_argument("ours")
-    gate.add_argument("vendor")
-    gate.add_argument("--points", default=f"0:{PERIOD_CYCLES + 1}")
+    paired_judge = sub.add_parser("judge")
+    paired_judge.add_argument("ours")
+    paired_judge.add_argument("vendor")
+    paired_judge.add_argument("--points", default=f"0:{PERIOD_CYCLES + 1}")
+    for command in ("gate", "attribute"):
+        unpaired = sub.add_parser(command)
+        unpaired.add_argument("ours")
+        unpaired.add_argument("reference")
     args = parser.parse_args()
+    if args.command == "gate":
+        return 0 if gate(args.ours, args.reference)[0] else 1
+    if args.command == "attribute":
+        return 0 if attribute(args.ours, args.reference) else 1
     if args.command in ("reference", "sweep"):
         with tempfile.TemporaryDirectory() as tmp:
             image, publish = image_of(args.image, tmp)

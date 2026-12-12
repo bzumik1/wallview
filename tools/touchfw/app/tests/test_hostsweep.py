@@ -224,6 +224,187 @@ PLANTED = """    uint32_t seen = I2C_INDEX;
 """
 
 
+GRID = list(range(0, 2177, 121))
+FLAT = {"rom thread loop": [[1, 50], [2, 10]]}
+
+
+def gate_record(host, duration, active=None, waits=(0.0,), extra_byte=False, profile=FLAT):
+    active = duration / 2 if active is None else active
+    handlers = {"20": [len(waits) + extra_byte, 168.0 * (len(waits) + extra_byte), 168.0]}
+    call = {"t": duration, "wfi": duration - active, "thread": {"flash": 10.0, "loop": 5.0, "rom": 20.0},
+            "h": handlers, "w20": list(waits), "windows": 0, "conversions": 31}
+    loops = {"main_scan": [call, dict(call, t=duration - 10, wfi=duration - 10 - active)],
+             "noise_listen": [dict(call, t=100.0, wfi=0.0, thread={"code": 100.0})] * 2}
+    return copy.deepcopy({
+        "host": host, "whole": True, "findings": 0, "misses": 0, "lost": [], "lost_elsewhere": [],
+        "blocked": [100.0, 50.0], "flash_and_handlers": [40.0, 25.0],
+        "calls": {"main_scan": {"n": 2, "cycles": [2 * duration - 10, duration], "active": [2 * active, active]},
+                  "noise_listen": {"n": 2, "cycles": [200.0, 100.0], "active": [200.0, 100.0]}},
+        "loops": loops, "wprof": {"main_scan": profile, "noise_listen": {"rom thread loop": [[1, 10]]}},
+        "w20s": {"main_scan": list(waits), "noise_listen": []}})
+
+
+def gate_files(ours, ref):
+    folder = Path(tempfile.mkdtemp())
+    paths = []
+    for name, image, records in (("ours.jsonl", "a", ours), ("ref.jsonl", "b", ref)):
+        header = {"scenario": "three", "corner": "c", "frames": 12, "end_ms": 1, "reference": "r", "source": "s",
+                  "early": False, "edges": False, "image": image}
+        (folder / name).write_text("\n".join(json.dumps(line) for line in [header, *records]) + "\n")
+        paths.append(folder / name)
+    return paths
+
+
+def gated(ours, ref):
+    lines = []
+    ok, positive = hostsweep.gate(*gate_files(ours, ref), out=lines.append)
+    return ok, positive, lines
+
+
+def verdict(lines, label):
+    return next(line for line in lines if line.startswith(label)).split()[-1]
+
+
+class Insn:
+    def __init__(self, address, mnemonic="adds"):
+        self.address, self.mnemonic = address, mnemonic
+
+
+class UniformGrid(unittest.TestCase):
+    def test_step_11_with_extras(self):
+        step, grid = hostsweep.uniform_points(list(range(0, 2177, 11)) + [60, 500, 540, 580, 620, 700])
+        self.assertEqual((step, len(grid), grid[-1]), (11, 198, 2167))
+
+    def test_the_driver_grid_of_step_20_with_its_extras(self):
+        step, grid = hostsweep.uniform_points(list(range(0, 2161, 20)) + list(range(505, 546)))
+        self.assertEqual((step, len(grid)), (20, 109))
+
+    def test_an_incomplete_grid_is_refused(self):
+        self.assertEqual(hostsweep.uniform_points([p for p in GRID if p != 968]), (None, []))
+
+
+class Gate(unittest.TestCase):
+    def test_an_unpaired_alias_passes_and_stays_in_the_paired_table(self):
+        ours = [gate_record(h, 1050.0 if h == 484 else 1000.0) for h in GRID]
+        ref = [gate_record(h, 1060.0 if h == 1089 else 1001.0) for h in GRID]
+        ok, positive, lines = gated(ours, ref)
+        self.assertTrue(ok, "\n".join(lines))
+        self.assertIn((484, "main_scan max"), positive)
+
+    def test_a_higher_max_fails(self):
+        ours = [gate_record(h, 1070.0 if h == 484 else 1000.0) for h in GRID]
+        ref = [gate_record(h, 1060.0 if h == 1089 else 1001.0) for h in GRID]
+        ok, _, lines = gated(ours, ref)
+        self.assertFalse(ok)
+        self.assertEqual(verdict(lines, "main_scan: (a) duration max"), "FAIL")
+
+    def test_extras_count_for_the_max_and_not_for_the_mean(self):
+        ours = [gate_record(h, 1000.0) for h in GRID] + [gate_record(60, 1050.0)]
+        ref = [gate_record(h, 1001.0) for h in GRID] + [gate_record(60, 1040.0)]
+        ok, _, lines = gated(ours, ref)
+        self.assertFalse(ok)
+        mean = next(line for line in lines if line.startswith("main_scan: (b) duration mean"))
+        self.assertTrue(mean.endswith("PASS"))
+        self.assertIn("-1.000000", mean)
+
+    def test_different_point_sets_are_unsound(self):
+        ok, _, lines = gated([gate_record(h, 1000.0) for h in GRID], [gate_record(h, 1001.0) for h in GRID[:-1]])
+        self.assertFalse(ok)
+        self.assertTrue(any(line.startswith("UNSOUND: point sets differ") for line in lines))
+
+    def test_a_record_without_the_w_profile_is_unsound(self):
+        ours = [gate_record(h, 1000.0) for h in GRID]
+        del ours[0]["wprof"]
+        ok, _, lines = gated(ours, [gate_record(h, 1001.0) for h in GRID])
+        self.assertFalse(ok)
+        self.assertTrue(any(line.startswith("UNSOUND") for line in lines))
+
+    def test_equal_profiles_pass(self):
+        profile = {"rom thread loop": [[1, 50], [2, 10]], "cb_row": [[1, 20]]}
+        ok, _, lines = gated([gate_record(h, 1000.0, profile=profile) for h in GRID],
+                             [gate_record(h, 1001.0, profile=profile) for h in GRID])
+        self.assertTrue(ok, "\n".join(lines))
+
+    def test_blocked_cycles_are_no_instruction_wait(self):
+        ours = {"rom thread loop": [[1, 50], [2, 10]], "blocked": [[17, 40]]}
+        ok, _, lines = gated([gate_record(h, 1000.0, profile=ours) for h in GRID],
+                             [gate_record(h, 1001.0) for h in GRID])
+        self.assertTrue(ok, "\n".join(lines))
+
+    def test_a_sampled_entry_wait_is_information_only(self):
+        ok, _, lines = gated([gate_record(h, 1000.0, waits=(0.0, 17.0)) for h in GRID],
+                             [gate_record(h, 1001.0, waits=(0.0, 0.5)) for h in GRID])
+        self.assertTrue(ok, "\n".join(lines))
+        self.assertTrue(any("max 17.000/0.500" in line for line in lines))
+
+    def test_a_longer_instruction_fails_the_max_wait(self):
+        ours = {"rom thread loop": [[1, 50], [2, 9], [3, 1]]}
+        ok, _, lines = gated([gate_record(h, 1000.0, profile=ours) for h in GRID],
+                             [gate_record(h, 1001.0) for h in GRID])
+        self.assertFalse(ok)
+        self.assertEqual(verdict(lines, "main_scan: (e) max W"), "FAIL")
+
+    def test_an_extra_point_counts_for_the_max_wait_only(self):
+        worse = {"rom thread loop": [[1, 50], [2, 10], [3, 1]]}
+        ours = [gate_record(h, 1000.0) for h in GRID] + [gate_record(60, 1000.0, profile=worse)]
+        ok, _, lines = gated(ours, [gate_record(h, 1001.0) for h in GRID + [60]])
+        self.assertFalse(ok)
+        self.assertEqual([line[:48].strip() for line in lines if line.endswith("  FAIL")], ["main_scan: (e) max W"])
+
+    def test_a_mixture_only_failure_names_no_region(self):
+        ref = {"rom thread loop": [[2, 10]], "cb_row": [[1, 80]]}
+        ours = {"rom thread loop": [[2, 20]], "cb_row": [[1, 60]]}
+        ok, _, lines = gated([gate_record(h, 1000.0, profile=ours) for h in GRID],
+                             [gate_record(h, 1001.0, profile=ref) for h in GRID])
+        self.assertFalse(ok)
+        self.assertIn("per-region worse in our code: none", lines)
+        self.assertIn("per-region worse in ROM code: none", lines)
+
+
+class WaitProfileStatistics(unittest.TestCase):
+    def test_the_formulas_of_the_wait_profile(self):
+        stats = hostsweep.wait_stats({1: 4, 3: 2})
+        self.assertEqual((stats["cycles"], stats["max W"]), (10, 2))
+        self.assertAlmostEqual(stats["mean W"], 6 / 10)
+        self.assertAlmostEqual(stats["P(W>=1)"], 4 / 10)
+        self.assertAlmostEqual(stats["P(W>=2)"], 2 / 10)
+        self.assertAlmostEqual(stats["P(W>=3)"], 0.0)
+
+    def test_an_empty_profile(self):
+        self.assertEqual(hostsweep.wait_stats({})["cycles"], 0)
+
+    def test_the_regions(self):
+        def region(address, depth=0, in_cb=False, mnemonic="adds"):
+            return hostsweep.region_of(Insn(address, mnemonic), depth, in_cb)
+        self.assertEqual(region(0x100, in_cb=True), "cb_row")
+        self.assertEqual(region(0x100), "flash thread other")
+        self.assertEqual(region(0x100, depth=1), "flash handler")
+        self.assertEqual(region(0x9000), "rom thread loop")
+        self.assertEqual(region(0x9000, mnemonic="wfi"), "rom WFI")
+        self.assertEqual(region(0x9000, depth=1), "rom handler")
+        self.assertEqual(region(0x2000), "other")
+
+
+class Attribution(unittest.TestCase):
+    def call(self, **changes):
+        return dict(gate_record(0, 1000.0)["loops"]["main_scan"][0], **changes)
+
+    def test_an_extra_entry_is_a_count_and_no_path(self):
+        ref = [self.call()]
+        parts = hostsweep.delta_parts([gate_record(0, 1184.0, extra_byte=True)["loops"]["main_scan"][0]], ref, ref)
+        self.assertEqual((parts["count"], parts["flags"]), ({"20": 168.0}, []))
+
+    def test_a_longer_handler_is_a_path_cost(self):
+        ref = [self.call()]
+        parts = hostsweep.delta_parts([self.call(h={"20": [1, 170.0, 170.0]})], ref, ref)
+        self.assertTrue(any(flag.startswith("handler 20") for flag in parts["flags"]))
+
+    def test_longer_flash_code_is_a_path_cost(self):
+        ref = [self.call()]
+        parts = hostsweep.delta_parts([self.call(thread={"flash": 12.0, "loop": 5.0, "rom": 20.0})], ref, ref)
+        self.assertTrue(any(flag.startswith("thread flash") for flag in parts["flags"]))
+
+
 def planted_image(folder):
     tree = Path(folder) / "tools" / "touchfw"
     for part in ("app", "sim", "cstimg.py"):
@@ -269,6 +450,18 @@ class Swept(unittest.TestCase):
         record = self.run_points("fork", [{"host": 0}, {"host": 700}])[0, 0]
         for key, value in self.pinned["record"].items():
             self.assertEqual(json.loads(json.dumps(value)), record[key], key)
+
+    def test_the_gate_records_of_both_loops_agree_with_the_call_counts(self):
+        record = self.pinned["record"]
+        self.assertEqual(len(record["scans"]), record["calls"]["main_scan"]["n"])
+        for name in hostsweep.LOOPS:
+            regions = record["wprof"][name]
+            self.assertLessEqual(set(regions), set(hostsweep.GATE_REGIONS + hostsweep.EXCLUDED))
+            takeable = sum(c * n for region in hostsweep.GATE_REGIONS for c, n in regions.get(region, ()))
+            every = sum(c * n for rows in regions.values() for c, n in rows)
+            self.assertTrue(0 < takeable <= every <= record["calls"][name]["active"][0], name)
+            self.assertEqual(len(record["loops"][name]), record["calls"][name]["n"])
+            self.assertEqual(len(record["w20s"][name]), sum(len(call["w20"]) for call in record["loops"][name]))
 
     def test_a_planted_lost_wake_up_that_only_a_narrow_phase_window_shows_is_found(self):
         planted = planted_image(self.folder / "planted")
