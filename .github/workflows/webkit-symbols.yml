@@ -7,20 +7,23 @@ on:
         description: Buildroot output cache key (br-output-…)
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   symbols:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Restore Buildroot output
         id: output
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: /home/runner/br
           key: ${{ inputs.key }}
           fail-on-cache-miss: true
 
       - name: Upload WebKit symbols
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: webkit-symbols
           path: /home/runner/br/host/aarch64-buildroot-linux-gnu/sysroot/usr/lib/libWPEWebKit-2.0.so.1.*

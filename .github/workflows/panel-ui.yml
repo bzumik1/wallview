@@ -8,19 +8,18 @@ on:
       - "ui/**"
       - "docs/design/tokens.json"
       - "tools/fonts/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2"
       - ".github/workflows/panel-ui.yml"
   pull_request:
     paths:
       - "ui/**"
       - "docs/design/tokens.json"
       - "tools/fonts/**"
+      - "buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2"
       - ".github/workflows/panel-ui.yml"
 
 permissions:
   contents: read
-
-env:
-  INTER_VERSION: "4.1"
 
 jobs:
   render:
@@ -30,15 +29,13 @@ jobs:
       run:
         working-directory: ui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Build the fonts
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q fonttools brotli
-          curl -fsSL -o "$RUNNER_TEMP/inter.zip" "https://github.com/rsms/inter/releases/download/v$INTER_VERSION/Inter-$INTER_VERSION.zip"
-          unzip -q -o "$RUNNER_TEMP/inter.zip" -d "$RUNNER_TEMP/inter"
-          "$RUNNER_TEMP/venv/bin/python" ../tools/fonts/inter-static.py "$(find "$RUNNER_TEMP/inter" -name InterVariable.woff2 | head -1)" "$RUNNER_TEMP/fonts"
+          "$RUNNER_TEMP/venv/bin/pip" install -q fonttools==4.62.1 brotli==1.1.0
+          "$RUNNER_TEMP/venv/bin/python" ../tools/fonts/inter-static.py ../buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2 "$RUNNER_TEMP/fonts"
 
       - name: Check formatting and lints
         run: |
@@ -51,7 +48,7 @@ jobs:
       - name: Render every screen
         run: cargo run --locked -q -- render "$RUNNER_TEMP/fonts" "$RUNNER_TEMP/render"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: panel-ui-renders
