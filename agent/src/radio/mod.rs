@@ -424,7 +424,7 @@ impl Radio {
         let update = self.update_image(&state);
         let title = state.running.as_ref().and_then(Running::firmware).map(Firmware::title).unwrap_or("Radio firmware");
         let summary = if update.is_some() {
-            "Installing stops Zigbee or Thread on this panel for about a minute. Back up ZHA first; a host connected to the radio must be stopped."
+            "First radio flash by WallView itself, not yet tested on a panel. The panel cannot go back to the old firmware; that needs a host flash by hand. Zigbee or Thread stops for about a minute. Back up ZHA first and stop any host connected to the radio."
         } else {
             ""
         };

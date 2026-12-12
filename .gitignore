@@ -5,6 +5,7 @@ local/
 maskrom-loader/
 *.img
 *.bin
+*.gbl
 *.log
 log/
 .DS_Store

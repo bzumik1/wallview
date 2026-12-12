@@ -32,7 +32,7 @@ jobs:
       group: rootfs-${{ github.ref }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
 
@@ -178,15 +178,17 @@ jobs:
           key: buildroot-${{ env.BUILDROOT_VERSION }}-${{ github.run_id }}
 
       - name: Keep only installed results and stamps
+        id: prune
         if: inputs.variant != 'release' && steps.output.outputs.cache-hit != 'true'
         run: |
           mv "$HOME/br/images" "$HOME/images"
           find "$HOME/br/build" -mindepth 2 -maxdepth 2 ! -name '.*' ! -path "$HOME/br/build/buildroot-config/*" -exec rm -rf {} +
           rm -rf "$HOME/br/build/buildroot-fs"
+          [ ! -e "$HOME/br/images" ]
           du -sh "$HOME/br"
 
       - name: Save Buildroot output
-        if: inputs.variant != 'release' && steps.scrub.outcome == 'success' && steps.output.outputs.cache-hit != 'true'
+        if: inputs.variant != 'release' && steps.scrub.outcome == 'success' && steps.prune.outcome == 'success' && steps.output.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: /home/runner/br
