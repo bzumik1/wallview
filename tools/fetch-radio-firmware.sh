@@ -21,6 +21,6 @@ mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
 cd "$root"
 printf '%s\n' "$sums" | while read -r _ file; do
-	gh release download "$tag" --pattern "$file" --dir "$dir" --clobber
+	gh release download "$tag" --repo "${GH_REPO:-bzumik1/wallview}" --pattern "$file" --dir "$dir" --clobber
 done
 (cd "$dir" && printf '%s\n' "$sums" | check)
