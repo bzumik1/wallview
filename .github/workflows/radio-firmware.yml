@@ -92,5 +92,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.draft.outputs.tag }}
-        working-directory: ${{ runner.temp }}/builder/artifacts
-        run: gh release upload "$TAG" ./*.gbl --clobber
+        run: gh release upload "$TAG" "$RUNNER_TEMP"/builder/artifacts/*.gbl --clobber
