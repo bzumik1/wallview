@@ -612,7 +612,7 @@ fn screensaver_entities() -> Vec<Encoded> {
                 object_id: "wake_on_presence".into(),
                 key: WAKE_ON_PRESENCE,
                 name: "Wake on presence".into(),
-                icon: "mdi:motion-sensor".into(),
+                icon: "mdi:hand-wave".into(),
                 entity_category: EntityCategory::Config as i32,
                 ..Default::default()
             },
