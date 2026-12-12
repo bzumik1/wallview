@@ -2,6 +2,7 @@ use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
+use crate::touch::Contact;
 use crate::wayland::{copy_pixmap, now_ns, Event, Presenter};
 
 fn log(line: std::fmt::Arguments) {
@@ -30,8 +31,9 @@ fn record(events: &[Event], who: &str) {
             Event::Presented(at) => log(format_args!("{who} presented {at}")),
             Event::Discarded => log(format_args!("{who} discarded")),
             Event::Released => {}
-            Event::TouchDown(x, y) => log(format_args!("{who} touch-down {x:.0} {y:.0}")),
-            Event::TouchUp => log(format_args!("{who} touch-up")),
+            Event::Touch(Contact::Down { x, y, .. }) => log(format_args!("{who} touch-down {x:.0} {y:.0}")),
+            Event::Touch(Contact::Up { .. }) => log(format_args!("{who} touch-up")),
+            Event::Touch(_) => {}
             Event::Closed => log(format_args!("{who} closed")),
         }
     }
@@ -46,7 +48,7 @@ pub fn ui(pixmap: &tiny_skia::Pixmap, uid: Option<u32>, cycles: u32, shown: Dura
     for cycle in 0..cycles {
         log(format_args!("ui map {cycle}"));
         presenter.map()?;
-        if !presenter.present(|target| copy_pixmap(pixmap, target), true)? {
+        if !presenter.present(|target| copy_pixmap(pixmap, 255, target), true)? {
             return Err("no free buffer to map the UI".into());
         }
         log(format_args!("ui committed"));
@@ -54,7 +56,7 @@ pub fn ui(pixmap: &tiny_skia::Pixmap, uid: Option<u32>, cycles: u32, shown: Dura
         'shown: while Instant::now() < until {
             let events = presenter.wait(until.saturating_duration_since(Instant::now()))?;
             record(&events, "ui");
-            if events.contains(&Event::TouchUp) {
+            if events.iter().any(|event| matches!(event, Event::Touch(Contact::Up { .. }))) {
                 break 'shown;
             }
         }

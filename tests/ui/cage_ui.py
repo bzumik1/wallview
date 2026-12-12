@@ -24,6 +24,8 @@ STATE = {
     "browser": {"connected": False, "page": None},
 }
 
+HOLD_MS = 50
+VM_MARGIN_MS = 30
 failures = []
 
 
@@ -54,18 +56,55 @@ class Agent:
         self.listener.listen(4)
         self.listener.settimeout(15)
         self.client = None
+        self.received = b""
 
     def accept(self):
         try:
             self.client, _ = self.listener.accept()
+            self.received = b""
             return True
         except socket.timeout:
             return False
 
-    def send(self, browser_page, signed_in=None, api_key=True, **browser):
+    def send(self, browser_page, signed_in=None, api_key=True, display=None, clock=None, **browser):
         state = dict(STATE, browser={"connected": browser_page is not None, "page": browser_page, **browser})
         state["home_assistant"] = dict(STATE["home_assistant"], signed_in=signed_in, api_key=api_key)
+        if display:
+            state["display"] = dict(STATE["display"], **display)
+        if clock:
+            state["time"] = dict(STATE["time"], synchronized=True, source="ntp", zone=clock)
         self.client.sendall((json.dumps(state) + "\n").encode())
+
+    def messages(self, timeout):
+        lines = []
+        deadline = time.monotonic() + timeout
+        while True:
+            *complete, self.received = self.received.split(b"\n")
+            lines.extend(json.loads(line) for line in complete if line)
+            left = deadline - time.monotonic()
+            if lines or left <= 0:
+                return lines
+            self.client.settimeout(left)
+            try:
+                chunk = self.client.recv(4096)
+            except socket.timeout:
+                chunk = b""
+            finally:
+                self.client.settimeout(None)
+            if not chunk:
+                return lines
+            self.received += chunk
+
+    def screen_reported(self, name, timeout=5):
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            for message in self.messages(deadline - time.monotonic()):
+                if message.get("type") == "screen":
+                    last = message.get("name")
+            if last == name:
+                return True
+        return last == name
 
     def drop(self):
         self.client.close()
@@ -97,6 +136,62 @@ def heartbeat(path):
 
 def screen_is(path, name):
     return lambda: (fields := heartbeat(path)) and len(fields) >= 6 and fields[2] == name and fields
+
+
+def browser_frames(path):
+    try:
+        with open(path) as file:
+            return [int(line.split()[0]) for line in file if line.split()[1:3] == ["browser", "frame"]]
+    except OSError:
+        return []
+
+
+def frames_between(path, start, end):
+    return sum(1 for at in browser_frames(path) if start <= at <= end)
+
+
+def log_count(ui_log, text):
+    with open(ui_log) as file:
+        return file.read().count(text)
+
+
+def sleep_and_wake(agent, alive, browser_log, ui_log, sleep, clock, screen, surface, label):
+    drawn_before = log_count(ui_log, f"screen {screen}: {surface}")
+    agent.send("dashboard", display={"sleep": sleep}, clock=clock)
+    check(wait(screen_is(alive, screen), 5), f"sleep {label} shows {screen}")
+    check(agent.screen_reported(screen), f"sleep {label} reports the screen {screen} to the agent")
+    check(wait(lambda: log_count(ui_log, f"screen {screen}: {surface}") > drawn_before, 5), f"sleep {label} draws the {surface} surface")
+    time.sleep(0.3)
+    covered = time.monotonic_ns()
+    time.sleep(2)
+    count = frames_between(browser_log, covered, time.monotonic_ns())
+    check(count == 0, f"the browser gets no frame callbacks under {label} ({count} in 2 s)")
+    removed_before = log_count(ui_log, "surface removed")
+    fading = "the clock" if surface == "clock" else "black"
+    fades_before = log_count(ui_log, f"fades {fading} (woken by the agent)")
+
+    def removed():
+        return log_count(ui_log, "surface removed") > removed_before
+
+    woken = time.monotonic_ns()
+    agent.send("dashboard", display={"sleep": "none"}, clock=clock)
+    time.sleep(max(0, woken / 1e9 + 0.8 - time.monotonic()))
+    sampled = (time.monotonic_ns() - woken) // 1_000_000
+    stayed = not removed()
+    check(wait(screen_is(alive, "dashboard"), 5), f"sleep none after {label} shows the dashboard")
+    check(agent.screen_reported("dashboard"), f"sleep none after {label} reports the dashboard")
+    check(wait(lambda: log_count(ui_log, f"fades {fading} (woken by the agent)") > fades_before, 1), f"the hide after {label} fades {fading}")
+    check(stayed, f"the clear surface stays for the touch guard after {label} (looked {sampled} ms after the wake)")
+    check(wait(removed, 5), f"sleep none after {label} removes the surface")
+    first = next((at for at in browser_frames(browser_log) if at >= woken), None)
+    late = None if first is None else (first - woken) / 1e6
+    check(late is not None and late <= HOLD_MS + VM_MARGIN_MS,
+          f"the browser's first frame after {label} lands during the hold ({'none' if late is None else f'{late:.1f} ms'} after the wake, at most {HOLD_MS} ms hold + {VM_MARGIN_MS} ms VM margin)")
+    time.sleep(0.5)
+    after = time.monotonic_ns()
+    time.sleep(1)
+    count = frames_between(browser_log, after, time.monotonic_ns())
+    check(count > 10, f"the browser draws again after {label} ({count} frames in 1 s)")
 
 
 def main():
@@ -205,6 +300,42 @@ def main():
         check(agent.accept(), "wallview-ui reconnects after the agent goes away")
         agent.send("dashboard")
         check(wait(screen_is(alive, "dashboard"), 5), "facts flow again after the reconnect")
+        check(agent.screen_reported("dashboard"), "the screen is reported again after the reconnect")
+        browser_log = os.path.join(work, "browser.log")
+        stand_in = subprocess.Popen(["/usr/sbin/chroot", f"--userspec={KIOSK_UID}:{KIOSK_UID}", f"--groups={WAYLAND_GID}", target, f"{inside}/wallview-ui", "spike-browser", "-", "60"],
+                                    env={"XDG_RUNTIME_DIR": f"{inside}/compositor", "WAYLAND_DISPLAY": f"{inside}/compositor/wayland-0"},
+                                    stdout=open(browser_log, "w"), stderr=subprocess.STDOUT)
+        processes.append(stand_in)
+        check(wait(lambda: len(browser_frames(browser_log)) > 30, 10), "the stand-in browser draws on its frame callbacks")
+        ui_log = os.path.join(work, "ui.log")
+        sleep_and_wake(agent, alive, browser_log, ui_log, "clock", "UTC0", "screensaver", "clock", "clock")
+        sleep_and_wake(agent, alive, browser_log, ui_log, "clock", None, "screensaver", "black", "clock without the time")
+        sleep_and_wake(agent, alive, browser_log, ui_log, "black", None, "display-off", "black", "black")
+        sleep_and_wake(agent, alive, browser_log, ui_log, "off", None, "display-off", "black", "off")
+        agent.send("dashboard", display={"sleep": "clock"}, clock="UTC0")
+        check(wait(screen_is(alive, "screensaver"), 5), "the clock shows again")
+        agent.send("dashboard", display={"sleep": "off"}, clock="UTC0")
+        check(wait(screen_is(alive, "display-off"), 5), "display off replaces the clock")
+        time.sleep(0.3)
+        covered = time.monotonic_ns()
+        time.sleep(1)
+        check(frames_between(browser_log, covered, time.monotonic_ns()) == 0, "the browser stays covered from the clock to display off")
+        fading_before = log_count(ui_log, "uncovers the browser and fades")
+        stopped_before = log_count(ui_log, "the hide stops in the fade")
+        agent.send("dashboard", display={"sleep": "none"}, clock="UTC0")
+        check(wait(lambda: log_count(ui_log, "uncovers the browser and fades") > fading_before, 1, 0.01), "the surface starts to fade")
+        time.sleep(0.06)
+        agent.send("dashboard", display={"sleep": "black"}, clock="UTC0")
+        check(wait(lambda: log_count(ui_log, "the hide stops in the fade") > stopped_before, 1), "a sleep during the fade stops it")
+        check(wait(screen_is(alive, "display-off"), 5), "a sleep during the fade covers the browser again")
+        time.sleep(0.5)
+        covered = time.monotonic_ns()
+        time.sleep(1)
+        check(frames_between(browser_log, covered, time.monotonic_ns()) == 0, "the browser is covered again after a fade was stopped")
+        agent.send("dashboard", display={"sleep": "none"}, clock="UTC0")
+        check(wait(screen_is(alive, "dashboard"), 5), "the dashboard is back")
+        stand_in.terminate()
+        stand_in.wait(timeout=10)
         check(ui.poll() is None, "wallview-ui is still running")
         cage.terminate()
         cage.wait(timeout=10)
@@ -216,7 +347,7 @@ def main():
         print(log[-1500:])
     finally:
         if failures:
-            for name in ("cage.log", "ui.log"):
+            for name in ("cage.log", "ui.log", "browser.log"):
                 try:
                     with open(os.path.join(work, name), errors="replace") as file:
                         print(f"--- {name}\n{file.read()[-1500:]}")

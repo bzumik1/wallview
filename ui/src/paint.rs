@@ -122,6 +122,10 @@ impl<'a> Canvas<'a> {
         Canvas { pixmap, fonts, clipped: Vec::new(), shortened: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
     }
 
+    pub fn shift(&mut self, x: i32, y: i32) {
+        self.transform = Transform::from_scale(SCALE, SCALE).post_translate(x as f32, y as f32);
+    }
+
     pub fn cover(&mut self, picture: &Pixmap) {
         self.pixmap.data_mut().copy_from_slice(picture.data());
     }
@@ -284,6 +288,10 @@ impl<'a> Canvas<'a> {
 
     pub fn measure(&self, spans: &[Span], style: &Style) -> f32 {
         self.fonts.layout(spans, style, f32::MAX, 1).width()
+    }
+
+    pub fn ink(&self, text: &str, style: &Style) -> (f32, f32) {
+        self.fonts.ink(text, style).unwrap_or((0.0, 0.0))
     }
 }
 

@@ -5,16 +5,20 @@ use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
 };
-use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, QueueHandle, WEnum};
+use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+use crate::fade;
+use crate::touch::Contact;
 
 pub const WIDTH: i32 = 480;
 pub const HEIGHT: i32 = 480;
 const STRIDE: i32 = WIDTH * 4;
 const BUFFER_BYTES: usize = (STRIDE * HEIGHT) as usize;
 const BUFFERS: usize = 2;
+const SOLID_BYTES: usize = 4;
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,8 +27,7 @@ pub enum Event {
     Presented(u64),
     Discarded,
     Released,
-    TouchDown(f64, f64),
-    TouchUp,
+    Touch(Contact),
     Closed,
 }
 
@@ -46,6 +49,7 @@ pub struct State {
 
 struct Window {
     viewport: Option<wp_viewport::WpViewport>,
+    solid: bool,
     surface: wl_surface::WlSurface,
     xdg_surface: xdg_surface::XdgSurface,
     toplevel: xdg_toplevel::XdgToplevel,
@@ -53,19 +57,26 @@ struct Window {
 
 struct Memory {
     address: *mut u8,
+    size: usize,
 }
 
 impl Memory {
     fn buffer(&mut self, index: usize) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.address.add(index * BUFFER_BYTES), BUFFER_BYTES) }
     }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.address, self.size) }
+    }
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        unsafe { libc::munmap(self.address.cast(), BUFFER_BYTES * BUFFERS) };
+        unsafe { libc::munmap(self.address.cast(), self.size) };
     }
 }
+
+struct Solid;
 
 pub struct Presenter {
     queue: EventQueue<State>,
@@ -77,12 +88,13 @@ pub struct Presenter {
     viewporter: Option<wp_viewporter::WpViewporter>,
     buffers: Vec<wl_buffer::WlBuffer>,
     memory: Memory,
+    solids: Vec<wl_buffer::WlBuffer>,
+    _solid_memory: Memory,
     window: Option<Window>,
     pub globals: Vec<String>,
 }
 
-fn shared_memory() -> Result<(OwnedFd, Memory), String> {
-    let size = BUFFER_BYTES * BUFFERS;
+fn shared_memory(size: usize) -> Result<(OwnedFd, Memory), String> {
     let fd = unsafe { libc::memfd_create(c"wallview-ui".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
         return Err(format!("memfd_create: {}", std::io::Error::last_os_error()));
@@ -96,7 +108,7 @@ fn shared_memory() -> Result<(OwnedFd, Memory), String> {
     if address == libc::MAP_FAILED {
         return Err(format!("mmap: {}", std::io::Error::last_os_error()));
     }
-    Ok((fd, Memory { address: address.cast() }))
+    Ok((fd, Memory { address: address.cast(), size }))
 }
 
 impl Presenter {
@@ -111,12 +123,23 @@ impl Presenter {
         let presentation = globals.bind(&handle, 1..=1, ()).ok();
         let viewporter = globals.bind(&handle, 1..=1, ()).ok();
         let _seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 1..=7, ()).ok();
-        let (fd, memory) = shared_memory()?;
+        let (fd, memory) = shared_memory(BUFFER_BYTES * BUFFERS)?;
         let pool = shm.create_pool(fd.as_fd(), (BUFFER_BYTES * BUFFERS) as i32, &handle, ());
         let buffers = (0..BUFFERS)
             .map(|index| {
                 let offset = (index * BUFFER_BYTES) as i32;
                 pool.create_buffer(offset, WIDTH, HEIGHT, STRIDE, wl_shm::Format::Argb8888, &handle, index)
+            })
+            .collect();
+        pool.destroy();
+        let (fd, mut solid_memory) = shared_memory(SOLID_BYTES * fade::LEVELS)?;
+        for (level, pixel) in solid_memory.bytes().as_chunks_mut::<SOLID_BYTES>().0.iter_mut().enumerate() {
+            pixel.copy_from_slice(&[0, 0, 0, fade::level_alpha(level)]);
+        }
+        let pool = shm.create_pool(fd.as_fd(), (SOLID_BYTES * fade::LEVELS) as i32, &handle, ());
+        let solids = (0..fade::LEVELS)
+            .map(|level| {
+                pool.create_buffer((level * SOLID_BYTES) as i32, 1, 1, SOLID_BYTES as i32, wl_shm::Format::Argb8888, &handle, Solid)
             })
             .collect();
         pool.destroy();
@@ -130,6 +153,8 @@ impl Presenter {
             viewporter,
             buffers,
             memory,
+            solids,
+            _solid_memory: solid_memory,
             window: None,
             globals: names,
         };
@@ -149,7 +174,7 @@ impl Presenter {
         surface.commit();
         self.state.configure = None;
         self.state.size = None;
-        let window = Window { viewport: None, surface, xdg_surface, toplevel };
+        let window = Window { viewport: None, solid: false, surface, xdg_surface, toplevel };
         let deadline = Instant::now() + CONFIGURE_TIMEOUT;
         let mut held = std::mem::take(&mut self.state.events);
         while self.state.configure.is_none() {
@@ -164,7 +189,7 @@ impl Presenter {
         self.state.events = held;
         let serial = self.state.configure.take().unwrap_or_default();
         let mut window = window;
-        match self.destination() {
+        match self.destination(false) {
             Ok(destination) => self.set_destination(&mut window, destination),
             Err(error) => {
                 destroy(window);
@@ -176,7 +201,10 @@ impl Presenter {
         Ok(())
     }
 
-    fn destination(&self) -> Result<Option<(i32, i32)>, String> {
+    fn destination(&self, solid: bool) -> Result<Option<(i32, i32)>, String> {
+        if solid {
+            return Ok(Some(self.surface_size()));
+        }
         match self.state.size {
             Some((0, 0)) | None | Some((WIDTH, HEIGHT)) => Ok(None),
             Some((width, height)) if width > 0 && height > 0 && self.viewporter.is_some() => Ok(Some((width, height))),
@@ -200,12 +228,19 @@ impl Presenter {
         }
     }
 
+    fn surface_size(&self) -> (i32, i32) {
+        match self.state.size {
+            Some((width, height)) if width > 0 && height > 0 => (width, height),
+            _ => (WIDTH, HEIGHT),
+        }
+    }
+
     fn reconfigure(&mut self) -> Result<(), String> {
         let Some(mut window) = self.window.take() else {
             return Ok(());
         };
         if let Some(serial) = self.state.configure.take() {
-            match self.destination() {
+            match self.destination(window.solid) {
                 Ok(destination) => self.set_destination(&mut window, destination),
                 Err(error) => {
                     destroy(window);
@@ -243,20 +278,55 @@ impl Presenter {
     }
 
     pub fn present(&mut self, fill: impl FnOnce(&mut [u8]), opaque: bool) -> Result<bool, String> {
-        let Some(window) = &self.window else {
+        if self.window.is_none() {
             return Ok(false);
-        };
+        }
         let Some(index) = self.state.busy.iter().position(|busy| !busy) else {
             return Ok(false);
         };
         fill(self.memory.buffer(index));
         self.state.busy[index] = true;
+        let buffer = self.buffers[index].clone();
+        self.commit(&buffer, false, opaque)?;
+        Ok(true)
+    }
+
+    pub fn present_solid(&mut self, alpha: u8, opaque: bool) -> Result<bool, String> {
+        if self.window.is_none() {
+            return Ok(false);
+        }
+        let level = fade::nearest_level(alpha);
+        if self.viewporter.is_none() {
+            let alpha = fade::level_alpha(level);
+            return self.present(|target| target.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| *pixel = [0, 0, 0, alpha]), opaque);
+        }
+        let buffer = self.solids[level].clone();
+        self.commit(&buffer, true, opaque)?;
+        Ok(true)
+    }
+
+    fn commit(&mut self, buffer: &wl_buffer::WlBuffer, solid: bool, opaque: bool) -> Result<(), String> {
+        let Some(mut window) = self.window.take() else {
+            return Ok(());
+        };
+        if window.solid != solid {
+            match self.destination(solid) {
+                Ok(destination) => self.set_destination(&mut window, destination),
+                Err(error) => {
+                    destroy(window);
+                    return Err(error);
+                }
+            }
+            window.solid = solid;
+        }
         let surface = &window.surface;
-        surface.attach(Some(&self.buffers[index]), 0, 0);
-        surface.damage_buffer(0, 0, WIDTH, HEIGHT);
+        surface.attach(Some(buffer), 0, 0);
+        let (width, height) = if solid { (1, 1) } else { (WIDTH, HEIGHT) };
+        surface.damage_buffer(0, 0, width, height);
         let region = self.compositor.create_region(&self.handle, ());
         if opaque {
-            region.add(0, 0, WIDTH, HEIGHT);
+            let (width, height) = self.surface_size();
+            region.add(0, 0, width.max(WIDTH), height.max(HEIGHT));
         }
         surface.set_opaque_region(Some(&region));
         region.destroy();
@@ -265,15 +335,15 @@ impl Presenter {
             presentation.feedback(surface, &self.handle, ());
         }
         surface.commit();
-        self.queue.flush().map_err(|error| format!("wayland: {error}"))?;
-        Ok(true)
+        self.window = Some(window);
+        self.queue.flush().map_err(|error| format!("wayland: {error}"))
     }
 
     pub fn wait(&mut self, timeout: Duration) -> Result<Vec<Event>, String> {
-        self.wait_with(timeout, None).map(|(events, _)| events)
+        self.wait_with(timeout, None, false).map(|(events, _)| events)
     }
 
-    pub fn wait_with(&mut self, timeout: Duration, other: Option<RawFd>) -> Result<(Vec<Event>, bool), String> {
+    pub fn wait_with(&mut self, timeout: Duration, other: Option<RawFd>, writing: bool) -> Result<(Vec<Event>, bool), String> {
         self.queue.flush().map_err(|error| format!("wayland: {error}"))?;
         let mut other_ready = false;
         let pending = std::mem::take(&mut self.state.events);
@@ -281,7 +351,8 @@ impl Presenter {
         if let Some(guard) = self.queue.prepare_read() {
             let mut fds = vec![libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 }];
             if let Some(fd) = other {
-                fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+                let events = if writing { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
+                fds.push(libc::pollfd { fd, events, revents: 0 });
             }
             let milliseconds = timeout.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32;
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, milliseconds) } > 0 {
@@ -311,10 +382,8 @@ fn destroy(window: Window) {
     window.surface.destroy();
 }
 
-pub fn copy_pixmap(pixmap: &tiny_skia::Pixmap, target: &mut [u8]) {
-    for (source, target) in pixmap.data().as_chunks::<4>().0.iter().zip(target.as_chunks_mut::<4>().0) {
-        target.copy_from_slice(&[source[2], source[1], source[0], 255]);
-    }
+pub fn copy_pixmap(pixmap: &tiny_skia::Pixmap, alpha: u8, target: &mut [u8]) {
+    fade::premultiply(pixmap.data(), alpha, target);
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -364,6 +433,10 @@ impl Dispatch<wl_buffer::WlBuffer, usize> for State {
     }
 }
 
+impl Dispatch<wl_buffer::WlBuffer, Solid> for State {
+    fn event(_: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, _: &Solid, _: &Connection, _: &QueueHandle<Self>) {}
+}
+
 impl Dispatch<wl_callback::WlCallback, ()> for State {
     fn event(state: &mut Self, _: &wl_callback::WlCallback, event: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_callback::Event::Done { .. } = event {
@@ -395,8 +468,16 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, ()> for State {
 impl Dispatch<wl_seat::WlSeat, ()> for State {
     fn event(state: &mut Self, seat: &wl_seat::WlSeat, event: wl_seat::Event, _: &(), _: &Connection, handle: &QueueHandle<Self>) {
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(capabilities) } = event {
-            if capabilities.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
-                state.touch = Some(seat.get_touch(handle, ()));
+            match (capabilities.contains(wl_seat::Capability::Touch), state.touch.take()) {
+                (true, None) => state.touch = Some(seat.get_touch(handle, ())),
+                (true, touch) => state.touch = touch,
+                (false, Some(touch)) => {
+                    if touch.version() >= 3 {
+                        touch.release();
+                    }
+                    state.events.push(Event::Touch(Contact::Cancel));
+                }
+                (false, None) => {}
             }
         }
     }
@@ -404,11 +485,14 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
 
 impl Dispatch<wl_touch::WlTouch, ()> for State {
     fn event(state: &mut Self, _: &wl_touch::WlTouch, event: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        match event {
-            wl_touch::Event::Down { x, y, .. } => state.events.push(Event::TouchDown(x, y)),
-            wl_touch::Event::Up { .. } => state.events.push(Event::TouchUp),
-            _ => {}
-        }
+        let contact = match event {
+            wl_touch::Event::Down { id, x, y, .. } => Contact::Down { id, x, y },
+            wl_touch::Event::Motion { id, x, y, .. } => Contact::Motion { id, x, y },
+            wl_touch::Event::Up { id, .. } => Contact::Up { id },
+            wl_touch::Event::Cancel => Contact::Cancel,
+            _ => return,
+        };
+        state.events.push(Event::Touch(contact));
     }
 }
 

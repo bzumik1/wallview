@@ -1,4 +1,6 @@
 mod facts;
+#[cfg(any(target_os = "linux", test))]
+mod fade;
 mod paint;
 mod screen;
 mod screens;
@@ -9,6 +11,8 @@ mod spike;
 mod strings;
 mod svgpath;
 mod text;
+#[cfg(any(target_os = "linux", test))]
+mod touch;
 #[cfg(target_os = "linux")]
 mod wayland;
 
@@ -131,6 +135,8 @@ fn sample() -> Facts {
         time_synchronized: true,
         zone: Some("CET-1CEST,M3.5.0,M10.5.0/3".into()),
         display_on: true,
+        sleep: screen::Sleep::None,
+        dark_room: false,
         update_state: "good".into(),
         overheating: false,
         storage_problem: false,
@@ -302,6 +308,20 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             Facts { browser_page: Some("error".into()), home_assistant_connected: false, ..facts.clone() },
             None,
         ),
+        ("screensaver", Kind::Clock { night: false }, facts.clone(), time),
+        ("screensaver-night", Kind::Clock { night: true }, facts.clone(), time),
+        (
+            "screensaver-morning-long-date",
+            Kind::Clock { night: false },
+            facts.clone(),
+            Some(LocalTime { hour: 10, minute: 8, weekday: 3, day: 30, month: 10 }),
+        ),
+        (
+            "screensaver-night-long-date",
+            Kind::Clock { night: true },
+            facts.clone(),
+            Some(LocalTime { hour: 0, minute: 0, weekday: 2, day: 30, month: 8 }),
+        ),
     ]
 }
 
@@ -325,12 +345,34 @@ fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
                 problems.extend(shortened.into_iter().map(|text| at(text, "shortened")));
             }
         }
+        save(&black(), &directory.join("display-off.png"))?;
     }
     problems.extend(unused.into_iter().map(|name| format!("{name}: listed as a long-value fixture but shortens nothing")));
     if problems.is_empty() {
         return Ok(());
     }
     Err(format!("text that does not fit:\n{}", problems.join("\n")))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Surface {
+    Nothing,
+    Black,
+    Frame(Kind),
+}
+
+fn surface(screen: Screen, situation: &Situation, time: Option<LocalTime>, dark_room: bool) -> Surface {
+    match screen {
+        Screen::Screensaver if time.is_some() => Surface::Frame(Kind::Clock { night: dark_room }),
+        Screen::Screensaver | Screen::DisplayOff => Surface::Black,
+        other => kind(other, situation).map_or(Surface::Nothing, Surface::Frame),
+    }
+}
+
+fn black() -> tiny_skia::Pixmap {
+    let mut pixmap = tiny_skia::Pixmap::new(paint::SIZE, paint::SIZE).expect("a valid size");
+    pixmap.fill(tiny_skia::Color::BLACK);
+    pixmap
 }
 
 fn kind(screen: Screen, situation: &Situation) -> Option<Kind> {
@@ -368,7 +410,7 @@ fn local_time(zone: &str) -> Option<LocalTime> {
     })
 }
 
-type Shown = (Screen, Option<Kind>, Facts, Option<(u32, u32, u32)>);
+type Shown = (Screen, Surface, Facts, Option<(u32, u32, u32)>);
 
 fn until_next_minute() -> Duration {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -403,22 +445,26 @@ fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result
         };
         let situation = tracker.situation(current, Instant::now());
         let screen = screen::service_screen(&situation);
-        let kind = kind(screen, &situation);
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(local_time);
+        let surface = surface(screen, &situation, time, current.dark_room);
         let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
-        if shown.as_ref().is_some_and(|(screen_shown, kind_shown, facts_shown, minute_shown)| {
-            *screen_shown == screen && *kind_shown == kind && facts_shown == current && *minute_shown == minute
+        if shown.as_ref().is_some_and(|(screen_shown, surface_shown, facts_shown, minute_shown)| {
+            *screen_shown == screen && *surface_shown == surface && facts_shown == current && *minute_shown == minute
         }) {
             continue;
         }
         if shown.as_ref().is_none_or(|(screen_shown, ..)| *screen_shown != screen) {
             eprintln!("wallview-ui: screen {}", screen.name());
         }
-        if let Some(kind) = kind {
-            let view = View { kind, facts: current, strings: language.strings(), time };
-            save(&draw(&fonts, &view).0, png)?;
+        match surface {
+            Surface::Frame(kind) => {
+                let view = View { kind, facts: current, strings: language.strings(), time };
+                save(&draw(&fonts, &view).0, png)?;
+            }
+            Surface::Black => save(&black(), png)?,
+            Surface::Nothing => {}
         }
-        shown = Some((screen, kind, current.clone(), minute));
+        shown = Some((screen, surface, current.clone(), minute));
     }
 }
 
@@ -434,6 +480,18 @@ mod tests {
         assert_eq!(kind(Screen::SignedOut, &help), Some(Kind::SignedOut { help: true }));
         assert_eq!(kind(Screen::DashboardProblem, &waiting), Some(Kind::DashboardProblem));
         assert_eq!(kind(Screen::Dashboard, &waiting), None);
+    }
+
+    #[test]
+    fn sleep_screens_draw_the_clock_only_with_the_time() {
+        let situation = Situation::default();
+        let time = Some(LocalTime { hour: 21, minute: 43, weekday: 4, day: 11, month: 11 });
+        assert_eq!(surface(Screen::Screensaver, &situation, time, false), Surface::Frame(Kind::Clock { night: false }));
+        assert_eq!(surface(Screen::Screensaver, &situation, time, true), Surface::Frame(Kind::Clock { night: true }));
+        assert_eq!(surface(Screen::Screensaver, &situation, None, true), Surface::Black);
+        assert_eq!(surface(Screen::DisplayOff, &situation, time, false), Surface::Black);
+        assert_eq!(surface(Screen::Dashboard, &situation, time, false), Surface::Nothing);
+        assert_eq!(surface(Screen::Offline, &situation, time, false), Surface::Frame(Kind::Offline));
     }
 
     #[test]
