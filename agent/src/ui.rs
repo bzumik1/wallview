@@ -180,7 +180,6 @@ pub fn run(device: Device, keys: KeyStore) {
         let Some(wake) = register(&clients, id, &stream) else {
             continue;
         };
-        let _ = events.send(Event::Joined(id));
         let (latest, clients_for_thread, events) = (latest.clone(), clients.clone(), events.clone());
         let spawned = thread::Builder::new().name("ui-client".into()).spawn(move || {
             if let Err(error) = serve(&stream, &latest, &wake, |message| {

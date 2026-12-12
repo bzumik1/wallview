@@ -9,6 +9,7 @@ use crate::device::Device;
 use crate::storage;
 
 const SETTINGS_FILE: &str = "/data/wallview/brightness";
+const WAKE_DUTY_FILE: &str = "/run/wallview/screensaver-wake-duty";
 const TICK: Duration = Duration::from_millis(50);
 const SAMPLE_TICKS: u32 = 10;
 const IDLE: Duration = Duration::from_millis(500);
@@ -259,11 +260,14 @@ struct State {
     requested: Option<Level>,
     adjustment: f64,
     drag: Option<Drag>,
-    dimmed: Option<u32>,
+    dimmed: Option<Backlight>,
 }
 
 impl State {
     fn set_auto(&mut self, auto: bool) {
+        if let Some(dimmed) = self.dimmed.filter(|_| !auto) {
+            self.dimmed = Some(Backlight { duty: self.automatic_duty(&dimmed).unwrap_or(dimmed.duty), ..dimmed });
+        }
         self.clear_adjustment();
         self.settings.auto = auto;
         if !auto {
@@ -345,7 +349,7 @@ impl State {
     }
 
     fn request(&mut self, level: Level, phase: Phase, backlight: &Backlight, now: Instant) -> Option<u32> {
-        let backlight = &self.dimmed.map_or(*backlight, |duty| Backlight { on: true, duty, ..*backlight });
+        let backlight = &self.dimmed.unwrap_or(*backlight);
         if phase != Phase::Set && !backlight.on {
             return None;
         }
@@ -423,26 +427,51 @@ impl State {
         }
     }
 
+    fn clock_duty(&self, backlight: &Backlight) -> u32 {
+        duty_of_percent(self.settings.minimum.min(self.settings.maximum), backlight.max_brightness)
+    }
+
     fn dim(&mut self, backlight: &Backlight) -> u32 {
         self.drag = None;
-        self.dimmed.get_or_insert(backlight.duty);
-        duty_of_percent(self.settings.minimum.min(self.settings.maximum), backlight.max_brightness)
+        self.dimmed.get_or_insert(Backlight { on: true, ..*backlight });
+        self.clock_duty(backlight)
+    }
+
+    fn held_clock(&self, backlight: &Backlight) -> Option<u32> {
+        self.dimmed.map(|_| self.clock_duty(backlight)).filter(|duty| *duty != backlight.duty)
     }
 
     fn unless_dimmed(&mut self, duty: u32) -> Option<u32> {
         match &mut self.dimmed {
             Some(dimmed) => {
-                *dimmed = duty;
+                dimmed.duty = duty;
                 None
             }
             None => Some(duty),
         }
     }
 
+    fn automatic_duty(&self, backlight: &Backlight) -> Option<u32> {
+        self.goal(self.followed, backlight).filter(|_| self.settings.auto).map(|goal| self.limited_duty(goal, backlight))
+    }
+
+    fn wake_duty(&self) -> Option<u32> {
+        self.dimmed.map(|dimmed| self.automatic_duty(&dimmed).unwrap_or(dimmed.duty))
+    }
+
     fn restored(&mut self, backlight: &Backlight) -> Option<u32> {
         let dimmed = self.dimmed.take();
-        let automatic = self.goal(self.followed, backlight).filter(|_| self.settings.auto).map(|goal| self.limited_duty(goal, backlight));
-        automatic.or(dimmed)
+        self.automatic_duty(backlight).or(dimmed.map(|dimmed| dimmed.duty))
+    }
+
+    fn remember_wake_duty(&self) {
+        let result = match self.dimmed {
+            Some(dimmed) => fs::write(WAKE_DUTY_FILE, format!("{}\n", dimmed.duty)),
+            None => fs::remove_file(WAKE_DUTY_FILE).or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) }),
+        };
+        if let Err(error) = result {
+            crate::log_notice!("brightness: cannot keep the brightness to wake to in {WAKE_DUTY_FILE}: {error}");
+        }
     }
 
     fn ramp(&mut self, backlight: &Backlight, now: Instant) -> Option<u32> {
@@ -527,6 +556,9 @@ impl Brightness {
         let before = state.settings;
         change(&mut state);
         let changed = state.settings != before;
+        if state.dimmed.is_some() {
+            state.remember_wake_duty();
+        }
         drop(state);
         if changed {
             self.persist();
@@ -543,6 +575,9 @@ impl Brightness {
         let before = state.settings;
         state.set_auto(auto);
         let changed = state.settings != before;
+        if state.dimmed.is_some() {
+            state.remember_wake_duty();
+        }
         drop(state);
         self.changed();
         changed || self.unsaved()
@@ -580,8 +615,9 @@ impl Brightness {
         let Some(duty) = state.request(level, phase, &device.backlight(), Instant::now()) else {
             return;
         };
-        if let Some(duty) = state.unless_dimmed(duty) {
-            device.write_brightness(duty);
+        match state.unless_dimmed(duty) {
+            Some(duty) => device.write_brightness(duty),
+            None => state.remember_wake_duty(),
         }
         drop(state);
         self.changed();
@@ -590,6 +626,7 @@ impl Brightness {
     pub fn dim(&self, device: &Device) {
         let mut state = self.lock();
         let duty = state.dim(&device.backlight());
+        state.remember_wake_duty();
         device.write_brightness(duty);
         drop(state);
         self.changed();
@@ -597,8 +634,32 @@ impl Brightness {
 
     pub fn restore(&self, device: &Device) {
         let mut state = self.lock();
+        let dimmed = state.dimmed.is_some();
         if let Some(duty) = state.restored(&device.backlight()) {
             device.write_brightness(duty);
+        }
+        if dimmed {
+            state.remember_wake_duty();
+        }
+        drop(state);
+        self.changed();
+    }
+
+    pub fn shown_duty(&self, backlight: &Backlight) -> u32 {
+        self.lock().wake_duty().unwrap_or(backlight.duty)
+    }
+
+    pub fn recover_wake_duty(&self, device: &Device) {
+        let Ok(text) = fs::read_to_string(WAKE_DUTY_FILE) else {
+            return;
+        };
+        let state = self.lock();
+        if state.dimmed.is_none() {
+            if let Ok(duty) = text.trim().parse::<u32>() {
+                crate::log_info!("brightness: the agent restarted during the clock, back to brightness {duty}");
+                device.write_brightness(duty);
+            }
+            state.remember_wake_duty();
         }
         drop(state);
         self.changed();
@@ -615,6 +676,11 @@ pub fn run(device: Device) {
     let mut ramping = false;
     let mut steps = 0;
     loop {
+        let state = brightness.lock();
+        if let Some(duty) = state.held_clock(&device.backlight()) {
+            device.write_brightness(duty);
+        }
+        drop(state);
         let State { settings, followed, .. } = *brightness.lock();
         if !settings.auto {
             ramping = false;
@@ -1162,11 +1228,48 @@ mod tests {
     }
 
     #[test]
-    fn auto_turned_off_while_the_clock_shows_wakes_at_the_brightness_before_it() {
+    fn auto_turned_off_while_the_clock_shows_keeps_the_automatic_brightness_of_that_moment() {
         let mut panel = Panel::new(10, 80, Curve::Linear, 50);
         panel.dim();
+        panel.room(70);
         panel.state.set_auto(false);
-        assert_eq!(panel.restore(), 50);
+        panel.room(20);
+        assert_eq!(panel.restore(), 70);
+        let mut fixed = Panel::new(10, 80, Curve::Linear, 50);
+        fixed.state.set_auto(false);
+        fixed.dim();
+        fixed.state.set_auto(false);
+        assert_eq!(fixed.restore(), 50);
+    }
+
+    #[test]
+    fn during_the_clock_home_assistant_sees_the_brightness_the_panel_will_wake_to() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.state.set_auto(false);
+        panel.set(60);
+        assert_eq!(panel.state.wake_duty(), None);
+        panel.dim();
+        assert_eq!(panel.state.wake_duty(), Some(duty_of_percent(60, MAX)));
+        panel.set(40);
+        assert_eq!(panel.state.wake_duty(), Some(duty_of_percent(40, MAX)));
+        let mut automatic = Panel::new(10, 80, Curve::Linear, 50);
+        automatic.dim();
+        automatic.room(70);
+        assert_eq!(automatic.state.wake_duty(), Some(duty_of_percent(70, MAX)));
+    }
+
+    #[test]
+    fn the_clock_follows_a_new_auto_minimum() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.dim();
+        assert_eq!(panel.state.held_clock(&panel.backlight), None);
+        panel.state.set_minimum(20);
+        assert_eq!(panel.state.held_clock(&panel.backlight), Some(duty_of_percent(20, MAX)));
+        panel.backlight.duty = duty_of_percent(3, MAX);
+        panel.state.set_minimum(90);
+        assert_eq!(panel.state.held_clock(&panel.backlight), Some(duty_of_percent(90, MAX)));
+        panel.restore();
+        assert_eq!(panel.state.held_clock(&panel.backlight), None);
     }
 
     #[test]

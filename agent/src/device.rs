@@ -202,14 +202,13 @@ impl Device {
 
     pub fn identify(&self) {
         self.screensaver.identify(self);
-        let on = self.backlight_on();
         for _ in 0..3 {
             write_backlight(false);
             std::thread::sleep(std::time::Duration::from_millis(400));
             write_backlight(true);
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
-        write_backlight(on);
+        write_backlight(self.screensaver.sleep().lit());
     }
 
     pub fn restart_kiosk(&self) {
@@ -295,6 +294,10 @@ impl Device {
             max_brightness: self.max_brightness(),
             curve: self.backlight_curve(),
         }
+    }
+
+    pub fn shown_brightness(&self) -> u32 {
+        self.brightness_control.shown_duty(&self.backlight())
     }
 
     pub fn display_awake(&self) -> bool {

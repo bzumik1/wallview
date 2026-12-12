@@ -633,7 +633,7 @@ fn screensaver_entities() -> Vec<Encoded> {
 
 pub fn screensaver_states(device: &Device) -> Vec<Encoded> {
     let settings = device.screensaver.settings();
-    let screen = device.screensaver.screen().and_then(screensaver::screen_words);
+    let screen = device.screensaver.screen();
     vec![
         encode(
             message_type::SELECT_STATE,
@@ -662,7 +662,10 @@ fn screensaver_change(keyed: bool, change: Result<Change, &'static str>) -> Resu
 fn change_screensaver(device: &Device, keyed: bool, change: Result<Change, &'static str>) {
     match screensaver_change(keyed, change) {
         Ok(change) => device.screensaver.set(change),
-        Err(reason) => crate::log_notice!("screensaver: a setting from Home Assistant was refused: {reason}"),
+        Err(reason) => {
+            crate::log_notice!("screensaver: a setting from Home Assistant was refused: {reason}");
+            device.screensaver.refused();
+        }
     }
 }
 
@@ -878,7 +881,7 @@ pub fn display_state(device: &Device) -> Encoded {
         LightStateResponse {
             key: DISPLAY,
             state: device.backlight_on(),
-            brightness: device.brightness() as f32 / max,
+            brightness: device.shown_brightness() as f32 / max,
             color_mode: ColorMode::Brightness as i32,
             effect: device.brightness_control.effect().into(),
             ..Default::default()
@@ -999,7 +1002,7 @@ pub fn bluetooth_proxy_state(device: &Device) -> Encoded {
 }
 
 fn display_brightness_state(device: &Device) -> Encoded {
-    let percent = percent_of_duty(device.brightness(), device.max_brightness());
+    let percent = percent_of_duty(device.shown_brightness(), device.max_brightness());
     encode(
         message_type::NUMBER_STATE,
         NumberStateResponse { key: DISPLAY_BRIGHTNESS, state: percent as f32, missing_state: false, ..Default::default() },
@@ -1044,6 +1047,7 @@ fn light_command(command: LightCommandRequest, max_brightness: u32) -> LightComm
         effect: command.has_effect.then_some(command.effect),
         brightness: command.has_brightness.then_some(duty),
         on: command.has_state.then_some(command.state),
+        transition: command.has_transition_length,
     }
 }
 
@@ -1220,14 +1224,14 @@ mod tests {
             (json!({"control": "microphone_mute", "value": false}), switch_setting(MICROPHONE_MUTE, false)),
             (json!({"control": "voice_mode", "value": "off"}), select_setting(VOICE_ASSISTANT, voice::Mode::Off.label())),
             (json!({"control": "voice_mode", "value": "button"}), select_setting(VOICE_ASSISTANT, voice::Mode::Button.label())),
-            (json!({"control": "display_off"}), light_command(off.clone(), 1666).settings().first().copied()),
+            (json!({"control": "display_off"}), light_command(off.clone(), 1666).settings(true).first().copied()),
         ];
         for (message, home_assistant) in cases {
             let panel = control_centre::parse(&message).map(|command| command.setting).ok();
             assert!(panel.is_some(), "{message}");
             assert_eq!(panel, home_assistant, "{message}");
         }
-        assert_eq!(light_command(off, 1666).settings().len(), 1);
+        assert_eq!(light_command(off, 1666).settings(true).len(), 1);
     }
 
     #[test]
@@ -1285,7 +1289,7 @@ mod tests {
             effect: "Manual".into(),
             ..Default::default()
         };
-        assert_eq!(light_command(full, 1666), LightCommand { effect: Some("Manual".into()), brightness: Some(833), on: Some(true) });
+        assert_eq!(light_command(full, 1666), LightCommand { effect: Some("Manual".into()), brightness: Some(833), on: Some(true), ..Default::default() });
         let off = LightCommandRequest { has_state: true, brightness: 0.5, effect: "Auto".into(), ..Default::default() };
         assert_eq!(light_command(off, 1666), LightCommand { on: Some(false), ..Default::default() });
     }

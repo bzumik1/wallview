@@ -84,7 +84,7 @@ fn announce(client: &Client, device: &Device, topics: &Topics) {
 fn publish_backlight(client: &Client, device: &Device, topics: &Topics) {
     let state = json!({
         "state": if device.backlight_on() { "ON" } else { "OFF" },
-        "brightness": device.brightness(),
+        "brightness": device.shown_brightness(),
         "effect": device.brightness_control.effect(),
     });
     publish(client, &topics.backlight_state, state.to_string(), true);
@@ -119,6 +119,7 @@ fn light_command(command: &Value) -> LightCommand {
             Some("OFF") => Some(false),
             _ => None,
         },
+        transition: command.get("transition").is_some(),
     }
 }
 
@@ -144,9 +145,10 @@ mod tests {
     #[test]
     fn reads_a_light_command_of_the_json_schema() {
         let command = light_command(&json!({"state": "ON", "brightness": 833, "effect": "Manual"}));
-        assert_eq!(command, LightCommand { effect: Some("Manual".into()), brightness: Some(833), on: Some(true) });
+        assert_eq!(command, LightCommand { effect: Some("Manual".into()), brightness: Some(833), on: Some(true), ..Default::default() });
         assert_eq!(light_command(&json!({"state": "OFF"})), LightCommand { on: Some(false), ..Default::default() });
         assert_eq!(light_command(&json!({"brightness": 833})), LightCommand { brightness: Some(833), ..Default::default() });
+        assert_eq!(light_command(&json!({"state": "ON", "transition": 2})), LightCommand { on: Some(true), transition: true, ..Default::default() });
     }
 
     #[test]
