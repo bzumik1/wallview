@@ -12,7 +12,10 @@ const READY: u8 = b'C';
 pub const BLOCK: usize = 128;
 const MENU_TIMEOUT: Duration = Duration::from_secs(2);
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
-const BLOCK_TIMEOUT: Duration = Duration::from_secs(2);
+const BLOCK_TIMEOUT: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(2) };
+const SETTLE: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_millis(1500) };
+const QUIET: Duration = if cfg!(test) { Duration::from_millis(30) } else { Duration::from_millis(300) };
+const POLL: Duration = Duration::from_millis(100);
 const BLOCK_RETRIES: usize = 3;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const RUN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -74,39 +77,69 @@ pub fn padded(image: &[u8]) -> Vec<u8> {
 enum Reply {
     Ack,
     Retry,
-    Cancelled,
+    Left(Vec<u8>),
 }
 
-fn reply(link: &mut dyn Link) -> io::Result<Reply> {
-    let deadline = Instant::now() + BLOCK_TIMEOUT;
+fn next_byte(link: &mut dyn Link, deadline: Instant) -> io::Result<Option<u8>> {
     let mut byte = [0u8; 1];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Ok(Reply::Retry);
+            return Ok(None);
         }
-        if link.receive(&mut byte, left.min(Duration::from_millis(100)))? == 0 {
-            continue;
-        }
-        match byte[0] {
-            ACK => return Ok(Reply::Ack),
-            NAK => return Ok(Reply::Retry),
-            CAN => return Ok(Reply::Cancelled),
-            READY => {}
-            _ => return Ok(Reply::Retry),
+        if link.receive(&mut byte, left.min(POLL))? == 1 {
+            return Ok(Some(byte[0]));
         }
     }
 }
 
-fn send_until_acknowledged(link: &mut dyn Link, data: &[u8]) -> io::Result<Option<Reply>> {
+fn drain(link: &mut dyn Link, mut received: Vec<u8>) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    let mut buffer = [0u8; 256];
+    let mut quiet_since = Instant::now();
+    while find(&received, MENU_PROMPT).is_none() && quiet_since.elapsed() < QUIET && Instant::now() < deadline {
+        let count = link.receive(&mut buffer, QUIET.min(POLL))?;
+        if count > 0 {
+            received.extend_from_slice(&buffer[..count]);
+            quiet_since = Instant::now();
+        }
+    }
+    Ok(received)
+}
+
+fn settle(link: &mut dyn Link) -> io::Result<Reply> {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        match next_byte(link, deadline)? {
+            None | Some(NAK) => return Ok(Reply::Retry),
+            Some(ACK) => return Ok(Reply::Ack),
+            Some(READY) => {}
+            Some(other) => return Ok(Reply::Left(drain(link, vec![other])?)),
+        }
+    }
+}
+
+fn reply(link: &mut dyn Link) -> io::Result<Reply> {
+    let deadline = Instant::now() + BLOCK_TIMEOUT;
+    loop {
+        match next_byte(link, deadline)? {
+            Some(ACK) => return Ok(Reply::Ack),
+            Some(READY) => {}
+            None | Some(NAK) => return settle(link),
+            Some(other) => return Ok(Reply::Left(drain(link, vec![other])?)),
+        }
+    }
+}
+
+fn send_until_acknowledged(link: &mut dyn Link, data: &[u8]) -> io::Result<Reply> {
     for _ in 0..=BLOCK_RETRIES {
         link.send(data)?;
         match reply(link)? {
             Reply::Retry => continue,
-            done => return Ok(Some(done)),
+            done => return Ok(done),
         }
     }
-    Ok(None)
+    Ok(Reply::Retry)
 }
 
 fn status_message(text: &[u8]) -> Option<Result<(), String>> {
@@ -129,6 +162,17 @@ fn finish_status(link: &mut dyn Link) -> io::Result<Option<Result<(), String>>> 
     Ok(status)
 }
 
+fn left_xmodem(link: &mut dyn Link, mut received: Vec<u8>, block: usize) -> io::Result<String> {
+    if find(&received, MENU_PROMPT).is_none() {
+        link.send(&[CAN, CAN, CAN])?;
+        wait_for(link, &mut received, STATUS_TIMEOUT, |text| find(text, MENU_PROMPT).is_some())?;
+    }
+    Ok(match status_message(&received) {
+        Some(Err(message)) => message,
+        _ => format!("the bootloader stopped receiving at block {block}"),
+    })
+}
+
 pub fn upload(link: &mut dyn Link, image: &[u8], progress: &mut dyn FnMut(u8)) -> io::Result<Upload> {
     if probe(link)?.is_none() {
         return Ok(Upload::Failed("the bootloader menu did not answer".into()));
@@ -144,12 +188,9 @@ pub fn upload(link: &mut dyn Link, image: &[u8], progress: &mut dyn FnMut(u8)) -
     for (index, block) in data.chunks(BLOCK).enumerate() {
         let number = ((index + 1) & 0xFF) as u8;
         match send_until_acknowledged(link, &packet(number, block))? {
-            Some(Reply::Ack) => progress(((index + 1) * 100 / blocks) as u8),
-            Some(Reply::Cancelled) => {
-                let reason = finish_status(link)?.and_then(Result::err);
-                return Ok(Upload::Failed(reason.unwrap_or_else(|| format!("the bootloader cancelled the upload at block {}", index + 1))));
-            }
-            _ => {
+            Reply::Ack => progress(((index + 1) * 100 / blocks) as u8),
+            Reply::Left(received) => return Ok(Upload::Failed(left_xmodem(link, received, index + 1)?)),
+            Reply::Retry => {
                 link.send(&[CAN, CAN, CAN])?;
                 finish_status(link)?;
                 return Ok(Upload::Failed(format!("block {} of {blocks} was not acknowledged", index + 1)));

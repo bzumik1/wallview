@@ -299,6 +299,10 @@ impl Update {
         }
     }
 
+    pub fn busy(&self) -> bool {
+        self.shared.state.lock().unwrap().busy
+    }
+
     pub fn changes(&self) -> u64 {
         self.shared.changes.load(Ordering::SeqCst)
     }
@@ -443,6 +447,11 @@ impl Update {
         let mut state = self.shared.state.lock().unwrap();
         if state.busy {
             crate::log_notice!("update: an update is already running, the command is ignored");
+            return None;
+        }
+        if crate::radio::flashing() {
+            drop(state);
+            self.conclude(refused("", "the radio firmware is being written; try again when Radio status says it has finished"));
             return None;
         }
         state.busy = true;

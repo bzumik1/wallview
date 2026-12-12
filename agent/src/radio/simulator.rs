@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::bootloader::{crc16, BLOCK};
 use super::ezsp::{self, Frame};
@@ -36,6 +36,7 @@ pub struct Faults {
     pub silent_launch: bool,
     pub launch_refused: bool,
     pub silent_application: bool,
+    pub leave_after_block: Option<(usize, Duration)>,
 }
 
 pub struct Chip {
@@ -44,7 +45,9 @@ pub struct Chip {
     pub faults: Faults,
     pub partial_started: bool,
     pub uploads: usize,
+    pub menu_input: Vec<u8>,
     output: VecDeque<u8>,
+    delayed: Option<(Instant, Vec<u8>)>,
     input: Vec<u8>,
     receiving: Option<Vec<u8>>,
     blocks: usize,
@@ -77,7 +80,9 @@ impl Chip {
             faults: Faults::default(),
             partial_started: false,
             uploads: 0,
+            menu_input: Vec::new(),
             output: VecDeque::new(),
+            delayed: None,
             input: Vec::new(),
             receiving: None,
             blocks: 0,
@@ -114,6 +119,7 @@ impl Chip {
             self.xmodem(&mut received, byte);
             return;
         }
+        self.menu_input.push(byte);
         match byte {
             b'1' => {
                 self.uploads += 1;
@@ -204,6 +210,13 @@ impl Chip {
         if self.faults.cut_uploads > 0 && self.blocks == 3 {
             self.faults.cut_uploads -= 1;
             self.abort(b"flash write error");
+            return;
+        }
+        if self.faults.leave_after_block.is_some_and(|(block, _)| block == self.blocks) {
+            let (_, delay) = self.faults.leave_after_block.take().unwrap();
+            let mut message = b"\r\nSerial upload aborted\r\ntimeout\r\n".to_vec();
+            message.extend_from_slice(MENU);
+            self.delayed = Some((Instant::now() + delay, message));
             return;
         }
         let lost = self.faults.lose_block_replies.iter().position(|&block| block == self.blocks);
@@ -308,6 +321,10 @@ impl Link for Chip {
     }
 
     fn receive(&mut self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        if self.delayed.as_ref().is_some_and(|(due, _)| Instant::now() >= *due) {
+            let (_, message) = self.delayed.take().unwrap();
+            self.emit(&message);
+        }
         if self.output.is_empty() {
             thread::sleep(timeout.min(Duration::from_millis(2)));
             return Ok(0);

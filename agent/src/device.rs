@@ -139,13 +139,14 @@ impl Device {
             .flatten()
             .map(|entry| entry.path())
             .find(|path| read(path.join("name")).as_deref() == Some("stk3310"));
+        let update = Update::load();
         Device {
             name: format!("WallView {suffix}"),
             id,
             mac,
             light_sensor,
             sign_in_requests: Arc::new(AtomicU64::new(0)),
-            radio: Radio::load(),
+            radio: Radio::load(update.clone()),
             bluetooth: Bluetooth::load(),
             brightness_control: Brightness::load(),
             presence: Presence::load(),
@@ -153,7 +154,7 @@ impl Device {
             screensaver: Screensaver::load(read(Path::new(BACKLIGHT).join("bl_power")).as_deref() != Some(BL_POWER_OFF)),
             voice: Voice::load(),
             media: Media::new(),
-            update: Update::load(),
+            update,
             engine: Engine::default(),
             tokens: Tokens::default(),
         }
@@ -271,6 +272,10 @@ impl Device {
     }
 
     pub fn reboot(&self) {
+        if crate::radio::flashing() {
+            crate::log_warning!("Restart button ignored: the radio firmware is being written");
+            return;
+        }
         command::run("wallview-log", &["shutdown", "--by", "home-assistant", "Restart button"], SHUTDOWN_LIMIT);
         let _ = Command::new("reboot").status();
     }

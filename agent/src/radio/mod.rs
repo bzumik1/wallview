@@ -22,7 +22,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mdns_sd::{ServiceDaemon, ServiceInfo};
+use crate::command;
 use crate::storage;
+use crate::update::Update;
 use flasher::{Outcome, Payload, Running, Step};
 use images::{Firmware, Image};
 use link::Serial;
@@ -31,6 +33,10 @@ const MODE_FILE: &str = "/data/wallview/radio-mode";
 const FLOW_CONTROL_FILE: &str = "/data/wallview/radio-flow-control";
 const FLASH_FILE: &str = "/data/wallview/radio-flash";
 const OTBR_AGENT: &str = "/usr/sbin/otbr-agent";
+const BOOT_TOOL: &str = "wallview-boot";
+const NO_REBOOT_FILE: &str = "/run/wallview/no-reboot";
+const REBOOT_HOLD_SECONDS: &str = "600";
+const TOOL_LIMIT: Duration = Duration::from_secs(10);
 const ROUTER_PROVEN: bool = false;
 const THREAD_READY: bool = false;
 const MARKER_PROBES: usize = 3;
@@ -47,6 +53,7 @@ const KEEPALIVE_INTERVAL_S: i32 = 5;
 const KEEPALIVE_COUNT: i32 = 3;
 const USER_TIMEOUT_MS: i32 = 25_000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const DO_NOT_POWER_OFF: &str = "Do not restart or power off the panel.";
 const HOST_CONNECTED: &str =
     "A Zigbee host is connected to the radio. Back up ZHA and disable it (or stop Zigbee2MQTT) before the radio firmware changes.";
 
@@ -95,6 +102,65 @@ impl Mode {
     fn from_id(id: &str) -> Option<Mode> {
         Mode::ALL.into_iter().find(|mode| mode.id() == id)
     }
+}
+
+static FLASHING: AtomicBool = AtomicBool::new(false);
+
+pub fn flashing() -> bool {
+    FLASHING.load(Ordering::SeqCst)
+}
+
+fn uptime_seconds() -> Option<u64> {
+    let text = fs::read_to_string("/proc/uptime").ok()?;
+    let seconds: f64 = text.split_whitespace().next()?.parse().ok()?;
+    Some(seconds as u64)
+}
+
+fn reboots_held() -> bool {
+    let Ok(text) = fs::read_to_string(NO_REBOOT_FILE) else {
+        return false;
+    };
+    match (text.trim().parse::<u64>(), uptime_seconds()) {
+        (Ok(deadline), Some(now)) => deadline > now,
+        _ => true,
+    }
+}
+
+struct RebootHold {
+    held: bool,
+}
+
+impl RebootHold {
+    fn take(update: &Update) -> Result<RebootHold, String> {
+        FLASHING.store(true, Ordering::SeqCst);
+        let mut hold = RebootHold { held: false };
+        if update.busy() {
+            return Err("A WallView OS update is running: apply the radio mode when it has finished.".into());
+        }
+        if reboots_held() {
+            return Err("Restarts are held for a slot write: apply the radio mode when it has finished.".into());
+        }
+        if !command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
+            return Err("cannot hold the restarts of the health supervisor".into());
+        }
+        hold.held = true;
+        Ok(hold)
+    }
+}
+
+impl Drop for RebootHold {
+    fn drop(&mut self) {
+        if self.held && !command::run(BOOT_TOOL, &["release"], TOOL_LIMIT) {
+            crate::log_warning!("radio: cannot release the restart hold of the health supervisor");
+        }
+        FLASHING.store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BridgeKind {
+    Coordinator,
+    Recovery,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,10 +215,11 @@ pub struct Radio {
     changes: Arc<AtomicU64>,
     state: Arc<Mutex<State>>,
     images: Arc<Vec<Image>>,
+    update: Update,
 }
 
 impl Radio {
-    pub fn load() -> Self {
+    pub fn load(update: Update) -> Self {
         let mode = fs::read_to_string(MODE_FILE)
             .ok()
             .and_then(|text| Mode::from_id(text.trim()))
@@ -168,6 +235,7 @@ impl Radio {
             changes: Arc::new(AtomicU64::new(0)),
             state: Arc::new(Mutex::new(State::default())),
             images: Arc::new(images),
+            update,
         }
     }
 
@@ -300,11 +368,12 @@ impl Radio {
     pub fn status(&self) -> String {
         let state = self.state();
         if state.busy || state.job.is_some() {
-            return match state.progress {
+            let step = match state.progress {
                 Some(percent) => format!("{} ({percent} %)", state.step),
                 None if state.step.is_empty() => "Starting".into(),
                 None => state.step.clone(),
             };
+            return if flashing() { format!("{step}. {DO_NOT_POWER_OFF}") } else { step };
         }
         if let Some((mode, _)) = state.pending {
             let firmware = mode.needs().map(Firmware::title).unwrap_or_default();
@@ -352,26 +421,32 @@ impl Radio {
         }
     }
 
-    fn bridge_allowed(&self, state: &State) -> bool {
-        self.mode() == Mode::ZigbeeCoordinator
-            && !state.busy
-            && state.job.is_none()
-            && state.marker.is_none()
-            && !matches!(state.running, Some(Running::Bootloader(_)))
+    fn can_recover(&self, marker: Option<Mode>) -> bool {
+        marker.and_then(Mode::needs).is_some_and(|firmware| self.image(firmware).is_some())
     }
 
-    fn wants_bridge(&self) -> bool {
+    fn bridge_kind(&self, state: &State) -> Option<BridgeKind> {
+        if state.busy || state.job.is_some() {
+            return None;
+        }
+        if matches!(state.running, Some(Running::Bootloader(_))) {
+            return (!self.can_recover(state.marker)).then_some(BridgeKind::Recovery);
+        }
+        (self.mode() == Mode::ZigbeeCoordinator && state.marker.is_none()).then_some(BridgeKind::Coordinator)
+    }
+
+    fn wanted_bridge(&self) -> Option<BridgeKind> {
         let state = self.state();
-        self.bridge_allowed(&state)
+        self.bridge_kind(&state)
     }
 
-    fn keep_bridge(&self, host_connected: bool) -> bool {
+    fn keep_bridge(&self, kind: BridgeKind, host_connected: bool) -> bool {
         let mut state = self.state();
         if host_connected && state.job.take().is_some() {
             state.last_error = HOST_CONNECTED.into();
             self.changed();
         }
-        self.bridge_allowed(&state)
+        self.bridge_kind(&state) == Some(kind)
     }
 
     fn clear_marker(&self) {
@@ -523,6 +598,7 @@ impl Radio {
     }
 
     fn flash(&self, serial: &mut Serial, mode: Mode, image: &Image, running: &Running) -> Result<(), String> {
+        let _hold = RebootHold::take(&self.update)?;
         let target = Radio::payload(image)?;
         let fallback = running
             .firmware()
@@ -578,13 +654,13 @@ pub fn run(radio: Radio, node_name: String, friendly_name: String, serial_number
             radio.execute(job);
             continue;
         }
-        if !radio.wants_bridge() {
+        let Some(kind) = radio.wanted_bridge() else {
             retry = RETRY_FIRST;
             last_error.clear();
             thread::sleep(IDLE);
             continue;
-        }
-        match bridge(&radio, &node_name, &friendly_name, &serial_number) {
+        };
+        match bridge(&radio, kind, &node_name, &friendly_name, &serial_number) {
             Ok(()) => {
                 retry = RETRY_FIRST;
                 last_error.clear();
@@ -596,7 +672,7 @@ pub fn run(radio: Radio, node_name: String, friendly_name: String, serial_number
                     last_error = message;
                 }
                 let deadline = Instant::now() + retry;
-                while Instant::now() < deadline && radio.wants_bridge() {
+                while Instant::now() < deadline && radio.wanted_bridge() == Some(kind) {
                     thread::sleep(IDLE);
                 }
                 retry = (retry * 2).min(RETRY_MAX);
@@ -681,12 +757,20 @@ fn set_keepalive(stream: &TcpStream) -> io::Result<()> {
     set(libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, USER_TIMEOUT_MS)
 }
 
-fn bridge(radio: &Radio, node_name: &str, friendly_name: &str, serial_number: &str) -> io::Result<()> {
+fn bridge(radio: &Radio, kind: BridgeKind, node_name: &str, friendly_name: &str, serial_number: &str) -> io::Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", BRIDGE_PORT))?;
     listener.set_nonblocking(true)?;
     let serial = open_serial()?;
-    let _advertisement = Advertisement::start(node_name, friendly_name, serial_number);
-    crate::log_info!("radio: Zigbee bridge on port {BRIDGE_PORT}");
+    let _advertisement = match kind {
+        BridgeKind::Coordinator => {
+            crate::log_info!("radio: Zigbee bridge on port {BRIDGE_PORT}");
+            Advertisement::start(node_name, friendly_name, serial_number)
+        }
+        BridgeKind::Recovery => {
+            crate::log_notice!("radio: the radio waits in its bootloader, recovery bridge on port {BRIDGE_PORT} for a flash by hand");
+            None
+        }
+    };
     let mut session: Option<Session> = None;
     let mut refused_logged: Vec<std::net::IpAddr> = Vec::new();
     let reap = |session: &mut Option<Session>, refused_logged: &mut Vec<std::net::IpAddr>| {
@@ -699,7 +783,7 @@ fn bridge(radio: &Radio, node_name: &str, friendly_name: &str, serial_number: &s
 
     loop {
         reap(&mut session, &mut refused_logged);
-        if !radio.keep_bridge(session.is_some()) {
+        if !radio.keep_bridge(kind, session.is_some()) {
             break;
         }
         match listener.accept() {

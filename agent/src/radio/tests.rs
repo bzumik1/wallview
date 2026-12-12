@@ -1,7 +1,15 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::bootloader::{upload, Upload, BLOCK};
 use super::flasher::{install, probe, Outcome, Payload, Running};
 use super::gbl::tests::image;
-use super::images::Firmware;
+use super::images::{Firmware, Image};
 use super::simulator::{Chip, Flash, RCP_VERSION};
+use super::{BridgeKind, Mode, Radio, State};
+use crate::update::Update;
 
 fn payload(firmware: Firmware) -> Payload {
     let metadata = match firmware {
@@ -144,4 +152,67 @@ fn new_firmware_that_does_not_answer_is_reported() {
     chip.faults.silent_new_application = true;
     let outcome = run(&mut chip, Firmware::OpenThreadRcp, None);
     assert!(matches!(outcome, Outcome::Stuck { running: Running::Silent, ref error } if error.contains("does not answer")), "{outcome:?}");
+}
+
+#[test]
+fn block_bytes_never_reach_a_bootloader_that_left_xmodem() {
+    for delay in [Duration::ZERO, Duration::from_millis(150)] {
+        let mut chip = Chip::in_bootloader(Flash::Partial);
+        chip.faults.leave_after_block = Some((3, delay));
+        let outcome = upload(&mut chip, &vec![b'2'; BLOCK * 8], &mut |_| {}).unwrap();
+        assert!(matches!(outcome, Upload::Failed(ref error) if error.contains("timeout")), "{delay:?}: {outcome:?}");
+        assert!(!chip.menu_input.contains(&0x01), "{delay:?}: {:?}", chip.menu_input);
+        assert!(!chip.menu_input.contains(&b'2'), "{delay:?}: {:?}", chip.menu_input);
+        assert!(!chip.partial_started);
+        assert!(chip.in_menu());
+    }
+}
+
+#[test]
+fn a_bootloader_that_left_xmodem_gets_a_fresh_upload() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.leave_after_block = Some((2, Duration::from_millis(150)));
+    assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::Installed(_)));
+    assert_eq!(chip.uploads, 2);
+    assert!(!chip.partial_started);
+    assert!(!chip.menu_input.contains(&0x01));
+}
+
+fn radio(mode: Mode, images: &[Firmware]) -> Radio {
+    let images = images
+        .iter()
+        .map(|firmware| Image { firmware: *firmware, version: "1".into(), path: PathBuf::from(format!("{}.gbl", firmware.id())), sha256: String::new() })
+        .collect();
+    Radio {
+        mode: Arc::new(Mutex::new(mode)),
+        store: Arc::new(Mutex::new(())),
+        client: Arc::new(AtomicBool::new(false)),
+        changes: Arc::new(AtomicU64::new(0)),
+        state: Arc::new(Mutex::new(State::default())),
+        images: Arc::new(images),
+        update: Update::load(),
+    }
+}
+
+#[test]
+fn the_bridge_opens_for_a_hand_flash_only_when_the_agent_cannot_recover_the_radio() {
+    let bootloader = Some(Running::Bootloader("1.12.00".into()));
+    let ncp = Some(Running::Ezsp(super::ezsp::Info { protocol: 19, stack_version: "9.1.1.2".into() }));
+    let state = |running: &Option<Running>, marker: Option<Mode>| State { running: running.clone(), marker, ..Default::default() };
+    for mode in Mode::ALL {
+        let bare = radio(mode, &[]);
+        assert_eq!(bare.bridge_kind(&state(&bootloader, None)), Some(BridgeKind::Recovery), "{mode:?}");
+        assert_eq!(bare.bridge_kind(&state(&bootloader, Some(Mode::ZigbeeCoordinator))), Some(BridgeKind::Recovery), "{mode:?}");
+        let carrying = radio(mode, &[Firmware::ZigbeeNcp]);
+        assert_eq!(carrying.bridge_kind(&state(&bootloader, None)), Some(BridgeKind::Recovery), "{mode:?}");
+        assert_eq!(carrying.bridge_kind(&state(&bootloader, Some(Mode::ZigbeeCoordinator))), None, "{mode:?}");
+        let busy = State { busy: true, ..state(&bootloader, None) };
+        assert_eq!(bare.bridge_kind(&busy), None, "{mode:?}");
+        let queued = State { job: Some(super::Job::Update), ..state(&bootloader, None) };
+        assert_eq!(bare.bridge_kind(&queued), None, "{mode:?}");
+    }
+    let coordinator = radio(Mode::ZigbeeCoordinator, &[]);
+    assert_eq!(coordinator.bridge_kind(&state(&ncp, None)), Some(BridgeKind::Coordinator));
+    assert_eq!(coordinator.bridge_kind(&state(&ncp, Some(Mode::ZigbeeCoordinator))), None);
+    assert_eq!(radio(Mode::Off, &[]).bridge_kind(&state(&ncp, None)), None);
 }

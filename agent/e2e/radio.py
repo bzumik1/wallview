@@ -20,6 +20,12 @@ WORK = sys.argv[2]
 IMAGES = os.path.join(WORK, "radio")
 SERIAL = os.path.join(WORK, "radio-tty")
 AGENT_LOG = os.path.join(WORK, "agent.log")
+EMPTY_IMAGES = os.path.join(WORK, "no-radio-images")
+TOOLS = os.path.join(WORK, "bin")
+BOOT_LOG = os.path.join(WORK, "wallview-boot.log")
+REBOOT_LOG = os.path.join(WORK, "reboot.log")
+NO_REBOOT = "/run/wallview/no-reboot"
+DO_NOT_POWER_OFF = "Do not restart or power off the panel."
 MODE_FILE = "/data/wallview/radio-mode"
 FLASH_FILE = "/data/wallview/radio-flash"
 ZERO = base64.b64encode(bytes(32)).decode()
@@ -295,12 +301,15 @@ class HomeAssistant:
         self.keys = {entity.object_id: entity.key for entity in entities}
         self.states = {}
         self.progress = []
+        self.statuses = []
         api.subscribe_states(self.received)
 
     def received(self, state):
         self.states[state.key] = state
         if state.key == self.keys.get("radio_flash_progress") and not state.missing_state:
             self.progress.append(state.state)
+        if state.key == self.keys.get("radio_status"):
+            self.statuses.append(state.state)
 
     def state(self, object_id):
         return self.states.get(self.keys[object_id])
@@ -320,7 +329,32 @@ class HomeAssistant:
         return "; ".join(f"{name}={self.value(name)!r}" for name in names if name in self.keys)
 
 
+def write_tool(name, body):
+    path = os.path.join(TOOLS, name)
+    with open(path, "w") as file:
+        file.write("#!/bin/sh\n" + body)
+    os.chmod(path, 0o755)
+
+
+def lines(path):
+    try:
+        with open(path) as file:
+            return file.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
 def prepare():
+    os.makedirs(TOOLS)
+    write_tool("wallview-boot", f"""echo "$*" >> {BOOT_LOG}
+case "$1" in
+hold) mkdir -p /run/wallview; echo $(($(cut -d. -f1 /proc/uptime) + $2)) > {NO_REBOOT} ;;
+release) rm -f {NO_REBOOT} ;;
+esac
+""")
+    write_tool("reboot", f'echo "$*" >> {REBOOT_LOG}\n')
+    write_tool("wallview-log", "exit 0\n")
+    os.makedirs(EMPTY_IMAGES)
     os.makedirs(IMAGES)
     image = build_image({"metadata_version": 1, "fw_type": "zigbee_ncp", "ezsp_version": NCP_VERSION, "baudrate": 115200})
     name = "skyconnect_zigbee_ncp_test.gbl"
@@ -376,7 +410,13 @@ async def run(chip, image):
     check("the stored mode is unchanged", read(MODE_FILE) is None, read(MODE_FILE))
 
     api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until("the upload reports progress", lambda: any(0 < value < 100 for value in home_assistant.progress), 60)
+    check("restarts are held while the radio is written", os.path.exists(NO_REBOOT) and lines(BOOT_LOG) == ["hold 600"], (os.path.exists(NO_REBOOT), lines(BOOT_LOG)))
+    api.button_command(home_assistant.keys["restart"])
     await home_assistant.until("Apply installs the coordinator firmware and stores the mode", lambda: read(MODE_FILE) == "zigbee-coordinator", 120)
+    check("the Restart button is ignored during the flash", lines(REBOOT_LOG) == [], lines(REBOOT_LOG))
+    check("the status warns against a restart or power cut during the flash", any(DO_NOT_POWER_OFF in (status or "") for status in home_assistant.statuses), home_assistant.statuses)
+    check("the restart hold is released after the flash", not os.path.exists(NO_REBOOT) and lines(BOOT_LOG) == ["hold 600", "release"], lines(BOOT_LOG))
     await home_assistant.until("the new firmware is probed", lambda: f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or ""), 10)
     await home_assistant.until("the status returns to Ready", lambda: home_assistant.value("radio_status") == "Ready", 10)
     check("the uploaded image is the catalogued one, padded with 0xFF", chip.flashed is not None and chip.flashed.rstrip(b"\xff") == image.rstrip(b"\xff"))
@@ -409,24 +449,70 @@ async def run(chip, image):
     await api.disconnect()
 
 
+async def recover(chip):
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+    await api.connect(login=True)
+    entities, _ = await api.list_entities_services()
+    home_assistant = HomeAssistant(api, entities)
+    await home_assistant.until("the probe finds the radio in its bootloader", lambda: (home_assistant.value("radio_status") or "").startswith("The radio waits in its bootloader"), 20)
+    connection = None
+    for _ in range(50):
+        try:
+            connection = socket.create_connection(("127.0.0.1", 6638), timeout=5)
+            break
+        except OSError:
+            await asyncio.sleep(0.2)
+    check("without an image the bridge stays open for a flash by hand", connection is not None)
+    if connection:
+        connection.sendall(b"3")
+        received = b""
+        deadline = time.monotonic() + 5
+        connection.settimeout(1)
+        while MENU not in received and time.monotonic() < deadline:
+            try:
+                received += connection.recv(256)
+            except socket.timeout:
+                pass
+        check("the bootloader menu answers through the bridge", MENU in received, received)
+        await home_assistant.until("the bridge reports the connected host", lambda: home_assistant.value("radio_client_connected") is True)
+        connection.close()
+    check("nothing was uploaded or started by the agent", chip.uploads == 1 and chip.state == "bootloader" and not chip.partial_started, (chip.uploads, chip.state))
+    await api.disconnect()
+
+
+def start_agent(images):
+    environment = dict(os.environ, WALLVIEW_RADIO_SERIAL=SERIAL, WALLVIEW_RADIO_IMAGES=images, PATH=TOOLS + os.pathsep + os.environ.get("PATH", ""))
+    with open(AGENT_LOG, "a") as log:
+        agent = subprocess.Popen([AGENT], env=environment, stdout=log, stderr=subprocess.STDOUT)
+    for _ in range(50):
+        time.sleep(0.2)
+        try:
+            socket.create_connection(("127.0.0.1", 6053), timeout=1).close()
+            break
+        except OSError:
+            pass
+    return agent
+
+
+def stop_agent(agent):
+    agent.terminate()
+    agent.wait(10)
+
+
 def main():
     image = prepare()
     chip = Chip(image)
-    environment = dict(os.environ, WALLVIEW_RADIO_SERIAL=SERIAL, WALLVIEW_RADIO_IMAGES=IMAGES)
-    with open(AGENT_LOG, "w") as log:
-        agent = subprocess.Popen([AGENT], env=environment, stdout=log, stderr=subprocess.STDOUT)
+    agent = start_agent(IMAGES)
     try:
-        for _ in range(50):
-            time.sleep(0.2)
-            try:
-                socket.create_connection(("127.0.0.1", 6053), timeout=1).close()
-                break
-            except OSError:
-                pass
         asyncio.run(run(chip, image))
     finally:
-        agent.terminate()
-        agent.wait(10)
+        stop_agent(agent)
+    chip.state = "bootloader"
+    agent = start_agent(EMPTY_IMAGES)
+    try:
+        asyncio.run(recover(chip))
+    finally:
+        stop_agent(agent)
     sys.exit(0 if results and all(results) else 1)
 
 
