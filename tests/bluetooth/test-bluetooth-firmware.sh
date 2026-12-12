@@ -129,6 +129,30 @@ logged() {
 	grep -q "$1" "$WORK/kmsg" 2>/dev/null
 }
 
+partition() {
+	mkdir -p "$WORK/sys-block/$1"
+	printf 'DEVNAME=%s\nPARTNAME=%s\n' "$1" "$2" > "$WORK/sys-block/$1/uevent"
+}
+
+with_command() {
+	mkdir -p "$WORK/bin"
+	printf '#!/bin/sh\n: > "%s.used"\n%s\n' "$WORK/bin/$1" "$2" > "$WORK/bin/$1"
+	chmod +x "$WORK/bin/$1"
+}
+
+used() {
+	[ -e "$WORK/bin/$1.used" ] && return 0
+	echo "SKIP [$CURRENT] $SHELL_UNDER_TEST runs its own $1, not the test's"
+	return 1
+}
+
+start_with_commands() {
+	saved_path=$PATH
+	PATH=$WORK/bin:$PATH
+	start
+	PATH=$saved_path
+}
+
 setup "first boot copies from vendor, keeps a copy in /data and probes again"
 vendor_files
 vendor_image
@@ -181,21 +205,52 @@ teardown
 
 setup "no vendor device set: the partition is found by its name"
 unset WALLVIEW_BTFW_VENDOR_DEVICE
-mkdir -p "$WORK/sys-block/mmcblk9p12"
-printf 'DEVNAME=mmcblk9p12\nPARTNAME=vendor\n' > "$WORK/sys-block/mmcblk9p12/uevent"
+partition mmcblk9p11 cache
+partition mmcblk9p12 vendor
 start
-logged "cannot be read" || fail "the missing device was not reported"
+logged "/dev/mmcblk9p12 cannot be read" || fail "the missing device was not reported"
 [ "$(state)" = none ] || fail "state $(state)"
 teardown
 
 setup "two vendor partitions are refused"
 unset WALLVIEW_BTFW_VENDOR_DEVICE
-for name in mmcblk9p12 mmcblk9p13; do
-	mkdir -p "$WORK/sys-block/$name"
-	printf 'DEVNAME=%s\nPARTNAME=vendor\n' "$name" > "$WORK/sys-block/$name/uevent"
-done
+partition mmcblk9p11 cache
+partition mmcblk9p12 vendor
+partition mmcblk9p13 vendor
 start
-logged "no single vendor partition" || fail "not refused"
+logged "no single vendor partition found on mmcblk9" || fail "not refused"
+teardown
+
+setup "a vendor partition on another disk than cache is ignored"
+unset WALLVIEW_BTFW_VENDOR_DEVICE
+partition mmcblk9p11 cache
+partition mmcblk8p1 vendor
+partition mmcblk9p12 vendor
+start
+logged "/dev/mmcblk9p12 cannot be read" || fail "the vendor partition next to cache was not chosen"
+logged "mmcblk8p1" && fail "the vendor partition on the other disk was used"
+teardown
+
+setup "only a vendor partition on another disk than cache: Bluetooth off"
+unset WALLVIEW_BTFW_VENDOR_DEVICE
+partition mmcblk9p11 cache
+partition mmcblk8p1 vendor
+start
+logged "no single vendor partition found on mmcblk9" || fail "not refused"
+[ "$(state)" = none ] || fail "state $(state)"
+teardown
+
+setup "without a single cache partition vendor is not searched"
+unset WALLVIEW_BTFW_VENDOR_DEVICE
+partition mmcblk9p12 vendor
+start
+logged "no single cache partition" || fail "not refused without cache"
+partition mmcblk8p1 cache
+partition mmcblk9p11 cache
+rm -f "$WORK/run/bluetooth-firmware" "$WORK/kmsg"
+start
+logged "no single cache partition" || fail "not refused with two cache partitions"
+[ "$(state)" = none ] || fail "state $(state)"
 teardown
 
 setup "a wiped /data is filled again from the vendor partition"
@@ -396,6 +451,51 @@ stored || fail "copy not completed"
 installed_from_vendor || fail "not installed"
 teardown
 
+setup "an interrupted copy whose directory cannot be written out is still used"
+vendor_files
+vendor_image
+start
+mv "$WALLVIEW_BTFW_STORE" "$WALLVIEW_BTFW_STORE.new"
+rm -rf "$WORK/firmware/rtl_bt" "$WORK/run/bluetooth-firmware" "$WORK/vendor.img"
+: > "$WORK/driver/unbind"
+: > "$WORK/driver/bind"
+with_command fsync 'exit 1'
+start_with_commands
+if used fsync; then
+	logged "could not be written out" || fail "not logged"
+	installed_from_vendor || fail "not installed"
+	reprobed || fail "not probed again"
+	[ "$(state)" = "$WALLVIEW_BTFW_STORE" ] || fail "state $(state)"
+fi
+teardown
+
+setup "a loop device attached by a losetup that then fails is detached"
+vendor_files
+vendor_image
+with_command losetup "\"$(command -v losetup)\" \"\$@\" || exit
+[ \"\$1\" = -r ] && exit 1
+exit 0"
+start_with_commands
+if used losetup; then
+	logged "no read-only loop device" || fail "not logged"
+	nothing_installed || fail "installed"
+	[ "$(state)" = none ] || fail "state $(state)"
+fi
+teardown
+
+setup "a staging directory that cannot be written is not reported as missing files"
+vendor_files
+vendor_image
+mkdir -p "$WORK/run/bluetooth-firmware.stage"
+mount -t tmpfs -o ro tmpfs "$WORK/run/bluetooth-firmware.stage"
+start
+umount "$WORK/run/bluetooth-firmware.stage"
+logged "cannot write the vendor partition's Bluetooth files" || fail "not logged"
+logged "missing on the vendor partition" && fail "reported as missing on the vendor partition"
+nothing_installed || fail "installed"
+[ "$(state)" = none ] || fail "state $(state)"
+teardown
+
 setup "a valid copy is used while /data is not reported ready"
 vendor_files
 vendor_image
@@ -423,11 +523,24 @@ vendor_image
 export WALLVIEW_BTFW_BACKGROUND=yes
 start
 polls=0
-until reprobed || [ "$polls" -ge 50 ]; do
+until logged "probed again" || [ "$polls" -ge 100 ]; do
 	sleep 0.1
 	polls=$((polls + 1))
 done
 reprobed || fail "not probed again"
+installed_from_vendor || fail "not installed"
+stored || fail "no valid copy in /data"
+[ "$(state)" = "$WALLVIEW_BTFW_STORE" ] || fail "state $(state)"
+teardown
+
+setup "a start in the same boot while the background job runs does nothing"
+echo pending > "$WORK/run/bluetooth-firmware"
+vendor_files
+vendor_image
+start
+nothing_installed || fail "installed"
+not_reprobed || fail "probed again"
+[ "$(state)" = pending ] || fail "state $(state)"
 teardown
 
 setup "symbolic links on the vendor partition are refused"

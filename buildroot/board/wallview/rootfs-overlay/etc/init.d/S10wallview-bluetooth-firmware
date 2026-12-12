@@ -119,26 +119,43 @@ copy_valid() {
 	[ "$(sums "$1")" = "$(cat "$1/$SUMS")" ]
 }
 
-vendor_partition() {
-	local uevent name found
-	found=
+partitions() {
+	local uevent name
 	for uevent in "$SYS_BLOCK"/*/uevent; do
-		grep -qx "PARTNAME=vendor" "$uevent" 2>/dev/null || continue
+		grep -qx "PARTNAME=$1" "$uevent" 2>/dev/null || continue
 		name=$(sed -n 's/^DEVNAME=//p' "$uevent")
 		case $name in
-		mmcblk*p*) ;;
-		*) continue ;;
+		mmcblk*p*) echo "$name" ;;
 		esac
-		[ -z "$found" ] || return 1
-		found=$name
 	done
-	[ -n "$found" ] || return 1
-	echo "/dev/$found"
 }
 
-copy_bounded() {
-	regular "$1" || return 1
-	head -c $(($3 + 1)) "$1" > "$2"
+single() {
+	[ -n "$1" ] && [ "$1" = "${1%%[[:space:]]*}" ]
+}
+
+vendor_partition() {
+	local cache disk vendor
+	cache=$(partitions cache)
+	single "$cache" || { log "no single cache partition: the eMMC holding vendor is unknown"; return 1; }
+	disk=${cache%p*}
+	vendor=$(partitions vendor | grep -x "${disk}p[0-9][0-9]*")
+	single "$vendor" || { log "no single vendor partition found on $disk"; return 1; }
+	echo "/dev/$vendor"
+}
+
+detach_if_ours() {
+	local backing
+	backing=$(cat "/sys/block/${1##*/}/loop/backing_file" 2>/dev/null)
+	[ -n "$backing" ] && [ "$backing" = "$(readlink -f "$2")" ] && losetup -d "$1" 2>/dev/null
+}
+
+stage_vendor_files() {
+	[ ! -L "$VENDOR_MOUNT/etc" ] && [ ! -L "$VENDOR_MOUNT/etc/firmware" ] &&
+		regular "$VENDOR_MOUNT/$VENDOR_PATCH" && regular "$VENDOR_MOUNT/$VENDOR_CONFIG" || return 1
+	rm -rf "$1" && mkdir -p "$1" &&
+		head -c $((PATCH_LIMIT + 1)) "$VENDOR_MOUNT/$VENDOR_PATCH" > "$1/$PATCH" &&
+		head -c $((CONFIG_LIMIT + 1)) "$VENDOR_MOUNT/$VENDOR_CONFIG" > "$1/$CONFIG" || return 2
 }
 
 read_vendor() {
@@ -146,12 +163,13 @@ read_vendor() {
 	if [ -n "$VENDOR_DEVICE" ]; then
 		device=$VENDOR_DEVICE
 	else
-		device=$(vendor_partition) || { log "no single vendor partition found"; return 1; }
+		device=$(vendor_partition) || return 1
 	fi
 	[ -r "$device" ] || { log "the vendor partition $device cannot be read"; return 1; }
 	loop=
 	for try in 1 2 3; do
 		loop=$(timeout 10 losetup -f) && timeout 10 losetup -r "$loop" "$device" && break
+		[ -n "$loop" ] && detach_if_ours "$loop" "$device"
 		loop=
 		sleep 1
 	done
@@ -162,19 +180,20 @@ read_vendor() {
 		log "the vendor partition $device cannot be mounted"
 		return 1
 	fi
-	rm -rf "$1"
-	mkdir -p "$1"
-	copied=no
-	[ ! -L "$VENDOR_MOUNT/etc" ] && [ ! -L "$VENDOR_MOUNT/etc/firmware" ] &&
-		copy_bounded "$VENDOR_MOUNT/$VENDOR_PATCH" "$1/$PATCH" "$PATCH_LIMIT" &&
-		copy_bounded "$VENDOR_MOUNT/$VENDOR_CONFIG" "$1/$CONFIG" "$CONFIG_LIMIT" &&
-		copied=yes
+	stage_vendor_files "$1"
+	copied=$?
 	timeout 30 umount "$VENDOR_MOUNT" 2>/dev/null || log "the vendor partition stays mounted on $VENDOR_MOUNT"
 	mountpoint -q "$VENDOR_MOUNT" || { losetup -d "$loop" 2>/dev/null; rmdir "$VENDOR_MOUNT" 2>/dev/null; }
-	if [ "$copied" = no ]; then
+	case $copied in
+	1)
 		log "/$VENDOR_PATCH or /$VENDOR_CONFIG is missing on the vendor partition"
 		return 1
-	fi
+		;;
+	2)
+		log "cannot write the vendor partition's Bluetooth files into $1"
+		return 1
+		;;
+	esac
 	if ! pair_valid "$1"; then
 		log "the vendor partition's Bluetooth files fail the header checks"
 		return 1
@@ -187,7 +206,7 @@ promote() {
 }
 
 save_store() {
-	local new=$STORE.new
+	local new="$STORE.new"
 	rm -rf "$new"
 	mkdir -p "$new" && chmod 0700 "$new" &&
 		cp "$1/$PATCH" "$1/$CONFIG" "$new/" &&
@@ -199,7 +218,7 @@ save_store() {
 }
 
 install_firmware() {
-	local target=$FIRMWARE/rtl_bt
+	local target="$FIRMWARE/rtl_bt"
 	mkdir -p "$target" 2>/dev/null &&
 		cp "$1/$CONFIG" "$target/$CONFIG.new" 2>/dev/null &&
 		cp "$1/$PATCH" "$target/$PATCH.new" 2>/dev/null &&
@@ -244,11 +263,19 @@ find_source() {
 		if promote; then
 			log "completed the interrupted copy in $STORE"
 			SOURCE=$STORE
-		else
+			return
+		fi
+		if copy_valid "$STORE"; then
+			log "completed the interrupted copy in $STORE, but its directory could not be written out"
+			SOURCE=$STORE
+			return
+		fi
+		if copy_valid "$STORE.new"; then
 			log "cannot complete the interrupted copy in $STORE, using $STORE.new"
 			SOURCE=$STORE.new
+			return
 		fi
-		return
+		log "cannot complete the interrupted copy in $STORE"
 	fi
 	[ -e "$STORE" ] && log "the copy in $STORE is damaged or incomplete"
 	read_vendor "$STAGE" || return
@@ -261,10 +288,8 @@ find_source() {
 	fi
 }
 
-start() {
+provide() {
 	local present
-	mkdir -p "$RUN"
-	[ -e "$STATE" ] && return 0
 	present=no
 	installed && present=yes
 	find_source
@@ -289,10 +314,17 @@ start() {
 	echo "$SOURCE" > "$STATE"
 	rm -rf "$STAGE"
 	log "installed from $SOURCE"
+	reprobe
+}
+
+start() {
+	mkdir -p "$RUN"
+	[ -e "$STATE" ] && return 0
+	echo pending > "$STATE"
 	if [ "$BACKGROUND" = yes ]; then
-		reprobe < /dev/null > /dev/null 2>&1 &
+		provide < /dev/null > /dev/null 2>&1 &
 	else
-		reprobe
+		provide
 	fi
 }
 
