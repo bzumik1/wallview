@@ -1,0 +1,127 @@
+use super::flasher::{install, probe, Outcome, Payload, Running};
+use super::gbl::tests::image;
+use super::images::Firmware;
+use super::simulator::{Chip, Flash, RCP_VERSION};
+
+fn payload(firmware: Firmware) -> Payload {
+    let metadata = match firmware {
+        Firmware::ZigbeeNcp => r#"{"fw_type":"zigbee_ncp","ezsp_version":"9.1.1.2","baudrate":115200}"#,
+        Firmware::OpenThreadRcp => r#"{"fw_type":"openthread_rcp","ot_rcp_version":"SL-OPENTHREAD/3.1.1.0","baudrate":115200}"#,
+        Firmware::ZigbeeRouter => r#"{"fw_type":"zigbee_router","sdk_version":"2026.6.1","baudrate":115200}"#,
+    };
+    Payload { firmware, name: firmware.id().into(), data: image(metadata, 1000) }
+}
+
+fn run(chip: &mut Chip, target: Firmware, fallback: Option<Firmware>) -> Outcome {
+    let running = probe(chip, None).unwrap();
+    let fallback = fallback.map(payload);
+    install(chip, &payload(target), fallback.as_ref(), &running, &mut |_| {}).unwrap()
+}
+
+#[test]
+fn probe_tells_every_application_apart() {
+    assert!(matches!(probe(&mut Chip::running(Firmware::ZigbeeNcp), None).unwrap(), Running::Ezsp(info) if info.protocol == 19 && info.stack_version == "9.1.1.2"));
+    assert_eq!(probe(&mut Chip::running(Firmware::OpenThreadRcp), None).unwrap(), Running::Spinel(RCP_VERSION.into()));
+    assert_eq!(probe(&mut Chip::running(Firmware::ZigbeeRouter), Some(Firmware::ZigbeeRouter)).unwrap(), Running::Router("9.1.1.2 GA".into()));
+    assert_eq!(probe(&mut Chip::in_bootloader(Flash::Empty), None).unwrap(), Running::Bootloader("1.12.00".into()));
+    let mut silent = Chip::running(Firmware::ZigbeeNcp);
+    silent.faults.silent_application = true;
+    assert_eq!(probe(&mut silent, None).unwrap(), Running::Silent);
+}
+
+#[test]
+fn every_application_switches_to_every_other_one() {
+    for (from, to) in [
+        (Firmware::ZigbeeNcp, Firmware::OpenThreadRcp),
+        (Firmware::OpenThreadRcp, Firmware::ZigbeeNcp),
+        (Firmware::ZigbeeRouter, Firmware::ZigbeeNcp),
+        (Firmware::ZigbeeNcp, Firmware::ZigbeeRouter),
+    ] {
+        let mut chip = Chip::running(from);
+        let outcome = run(&mut chip, to, Some(from));
+        assert!(matches!(outcome, Outcome::Installed(ref running) if running.firmware() == Some(to)), "{from:?} -> {to:?}: {outcome:?}");
+        assert_eq!(chip.application(), Some(to));
+        assert_eq!(chip.uploads, 1);
+        assert!(!chip.partial_started);
+    }
+}
+
+#[test]
+fn a_rejected_upload_is_retried_from_the_menu() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.reject_uploads = 1;
+    assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::Installed(_)));
+    assert_eq!(chip.uploads, 2);
+}
+
+#[test]
+fn lost_xmodem_replies_resend_the_block() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.lose_block_replies = vec![2, 5];
+    assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::Installed(_)));
+    assert_eq!(chip.uploads, 1);
+}
+
+#[test]
+fn two_failed_uploads_fall_back_to_the_previous_firmware() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.cut_uploads = 2;
+    let outcome = run(&mut chip, Firmware::OpenThreadRcp, Some(Firmware::ZigbeeNcp));
+    assert!(matches!(outcome, Outcome::FellBack { ref running, ref error } if running.firmware() == Some(Firmware::ZigbeeNcp) && error.contains("flash write error")), "{outcome:?}");
+    assert_eq!(chip.application(), Some(Firmware::ZigbeeNcp));
+    assert_eq!(chip.uploads, 3);
+    assert!(!chip.partial_started);
+}
+
+#[test]
+fn a_partial_image_is_never_started() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.cut_uploads = 4;
+    let outcome = run(&mut chip, Firmware::OpenThreadRcp, Some(Firmware::ZigbeeNcp));
+    assert!(matches!(outcome, Outcome::Stuck { running: Running::Bootloader(_), ref error } if error.contains("waits in the bootloader")), "{outcome:?}");
+    assert_eq!(chip.flash, Flash::Partial);
+    assert!(chip.in_menu());
+    assert!(!chip.partial_started);
+    assert_eq!(chip.uploads, 4);
+}
+
+#[test]
+fn a_radio_left_in_the_bootloader_is_flashed_without_running_it() {
+    let mut chip = Chip::in_bootloader(Flash::Partial);
+    assert!(matches!(run(&mut chip, Firmware::ZigbeeNcp, None), Outcome::Installed(_)));
+    assert!(!chip.partial_started);
+    assert_eq!(chip.application(), Some(Firmware::ZigbeeNcp));
+}
+
+#[test]
+fn an_ncp_that_restarts_without_answering_still_reaches_the_bootloader() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.silent_launch = true;
+    assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::Installed(_)));
+}
+
+#[test]
+fn a_refused_bootloader_start_leaves_the_radio_untouched() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.launch_refused = true;
+    let outcome = run(&mut chip, Firmware::OpenThreadRcp, None);
+    assert!(matches!(outcome, Outcome::NotStarted { running: Running::Ezsp(_), .. }), "{outcome:?}");
+    assert_eq!(chip.uploads, 0);
+    assert_eq!(chip.application(), Some(Firmware::ZigbeeNcp));
+}
+
+#[test]
+fn a_silent_radio_is_not_flashed() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.silent_application = true;
+    assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::NotStarted { running: Running::Silent, .. }));
+    assert_eq!(chip.uploads, 0);
+}
+
+#[test]
+fn new_firmware_that_does_not_answer_is_reported() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.silent_new_application = true;
+    let outcome = run(&mut chip, Firmware::OpenThreadRcp, None);
+    assert!(matches!(outcome, Outcome::Stuck { running: Running::Silent, ref error } if error.contains("does not answer")), "{outcome:?}");
+}

@@ -61,7 +61,13 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Sign in again | button, config | signs the kiosk in again: with the WallView integration a new automatic sign-in, otherwise the sign-in screen with the keyboard |
 | `esphome.wallview_xxxxxx_pair` | action (`secret`) | used by the WallView integration, starts the automatic sign-in |
 | Dashboard URL | text, config | `/data/wallview/url`, the kiosk restarts with the new URL; the WallView integration's option can set it to the WallView dashboard (see Dashboard) |
-| Radio mode | select, config | `/data/wallview/radio-mode`: Off (default) or Zigbee coordinator, see [Zigbee and Thread](#zigbee-and-thread) |
+| Radio mode | select, config | `/data/wallview/radio-mode`: Off (default), Zigbee coordinator, and Zigbee router or Thread when this OS can run them; a mode that needs other radio firmware stays pending until Apply radio mode, see [Zigbee and Thread](#zigbee-and-thread) |
+| Apply radio mode | button, config | installs the firmware the pending mode needs (refused while a Zigbee host is connected), see [radio-modes.md](radio-modes.md#switching-from-home-assistant-3) |
+| Radio firmware | update (firmware), config | the running radio firmware and a newer image of the same type in the OS, if any; installing flashes it |
+| Radio status | text sensor, diagnostic | Ready, a pending mode with what Apply will do, the step and percentage of a flash, or a radio waiting in its bootloader |
+| Radio flash progress | sensor, %, diagnostic | upload progress during a flash, unknown otherwise |
+| Radio last error | text sensor, diagnostic | why the last flash or Apply failed, empty after a success |
+| Radio running firmware | text sensor, diagnostic | what the last probe found, for example `EmberZNet 9.1.1.2 (EZSP 19)` |
 | Radio client connected | binary sensor (connectivity), diagnostic | a host (ZHA, Zigbee2MQTT) is connected to the radio |
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
 | Voice assistant | select, config | `/data/wallview/voice`: Off (default), Wake word in Home Assistant, Button only; the panel is always an Assist satellite, Off keeps the microphone closed, see [Voice assistant](voice-assistant.md) |
@@ -208,7 +214,7 @@ The onboard EFR32MG21 (SM-044, UART5, `/dev/ttyS5`) runs one mode at a time, cho
 | Off | unchanged | UART closed | – |
 | Zigbee coordinator | factory EZSP NCP (115200, software flow control) | raw TCP bridge on port 6638, mDNS `_zigbee-coordinator._tcp` | ZHA offers "WallView xxxx" automatically (`socket://<panel>:6638`, radio type EZSP); Zigbee2MQTT: `port: tcp://<panel>:6638`, `adapter: ember` (check the EZSP version first; ember rejects old firmware) |
 | Zigbee coordinator, upgraded | EmberZNet 9.1.1.2 NCP built from source (EZSP 19, 115200, hardware flow control; on the development panel since 2026-11-30) or ITEAD's 8.0.2 (EZSP 14) | same bridge with `/data/wallview/radio-flow-control` set to `hardware`, see [zigbee-radio-firmware.md](zigbee-radio-firmware.md) | ZHA as above; Zigbee2MQTT `adapter: ember` |
-| Zigbee router, Thread border router | router and OpenThread RCP images built from source; the RCP is tested on the panel by hand, the router not yet (see [radio-modes.md](radio-modes.md)); flashing by the agent planned | planned: `otbr-agent` for Thread | planned |
+| Zigbee router, Thread border router | router and OpenThread RCP images built from source; the RCP is tested on the panel by hand, the router not yet (see [radio-modes.md](radio-modes.md)); the agent flashes them after Apply radio mode once the OS carries the images | planned: `otbr-agent` for Thread | planned |
 
 The bridge serves one host at a time and refuses further connections while it is connected, like ser2net. A second host taking over could make the radio leave its Zigbee network (Zigbee2MQTT's ember adapter forms a new network when its configuration does not match), and a port scan would cut ZHA off. A host that disappears without closing the connection is detected by TCP keepalive within about 25 s. The UART runs without flow control; the radio's XON/XOFF bytes are passed to the host, which ignores them, so a lost XON cannot stall the bridge. The TCP port is not encrypted or authenticated, like ser2net or other network Zigbee coordinators; keep the panel on a trusted network. Switching the mode to Off closes the port and stops the advertisement; the network stays on the radio and ZHA reconnects when the mode is switched back.
 

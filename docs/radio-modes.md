@@ -14,7 +14,7 @@ All results are in `test-log.md`. Switching between the images runs from softwar
 
 Not done yet:
 - Host flow control: every test so far ran without CRTSCTS on the panel (RTS raised by the kernel and the agent). The agent from main reads `/data/wallview/radio-flow-control`; it is turned on once that agent is installed.
-- Switching from Home Assistant (see below): today a host flashes the images by hand.
+- Switching from Home Assistant (see below) is in the agent, but the rootfs carries no images yet, so the select still offers only Off and Zigbee coordinator and a host flashes by hand.
 - `otbr-agent` for Thread is not in the rootfs yet, so the RCP has no user on the panel.
 
 ## Board manifests
@@ -62,19 +62,22 @@ The procedure for the bridge, the lock and the checks is in `zigbee-radio-firmwa
 - Router: only after the NCP has proven bootloader re-entry on the panel (done). Its stack asserts at boot on DEVINFO SWCAPA1.RFMCUEN, which is not proven on this chip; the NCP's equivalent check (SWCAPA1.NCPEN) passes. If RFMCUEN were clear, the router would restart in a loop and could only be left over SWD, so it is not flashed until that bit is known. `router_nvram_reset` wipes the coordinator's network on first boot.
 - RCP: rebuilt at 115200 with 32 KiB NVM3 after the review. Emulated again: USART0 on PD1/PD0 with CTS PC3 and RTS PC4, CLKDIV 0x14B0 as in the ITEAD image and the NCP (the first build wrote 0x470, 460800 baud), NVM3 base 0xB6000. A second review before the panel test passed it with a direct Spinel bootloader-reset script as fallback (not needed).
 
-## Switching from Home Assistant (planned, #3)
+## Switching from Home Assistant (#3)
 
-- **Select:** `Off`, `Zigbee coordinator`, `Zigbee router`, `Thread`. Labels are append-only.
-- **Images:** built from source by `radio-firmware.yml`. A run on main publishes them as a GitHub release, and the rootfs build downloads a pinned release (tag plus sha256 per file) into `/usr/share/wallview/radio/`. The panel downloads nothing, so switching works offline.
+- **Select:** `Off`, `Zigbee coordinator`, `Zigbee router`, `Thread`. Labels are append-only. A mode is offered only when this OS can run it: Off and Zigbee coordinator always; Thread when `/usr/sbin/otbr-agent` and an RCP image are present; Zigbee router only once RFMCUEN is proven on this chip (`ROUTER_PROVEN` in `agent/src/radio/mod.rs`, false today) and its image is present.
+- **Never one tap:** choosing a mode whose firmware already runs applies at once. Otherwise the select only shows the mode as pending (for 10 minutes) and Radio status asks for **Apply radio mode**, which starts the flash. Apply and Install are refused while a Zigbee host is connected to the bridge: ZHA must be backed up and disabled (or Zigbee2MQTT stopped) first.
+- **Images:** `/usr/share/wallview/radio/` (`WALLVIEW_RADIO_IMAGES` overrides it for tests) holds the GBL files and a `SHA256SUMS` file in `sha256sum` format; only files listed there are used. The firmware type and version come from the image's own Nabu Casa metadata (`fw_type`, `ezsp_version`, `ot_rcp_version`, `sdk_version`), and an image must state `baudrate` 115200. One image per type; the sha256 and type are checked again just before a flash. How the files get into the rootfs (a pinned GitHub release or a build from source) is open until the licence question is decided; the agent does not depend on it, and the panel downloads nothing.
+- **GBL check:** the CRC32 over the whole file, and only plain application tags (header, application, program, erase-program, metadata, end). Bootloader and Secure Engine upgrades, encrypted, signed, compressed and delta images are refused, as is a program tag outside the application area (0x4000 to the NVM3 start) or an image whose vector table does not point into RAM and the application area: Gecko Bootloader 1.12 checks only the reset vector, so the agent checks what it can before it uploads.
 - **Switch, in `wallview-agent`:**
-  1. Stop the bridge or `otbr-agent`.
-  2. Probe the running application: EZSP, Spinel or the router CLI, at 115200.
-  3. Enter the bootloader as above.
-  4. Check the sha256, then XMODEM-CRC upload, then run.
-  5. Probe the new application. Only then write `/data/wallview/radio-mode`.
-- **If an upload fails:** retry from the menu at once, then fall back to the previous image.
-- **Updates:** the radio is never updated automatically. When the rootfs carries a newer image than the one running, Home Assistant shows an update entity for the radio firmware; installing it flashes the same way. During a flash Zigbee or Thread is down, and before a coordinator update ZHA should have a backup.
+  1. Stop the bridge (the Thread mode will stop `otbr-agent`).
+  2. Probe the running firmware at 115200: the bootloader menu, then EZSP (ASH), Spinel and the router CLI.
+  3. Write `/data/wallview/radio-flash` (`<firmware> <mode>`), then enter the bootloader: EZSP `launchStandaloneBootloader`, Spinel reset to bootloader, or `bootloader reboot`.
+  4. XMODEM-CRC upload (2 s per block, three tries, padded with 0xFF), then `2` (run).
+  5. Probe the new firmware for up to 15 s. Only then write `/data/wallview/radio-mode` and remove the marker.
+- **If an upload fails:** one more try from the menu, then the image of the firmware that ran before, also twice. The radio is never run after a failed upload, because a partial image would start; it stays in its bootloader instead and Radio status says so.
+- **Interrupted flash:** if the agent starts and finds the radio in its bootloader with the marker present, it installs the marked image again. Without the marker the agent does not run the bootloader's application, since it cannot know whether the flash is complete; the user chooses a mode and presses Apply.
+- **Updates:** the radio is never updated automatically. When the rootfs carries a newer image of the running type, the Radio firmware update entity offers it; installing flashes the same way. The router has no update path until it is offered.
 - **Per mode:**
-  - Thread: `otbr-agent` in Buildroot, started only in Thread mode, with the REST API for the Home Assistant OTBR integration.
-  - Router: joins an open network through network steering.
-- **Gate:** router and Thread are offered in the select only after each image has been flashed and proven on the panel by hand.
+  - Thread: `otbr-agent` in Buildroot, started only in Thread mode, with the REST API for the Home Assistant OTBR integration (planned).
+  - Router: joins an open network through network steering (planned).
+- **Tests:** `agent/src/radio/tests.rs` runs every switch against a simulated chip (bootloader, NCP, RCP, router) with lost XMODEM replies, rejected and cut uploads, silent launches and silent new firmware; `agent/e2e/radio.sh` drives select, Apply, the flash and the bridge through the native API against a pseudo terminal.

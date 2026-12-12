@@ -84,6 +84,12 @@ pub const SCREENSAVER: u32 = 58;
 pub const SCREENSAVER_DELAY: u32 = 59;
 pub const WAKE_ON_PRESENCE: u32 = 60;
 pub const SCREEN: u32 = 61;
+pub const APPLY_RADIO_MODE: u32 = 62;
+pub const RADIO_FIRMWARE: u32 = 63;
+pub const RADIO_STATUS: u32 = 64;
+pub const RADIO_FLASH_PROGRESS: u32 = 65;
+pub const RADIO_LAST_ERROR: u32 = 66;
+pub const RADIO_RUNNING_FIRMWARE: u32 = 67;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -187,11 +193,12 @@ pub fn list(device: &Device) -> Vec<Encoded> {
             key: RADIO_MODE,
             name: "Radio mode".into(),
             icon: "mdi:radio-tower".into(),
-            options: Mode::ALL.iter().map(|mode| mode.label().to_string()).collect(),
+            options: device.radio.offered().iter().map(|mode| mode.label().to_string()).collect(),
             entity_category: EntityCategory::Config as i32,
             ..Default::default()
         },
     ));
+    messages.extend(radio_entities());
     messages.push(encode(
         message_type::LIST_ENTITIES_SWITCH,
         ListEntitiesSwitchResponse {
@@ -565,6 +572,12 @@ pub fn handle_update(device: &Device, data: &[u8]) {
     let Ok(command) = UpdateCommandRequest::decode(data) else {
         return;
     };
+    if command.key == RADIO_FIRMWARE {
+        if UpdateCommand::try_from(command.command) == Ok(UpdateCommand::Update) {
+            device.radio.install_update();
+        }
+        return;
+    }
     if command.key != WALLVIEW_OS {
         return;
     }
@@ -976,12 +989,94 @@ pub fn sign_in_state(device: &Device) -> Encoded {
     )
 }
 
+fn radio_entities() -> Vec<Encoded> {
+    let text_sensor = |object_id: &str, key, name: &str, icon: &str| {
+        encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: object_id.into(),
+                key,
+                name: name.into(),
+                icon: icon.into(),
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        )
+    };
+    vec![
+        encode(
+            message_type::LIST_ENTITIES_BUTTON,
+            ListEntitiesButtonResponse {
+                object_id: "apply_radio_mode".into(),
+                key: APPLY_RADIO_MODE,
+                name: "Apply radio mode".into(),
+                icon: "mdi:radio-tower".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_UPDATE,
+            ListEntitiesUpdateResponse {
+                object_id: "radio_firmware".into(),
+                key: RADIO_FIRMWARE,
+                name: "Radio firmware".into(),
+                device_class: "firmware".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        text_sensor("radio_status", RADIO_STATUS, "Radio status", "mdi:radio-tower"),
+        encode(
+            message_type::LIST_ENTITIES_SENSOR,
+            ListEntitiesSensorResponse {
+                object_id: "radio_flash_progress".into(),
+                key: RADIO_FLASH_PROGRESS,
+                name: "Radio flash progress".into(),
+                icon: "mdi:progress-upload".into(),
+                unit_of_measurement: "%".into(),
+                accuracy_decimals: 0,
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ),
+        text_sensor("radio_last_error", RADIO_LAST_ERROR, "Radio last error", "mdi:alert-circle-outline"),
+        text_sensor("radio_running_firmware", RADIO_RUNNING_FIRMWARE, "Radio running firmware", "mdi:chip"),
+    ]
+}
+
 pub fn radio_states(device: &Device) -> Vec<Encoded> {
+    let radio = &device.radio;
+    let report = radio.update_report();
+    let progress = radio.progress();
+    let text = |key, state: String| encode(message_type::TEXT_SENSOR_STATE, TextSensorStateResponse { key, state, missing_state: false, ..Default::default() });
     vec![
         encode(
             message_type::SELECT_STATE,
-            SelectStateResponse { key: RADIO_MODE, state: device.radio.mode().label().into(), missing_state: false, ..Default::default() },
+            SelectStateResponse { key: RADIO_MODE, state: radio.shown_mode().label().into(), missing_state: false, ..Default::default() },
         ),
+        encode(
+            message_type::UPDATE_STATE,
+            UpdateStateResponse {
+                key: RADIO_FIRMWARE,
+                missing_state: report.current.is_empty(),
+                current_version: report.current,
+                latest_version: report.latest,
+                title: report.title,
+                release_summary: report.summary,
+                in_progress: report.in_progress,
+                has_progress: report.progress.is_some(),
+                progress: report.progress.unwrap_or_default(),
+                ..Default::default()
+            },
+        ),
+        text(RADIO_STATUS, radio.status()),
+        encode(
+            message_type::SENSOR_STATE,
+            SensorStateResponse { key: RADIO_FLASH_PROGRESS, state: progress.map(f32::from).unwrap_or_default(), missing_state: progress.is_none(), ..Default::default() },
+        ),
+        text(RADIO_LAST_ERROR, radio.last_error()),
+        text(RADIO_RUNNING_FIRMWARE, radio.running()),
         encode(
             message_type::BINARY_SENSOR_STATE,
             BinarySensorStateResponse {
@@ -1071,6 +1166,7 @@ pub fn handle_button(device: &Device, data: &[u8]) {
         LISTEN => voice::listen(device),
         CHECK_FOR_UPDATES => device.update.check_now(true),
         PREVIOUS_VERSION => device.update.previous_version(),
+        APPLY_RADIO_MODE => device.radio.apply(),
         _ => {}
     }
 }
@@ -1086,7 +1182,7 @@ pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
     }
     if command.key == RADIO_MODE {
         if let Some(mode) = Mode::from_label(&command.state) {
-            device.radio.set_mode(mode);
+            device.radio.select(mode);
         }
     }
     if let Some(setting) = select_setting(command.key, &command.state) {
