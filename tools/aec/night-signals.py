@@ -37,6 +37,19 @@ GATE_HOP_S = 0.1
 GATE_LEAD_S = 0.5
 GATE_FRAME_S = 0.25
 GATE_FILTERS = (("high", GATE_BAND_HZ[0], 8), ("low", GATE_BAND_HZ[1], 4))
+MATCH_HOP_S = 0.001
+MATCH_WINDOW_S = 0.005
+MATCH_HIGH_PASS_HZ = 100.0
+MATCH_SEARCH_S = (0.5, 2.5)
+MATCH_COARSE = 5
+MATCH_FINE_S = 0.005
+MATCH_NOISE_QUANTILE = 0.1
+MATCH_NOISE_MARGIN_DB = 3.0
+MATCH_LOOPBACK_DB = -2.0
+MATCH_BEFORE_ACTION_S = 0.5
+MATCH_MIN_CORRELATION = 0.6
+MATCH_MIN_MARGIN = 0.1
+MATCH_AWAY_S = 0.1
 BANDS = ["300-7000", "300-500", "500-1000", "1000-2000", "2000-4000", "4000-7000"]
 
 
@@ -66,6 +79,8 @@ def read_wav(path):
     with wave.open(path, "rb") as src:
         channels, width, rate, frames = src.getnchannels(), src.getsampwidth(), src.getframerate(), src.getnframes()
         raw = src.readframes(frames)
+    if width not in (2, 4):
+        raise wave.Error(f"{8 * width}-bit samples are not supported")
     data = array.array({2: "h", 4: "i"}[width])
     data.frombytes(raw)
     if sys.byteorder != "little":
@@ -862,20 +877,89 @@ def replay_capture(args, base, name, out_dir):
     return load_json(output), None
 
 
-def score_capture(name, item, replay, sections, level, floor, gate):
+def envelope_db(values):
+    filtered = one_pole_high_pass(values, MATCH_HIGH_PASS_HZ)
+    energy = [0.0] + list(itertools.accumulate(v * v for v in filtered))
+    hop = int(MATCH_HOP_S * RATE)
+    window = int(MATCH_WINDOW_S * RATE)
+    return [10.0 * math.log10(max(energy[i + window] - energy[i], 0.0) / window + 1e-20) for i in range(0, len(filtered) - window + 1, hop)]
+
+
+def pearson(xs, ys):
+    count = len(xs)
+    mean_x = math.fsum(xs) / count
+    mean_y = math.fsum(ys) / count
+    sxy = math.fsum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+    sxx = math.fsum((x - mean_x) ** 2 for x in xs)
+    syy = math.fsum((y - mean_y) ** 2 for y in ys)
+    return sxy / math.sqrt(sxx * syy) if sxx > 0 and syy > 0 else 0.0
+
+
+def match_play_start(item, base, signals_dir):
+    files, status = agent_files(base, item["name"])
+    start, reference = stream_start(status.get("pdm")), stream_start(status.get("pro"))
+    if start is None or reference is None or not os.path.isfile(files["pro"]):
+        return None, "no loopback stream or trigger_time for the play start"
+    try:
+        channels, width, rate, data = read_wav(os.path.join(signals_dir, item["source"]))
+    except (OSError, wave.Error, EOFError) as error:
+        return None, f"source {item['source']} not readable: {error}"
+    if rate != RATE:
+        return None, f"{item['source']} is not {RATE} Hz"
+    if width != 2:
+        return None, f"{item['source']} is not 16-bit PCM"
+    source = envelope_db([v / FULL16 for v in data[0::channels]])
+    loopback = envelope_db([v / FULL16 for v in read_raw(files["pro"], AGENT_PRO["width"])[0::AGENT_PRO["channels"]]])
+    if item["action"] != "-":
+        source = source[:max(int((item["at"] - MATCH_BEFORE_ACTION_S) / MATCH_HOP_S), 0)]
+    offset = reference - start
+    lags = range(max(round((MATCH_SEARCH_S[0] - offset) / MATCH_HOP_S), 0), round((MATCH_SEARCH_S[1] - offset) / MATCH_HOP_S) + 1)
+    if not lags:
+        return None, "the loopback starts too late to match the source"
+    span = min(len(source), len(loopback) - lags[-1] - round(MATCH_FINE_S / MATCH_HOP_S))
+    if span <= 0:
+        return None, "the loopback is too short to match the source"
+    floor = sorted(loopback)[int(MATCH_NOISE_QUANTILE * (len(loopback) - 1))] + MATCH_NOISE_MARGIN_DB
+    gain = master_db(item["master"]) + MATCH_LOOPBACK_DB
+    source = [max(v + gain, floor) for v in source[:span]]
+    loopback = [max(v, floor) for v in loopback]
+    coarse = {lag: pearson(source[::MATCH_COARSE], loopback[lag:lag + span:MATCH_COARSE]) for lag in lags[::MATCH_COARSE]}
+    best = max(coarse, key=coarse.get)
+    fine = round(MATCH_FINE_S / MATCH_HOP_S)
+    refined = {lag: pearson(source, loopback[lag:lag + span]) for lag in range(max(best - fine, 0), best + fine + 1)}
+    lag = max(refined, key=refined.get)
+    away = [value for other, value in coarse.items() if abs(other - lag) * MATCH_HOP_S > MATCH_AWAY_S]
+    correlation = refined[lag]
+    margin = correlation - max(away) if away else None
+    match = {
+        "play_start_s": round(offset + lag * MATCH_HOP_S, 4),
+        "correlation": round(correlation, 3),
+        "margin": round(margin, 3) if margin is not None else None,
+        "span_s": round(span * MATCH_HOP_S, 3),
+    }
+    if margin is None:
+        return match, f"play start not found: no lag more than {MATCH_AWAY_S} s away to compare with"
+    if correlation < MATCH_MIN_CORRELATION or margin < MATCH_MIN_MARGIN:
+        return match, f"play start not found: correlation {correlation:.4f}, margin {margin:.4f}"
+    return match, None
+
+
+def score_capture(name, item, replay, sections, level, floor, gate, match=None):
     segment_s = replay["segment_s"]
     changes = [change["time_s"] for change in replay["lag_changes"]]
     lock = changes[0] if changes else None
     result = {"lock_s": lock, "lag_changes": replay["lag_changes"], "resyncs_s": replay["resyncs_s"], "block_us_mean": replay["block_us_mean"], "block_us_max": replay["block_us_max"], "failures": []}
     failures = result["failures"]
     silences = []
-    onset = replay.get("reference_onset_s")
-    if item["source"] == "-" or onset is None:
+    result["reference_onset_s"] = replay.get("reference_onset_s")
+    play = None
+    if match is not None:
+        result["play_match"] = match
+    if item["source"] == "-":
         silences.append((0.0, math.inf))
-        play = None
-    else:
-        play = onset - level["sound_start_s"]
-        silences.append((0.0, onset))
+    elif match is not None and "play_start_s" in match and not match.get("failed"):
+        play = match["play_start_s"]
+        silences.append((0.0, play + level.get("sound_start_s", 0.0)))
         for previous, following in zip(sections, sections[1:]):
             silences.append((play + previous["end_s"] + 1.0, play + following["start_s"]))
         result["play_start_s"] = round(play, 3)
@@ -884,6 +968,10 @@ def score_capture(name, item, replay, sections, level, floor, gate):
     if false_locks:
         failures.append(f"{name}: lag change in silence at {false_locks}")
     if item["source"] == "-":
+        return result
+    if play is None:
+        if not (match or {}).get("failed"):
+            failures.append(f"{name}: no play start, sections not scored")
         return result
     if lock is None:
         failures.append(f"{name}: the delay estimator never locked")
@@ -960,6 +1048,16 @@ def agent_score(args):
         if error:
             failures.append(f"{item['name']}: {error}")
         replays[item["name"]] = replay
+    matches = {}
+    signals_dir = args.signals or os.path.join(os.path.dirname(os.path.abspath(args.manifest)), "stage", "signals")
+    for item in entries:
+        if item["source"] == "-":
+            continue
+        match, error = match_play_start(item, base, signals_dir)
+        if error:
+            failures.append(f"{item['name']}: {error}")
+            match = dict(match or {}, failed=error)
+        matches[item["name"]] = match
     quiet = replays.get("agent_silence_a")
     floor = None
     if quiet and quiet["segments"]:
@@ -973,7 +1071,7 @@ def agent_score(args):
             continue
         level = manifest["signals"].get(item["source"], {})
         sections = manifest.get("sections", {}).get(item["source"], [])
-        result = score_capture(item["name"], item, replay, sections, level, floor, gate)
+        result = score_capture(item["name"], item, replay, sections, level, floor, gate, matches.get(item["name"]))
         report["captures"][item["name"]] = result
         failures += result["failures"]
     report["bench_pending"] = "near-end loss at -18 and 0 dB NER: bench double talk on the agent-pass captures, outside the repository"
@@ -981,7 +1079,7 @@ def agent_score(args):
     with open(args.out, "w") as out:
         json.dump(report, out, indent=2)
     for name, result in report["captures"].items():
-        print(f"{name:16s} lock {result.get('lock_s')} s  false locks {len(result.get('false_locks_s', []))}  max out-mic {result.get('max_output_over_microphone_db')} dB  relock {result.get('relock_s', '-')}")
+        print(f"{name:16s} play {result.get('play_start_s')} s  lock {result.get('lock_s')} s  false locks {len(result.get('false_locks_s', []))}  max out-mic {result.get('max_output_over_microphone_db')} dB  relock {result.get('relock_s', '-')}")
     for failure in failures:
         print(f"FAIL {failure}", file=sys.stderr)
     print(f"aec_pass={str(not failures).lower()} failures={len(failures)}")
@@ -1074,6 +1172,7 @@ def main():
     command.add_argument("--captures", required=True)
     command.add_argument("--out", required=True)
     command.add_argument("--replay", required=True)
+    command.add_argument("--signals", default=None)
     command.add_argument("--preset", default="balanced", choices=("balanced", "near", "strong"))
     command.add_argument("--amplify-db", type=float, default=1.0)
     command.add_argument("--tonal-linear-p10", type=float, default=0.0)
