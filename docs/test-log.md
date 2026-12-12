@@ -194,3 +194,9 @@ ITEAD's `ncp-uart-hw_nspanelpro86-120_v8.0.2.0.gbl` (from the owner's own Androi
 - **Later boot path:** state file and `rtl_bt` removed, `serial0-0` unbound and bound (`not found`, no controller). With `WALLVIEW_BTFW_VENDOR_DEVICE=/dev/nonexistent`: exit 0, `installed from /data/wallview/bluetooth`, `RTL: fw version 0xaa897e1b`, controller back.
 - **No firmware path:** same reset, then `WALLVIEW_BTFW_STORE=/tmp/none` and `WALLVIEW_BTFW_VENDOR_DEVICE=/dev/nonexistent`: exit 0, `the vendor partition /dev/nonexistent cannot be read`, `no Bluetooth firmware: Bluetooth stays off`, state `none`, no `rtl_bt`, no controller.
 - **Way back:** `rtl_bt`, `/data/wallview/bluetooth`, the state file and the script removed, `serial0-0` unbound and bound: `not found` again, no controller, two loop devices, `vendor` hash unchanged. Voice `off` and the Bluetooth proxy switch `on` as before.
+- **Re-run after the review fixes** (script at `b9409034`: the job runs in the background behind `pending`, `vendor` found next to `cache`), same conditions and baseline:
+  - **First boot path:** `start` returned after 0.02 s with state `pending`; the job ended about 1 s later with state `/data/wallview/bluetooth`. Found `vendor` by name on the `cache` disk, both files known, `fw_version 0xaa897e1b`, copied and installed, `RTL: fw version 0xaa897e1b`, controller up, `sha256sum -c` in `/data` OK. No vendor mount, no staging directory, the same two loop devices, `vendor` hash unchanged.
+  - **Second start in the same boot:** exit 0, no new log line.
+  - **Later boot path:** `installed from /data/wallview/bluetooth`, `RTL: fw version 0xaa897e1b`, controller back.
+  - **No firmware path:** state `none`, `cannot be read`, `Bluetooth stays off`, no controller.
+  - **Way back:** `not found`, no controller, two loop devices, `vendor` hash unchanged, voice `off`, Bluetooth proxy switch `on`, dev81.
