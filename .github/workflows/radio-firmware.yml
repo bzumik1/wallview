@@ -15,9 +15,34 @@ env:
   BUILDER_REF: 3bde94c204d2829e6e31d82333f38a0a7a21d301
 
 jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.create.outputs.tag }}
+    steps:
+      - name: Create a draft release for this run
+        id: create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: radio-firmware-ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+            --title "Radio firmware CI run $GITHUB_RUN_ID" \
+            --notes "Built by run $GITHUB_RUN_ID from $GITHUB_SHA. Not proven on a panel and not used by WallView OS (see buildroot/package/wallview-radio-firmware). Contains object code under the Silicon Labs MSLA: keep it a draft."
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: draft
+    if: ${{ !cancelled() && (needs.draft.result == 'success' || needs.draft.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -57,8 +82,10 @@ jobs:
             --output-dir artifacts
           ls -l builder/artifacts
           sha256sum builder/artifacts/*
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.manifest }}
-          path: builder/artifacts/
-          retention-days: 30
+      - name: Upload to the draft release
+        if: needs.draft.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.draft.outputs.tag }}
+        run: gh release upload "$TAG" builder/artifacts/*.gbl --clobber

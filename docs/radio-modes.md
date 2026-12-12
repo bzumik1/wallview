@@ -29,7 +29,22 @@ Not done yet:
 
 ## Build
 
-`.github/workflows/radio-firmware.yml` builds the three images on GitHub Actions from a pinned builder commit whenever `radio-firmware/` changes. The GBL files are kept as workflow artifacts for 30 days and are never committed. Builds are not bit-reproducible: each run gives new sha256 values, so the sha256 of the exact file that was reviewed is the one to check before a flash.
+`.github/workflows/radio-firmware.yml` builds the three images on GitHub Actions from a pinned builder commit whenever `radio-firmware/` changes. A run on main puts them into a draft release of its own (`radio-firmware-ci-<run>-<attempt>`); runs on other branches only build. The GBL files are never committed or kept as workflow artifacts, which anyone could download from this public repository. Builds are not bit-reproducible: each run gives new sha256 values, so the sha256 of the exact file that was reviewed is the one to check before a flash.
+
+## Images in WallView OS
+
+The images reach panels only inside WallView OS (#198): the Silicon Labs MSLA allows them as part of the product, not on their own (`radio-firmware/README.md`).
+
+| File | SHA-256 | Built by |
+| --- | --- | --- |
+| `nspanel_pro_zigbee_ncp_9.1.1.2.gbl` | `fabb71d0416e9e51c945b03e28d34a667ee7a185c22a14ac154be0f465602a1c` | run 46464962239 (`adfe39ca`), the NCP running on the development panel since 2026-11-30 |
+| `nspanel_pro_openthread_rcp_3.1.1.0_GitHub-fb274efe6_gsdk_2026.6.1.gbl` | `4d45f7de16187309e66c9daf477902132a1cda18e71d52ac1cee9d2ec88d8917` | run 46472612818 (`de905b52`), the RCP flashed on 2026-11-30: the only RCP built at 115200 before that test, the same file as the test's local copy, and the flasher log shows `baudrate=115200` |
+
+- **Source:** the draft release `radio-firmware-panel-20261130`, uploaded by hand. Draft releases are visible only to accounts with push access, and a draft has no public download URL. The router image was never flashed and is not in it. Never publish the release, attach the files to a published release or a workflow artifact, or replace a file in it: a rebuilt image is a different, unproven image.
+- **Package:** `buildroot/package/wallview-radio-firmware` names the tag (`_VERSION`) and the files; its `.hash` file pins the sha256 of each, Buildroot checks them where the files enter the build, and the package writes the same lines as `SHA256SUMS` next to the images in `/usr/share/wallview/radio/`. `_REDISTRIBUTE = NO` keeps the images out of `make legal-info`.
+- **Fetch:** `tools/fetch-radio-firmware.sh [dir]` downloads the pinned files with `gh release download` and checks them (default `out/radio-firmware`, which the package reads; `WALLVIEW_RADIO_GBL_DIR` points the build elsewhere). It needs a `gh` login with push access to the repository. A build without the directory stops with a message that names the script.
+- **CI:** the `rootfs` job of `rootfs.yml` fetches the files before the build. The `GITHUB_TOKEN` needs `contents: write` for that, because a token with `contents: read` cannot see draft releases; only that job (and `bundle.yml`'s call of it) gets it, the token is passed only to the fetch step, and the checkout does not store it in `.git/config`. After the image check, the job deletes the images from the download directory, the package's build directory and `target/` before any cache is saved (workflows of pull requests from forks can restore this repository's caches), and fails if a `.gbl` file is left there. The images leave the job only inside the root file system.
+- **Changing an image:** a new image is flashed and proven on the panel first, then uploaded to a new draft release; the tag, the file names and the `.hash` lines change in one PR.
 
 ## Flashing by hand
 

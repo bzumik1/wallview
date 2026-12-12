@@ -26,11 +26,21 @@ jobs:
   rootfs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 355
+    permissions:
+      contents: write
     concurrency:
       group: rootfs-${{ github.ref }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch the radio firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: tools/fetch-radio-firmware.sh
 
       - name: Free disk space
         run: |
@@ -129,7 +139,16 @@ jobs:
           else
             cat buildroot/board/wallview/keys/release-root.crt buildroot/board/wallview/keys/dev-root.crt | cmp - "$dir/etc/rauc/keyring.pem"
           fi
+          (cd "$dir/usr/share/wallview/radio" && sha256sum -c --strict SHA256SUMS)
+          awk '$1 == "sha256" { print $2 "  " $3 }' buildroot/package/wallview-radio-firmware/wallview-radio-firmware.hash |
+            cmp - "$dir/usr/share/wallview/radio/SHA256SUMS"
           sudo rm -rf "$dir"
+
+      - name: Keep the radio firmware out of the caches
+        if: always()
+        run: |
+          rm -rf "$BR2_DL_DIR/wallview-radio-firmware" "$HOME"/br/build/wallview-radio-firmware-* "$HOME/br/target/usr/share/wallview/radio"
+          ! find "$BR2_DL_DIR" "$HOME/br" "$HOME/.buildroot-ccache" -name '*.gbl' -print 2>/dev/null | grep .
 
       - name: Save downloads and compiler cache
         if: always() && steps.output.outputs.cache-hit != 'true'

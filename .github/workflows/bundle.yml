@@ -87,6 +87,8 @@ jobs:
 
   rootfs:
     needs: version
+    permissions:
+      contents: write
     uses: ./.github/workflows/rootfs.yml
     with:
       version: ${{ needs.version.outputs.version }}
