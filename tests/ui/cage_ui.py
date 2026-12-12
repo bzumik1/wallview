@@ -148,26 +148,33 @@ def frames_between(path, start, end):
     return sum(1 for at in browser_frames(path) if start <= at <= end)
 
 
-def sleep_and_wake(agent, alive, browser_log, ui_log, sleep, clock, screen, label):
+def log_count(ui_log, text):
+    with open(ui_log) as file:
+        return file.read().count(text)
+
+
+def sleep_and_wake(agent, alive, browser_log, ui_log, sleep, clock, screen, surface, label):
+    drawn_before = log_count(ui_log, f"screen {screen}: {surface}")
     agent.send("dashboard", display={"sleep": sleep}, clock=clock)
     check(wait(screen_is(alive, screen), 5), f"sleep {label} shows {screen}")
     check(agent.screen_reported(screen), f"sleep {label} reports the screen {screen} to the agent")
+    check(wait(lambda: log_count(ui_log, f"screen {screen}: {surface}") > drawn_before, 5), f"sleep {label} draws the {surface} surface")
     time.sleep(0.3)
     covered = time.monotonic_ns()
     time.sleep(2)
     count = frames_between(browser_log, covered, time.monotonic_ns())
     check(count == 0, f"the browser gets no frame callbacks under {label} ({count} in 2 s)")
-    with open(ui_log) as file:
-        removed_before = file.read().count("surface removed")
+    removed_before = log_count(ui_log, "surface removed")
     woken = time.monotonic_ns()
     agent.send("dashboard", display={"sleep": "none"}, clock=clock)
     check(wait(screen_is(alive, "dashboard"), 5), f"sleep none after {label} shows the dashboard")
     check(agent.screen_reported("dashboard"), f"sleep none after {label} reports the dashboard")
 
     def removed():
-        with open(ui_log) as file:
-            return file.read().count("surface removed") > removed_before
+        return log_count(ui_log, "surface removed") > removed_before
 
+    time.sleep(max(0, woken / 1e9 + 0.8 - time.monotonic()))
+    check(not removed(), f"the clear surface stays for the touch guard after {label}")
     check(wait(removed, 5), f"sleep none after {label} removes the surface")
     early = frames_between(browser_log, woken, woken + 180_000_000)
     check(early > 0, f"the browser draws below the uncovered surface before it is removed after {label} ({early} frames in 180 ms)")
@@ -292,10 +299,10 @@ def main():
         processes.append(stand_in)
         check(wait(lambda: len(browser_frames(browser_log)) > 30, 10), "the stand-in browser draws on its frame callbacks")
         ui_log = os.path.join(work, "ui.log")
-        sleep_and_wake(agent, alive, browser_log, ui_log, "clock", "UTC0", "screensaver", "clock")
-        sleep_and_wake(agent, alive, browser_log, ui_log, "clock", None, "screensaver", "clock without the time")
-        sleep_and_wake(agent, alive, browser_log, ui_log, "black", None, "display-off", "black")
-        sleep_and_wake(agent, alive, browser_log, ui_log, "off", None, "display-off", "off")
+        sleep_and_wake(agent, alive, browser_log, ui_log, "clock", "UTC0", "screensaver", "clock", "clock")
+        sleep_and_wake(agent, alive, browser_log, ui_log, "clock", None, "screensaver", "black", "clock without the time")
+        sleep_and_wake(agent, alive, browser_log, ui_log, "black", None, "display-off", "black", "black")
+        sleep_and_wake(agent, alive, browser_log, ui_log, "off", None, "display-off", "black", "off")
         agent.send("dashboard", display={"sleep": "clock"}, clock="UTC0")
         check(wait(screen_is(alive, "screensaver"), 5), "the clock shows again")
         agent.send("dashboard", display={"sleep": "off"}, clock="UTC0")
@@ -304,8 +311,13 @@ def main():
         covered = time.monotonic_ns()
         time.sleep(1)
         check(frames_between(browser_log, covered, time.monotonic_ns()) == 0, "the browser stays covered from the clock to display off")
+        fading_before = log_count(ui_log, "uncovers the browser and fades")
+        stopped_before = log_count(ui_log, "the fade stops")
         agent.send("dashboard", display={"sleep": "none"}, clock="UTC0")
+        check(wait(lambda: log_count(ui_log, "uncovers the browser and fades") > fading_before, 1), "the surface starts to fade")
+        time.sleep(0.1)
         agent.send("dashboard", display={"sleep": "black"}, clock="UTC0")
+        check(wait(lambda: log_count(ui_log, "the fade stops") > stopped_before, 1), "a sleep during the fade stops it")
         check(wait(screen_is(alive, "display-off"), 5), "a sleep during the fade covers the browser again")
         time.sleep(0.5)
         covered = time.monotonic_ns()
