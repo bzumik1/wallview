@@ -14,6 +14,10 @@ pub fn nearest_level(alpha: u8) -> usize {
     ((255 - alpha as usize) * (LEVELS - 1) + 127) / 255
 }
 
+pub fn black_alpha(alpha: u8) -> u8 {
+    level_alpha(nearest_level(alpha))
+}
+
 pub fn premultiply(rgba: &[u8], alpha: u8, bgra: &mut [u8]) {
     let scale = |channel: u8| ((channel as u32 * alpha as u32 + 127) / 255) as u8;
     for (source, target) in rgba.as_chunks::<4>().0.iter().zip(bgra.as_chunks_mut::<4>().0) {
@@ -24,11 +28,12 @@ pub fn premultiply(rgba: &[u8], alpha: u8, bgra: &mut [u8]) {
 #[derive(Clone, Copy, Debug)]
 pub struct Hide {
     started: Instant,
+    black: bool,
 }
 
 impl Hide {
-    pub fn start(now: Instant) -> Hide {
-        Hide { started: now }
+    pub fn start(now: Instant, black: bool) -> Hide {
+        Hide { started: now, black }
     }
 
     pub fn alpha(&self, now: Instant) -> Option<u8> {
@@ -41,7 +46,8 @@ impl Hide {
         }
         let frame_end = (FRAME * (fading.as_nanos() / FRAME.as_nanos() + 1) as u32).min(FADE);
         let left = 1.0 - frame_end.as_secs_f32() / FADE.as_secs_f32();
-        Some((255.0 * left.powi(3)).round() as u8)
+        let alpha = (255.0 * left.powi(3)).round() as u8;
+        Some(if self.black { black_alpha(alpha) } else { alpha })
     }
 
     pub fn phase(&self, now: Instant) -> &'static str {
@@ -79,7 +85,7 @@ mod tests {
     #[test]
     fn holds_the_frame_then_eases_out_and_ends_after_the_fade() {
         let start = Instant::now();
-        let hide = Hide::start(start);
+        let hide = Hide::start(start, false);
         let at = |milliseconds: u64| hide.alpha(start + Duration::from_millis(milliseconds));
         assert_eq!(at(0), Some(255));
         assert_eq!(at(49), Some(255));
@@ -98,7 +104,7 @@ mod tests {
     #[test]
     fn steps_once_a_frame_from_the_end_of_the_hold() {
         let start = Instant::now();
-        let hide = Hide::start(start);
+        let hide = Hide::start(start, false);
         assert_eq!(hide.next_change(start), Some(HOLD));
         assert_eq!(hide.next_change(start + Duration::from_millis(30)), Some(Duration::from_millis(20)));
         assert_eq!(hide.next_change(start + HOLD), Some(FRAME));
@@ -117,7 +123,7 @@ mod tests {
     #[test]
     fn guards_for_a_second_from_the_start() {
         let start = Instant::now();
-        let hide = Hide::start(start);
+        let hide = Hide::start(start, false);
         assert!(hide.guarding(start));
         assert!(hide.guarding(start + HOLD + FADE));
         assert!(hide.guarding(start + GUARD - Duration::from_millis(1)));
@@ -138,6 +144,22 @@ mod tests {
             assert!(shown.abs_diff(alpha) <= 5, "{alpha} shown as {shown}");
         }
         assert_eq!(nearest_level(255), 0);
+    }
+
+    #[test]
+    fn black_fades_through_its_levels_and_reaches_zero_once() {
+        let start = Instant::now();
+        let hide = Hide::start(start, true);
+        let mut now = start;
+        let mut alphas = Vec::new();
+        while let Some(alpha) = hide.alpha(now) {
+            if alphas.last() != Some(&alpha) {
+                alphas.push(alpha);
+            }
+            now += hide.next_change(now).unwrap();
+        }
+        assert_eq!(alphas, vec![255, 181, 124, 75, 42, 25, 9, 0]);
+        assert!(alphas.iter().all(|alpha| level_alpha(nearest_level(*alpha)) == *alpha));
     }
 
     #[test]

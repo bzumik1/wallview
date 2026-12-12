@@ -310,16 +310,26 @@ enum Uncover {
     Remove,
 }
 
-fn uncover(hiding: &mut Option<Hiding>, asleep: bool, own_wake: bool, touching: bool, lifted: Option<Instant>, now: Instant) -> Uncover {
+fn uncover(
+    hiding: &mut Option<Hiding>,
+    asleep: bool,
+    own_wake: bool,
+    black: bool,
+    touching: bool,
+    lifted: Option<Instant>,
+    now: Instant,
+) -> Uncover {
     if hiding.is_none() && asleep {
-        let lifted = lifted.filter(|_| !touching);
-        *hiding = Some(Hiding { hide: Hide::start(now), alpha: None, own_wake, touching, lifted });
+        *hiding = Some(Hiding { hide: Hide::start(now, black), alpha: None, own_wake, touching, lifted: None });
     }
     let Some(current) = hiding else {
         return Uncover::Remove;
     };
-    if current.touching && !touching {
-        current.lifted = Some(now);
+    if !touching {
+        if current.touching {
+            current.lifted = Some(now);
+        }
+        current.lifted = current.lifted.max(lifted);
     }
     current.touching = touching;
     let alpha = match current.hide.alpha(now) {
@@ -357,6 +367,15 @@ struct Shown {
 
 fn agent_silent(heard: Instant, now: Instant) -> bool {
     now.saturating_duration_since(heard) >= AGENT_SILENCE
+}
+
+fn chosen_screen(stated: Option<Screen>, silent: bool) -> Screen {
+    match stated {
+        Some(screen) if screen.asleep() => screen,
+        _ if silent => Screen::Dashboard,
+        Some(screen) => screen,
+        None => Screen::Boot,
+    }
 }
 
 fn drawn(kind: Kind, facts: &Facts, minute: Option<(u32, u32, u32)>) -> Drawn {
@@ -403,6 +422,7 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut fade_steps = 0u32;
     let mut longest_step = Duration::ZERO;
     let mut committed_at: Option<Instant> = None;
+    let mut sleep_committed = false;
     let mut heard = start;
     let mut silent = false;
     loop {
@@ -413,15 +433,11 @@ pub fn run(options: Options) -> Result<(), String> {
         }
         if agent_silent(heard, now) != silent {
             silent = !silent;
-            log(if silent { "no state from the agent for 60 s, the surface gives way to the browser" } else { "agent state is back" });
+            log(if silent { "no state from the agent for 60 s, the browser shows unless the panel sleeps" } else { "agent state is back" });
         }
         let current = facts.clone().unwrap_or_default();
         let situation = facts.as_ref().map(|current| tracker.situation(current, now)).unwrap_or_default();
-        let screen = match &facts {
-            _ if silent => Screen::Dashboard,
-            Some(_) => screen::service_screen(&situation),
-            None => Screen::Boot,
-        };
+        let screen = chosen_screen(facts.as_ref().map(|_| screen::service_screen(&situation)), silent);
         agent.report(screen, now);
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(crate::local_time);
         let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
@@ -461,7 +477,11 @@ pub fn run(options: Options) -> Result<(), String> {
                 }
             }
             None if presenter.mapped() => {
-                let asleep = shown.as_ref().is_some_and(|shown| shown.screen.asleep());
+                let unseen = hiding.is_none() && !sleep_committed && shown.as_ref().is_some_and(|shown| shown.screen.asleep());
+                if unseen {
+                    log(format!("screen {}, the sleep surface was never committed and goes at once", screen.name()));
+                }
+                let asleep = shown.as_ref().is_some_and(|shown| shown.screen.asleep()) && sleep_committed;
                 let own_wake = woke_at.is_some_and(|at| now.saturating_duration_since(at) < OWN_WAKE);
                 if hiding.is_none() && asleep {
                     match pending.take() {
@@ -482,11 +502,12 @@ pub fn run(options: Options) -> Result<(), String> {
                     log("a touch had no event for 5 s and is forgotten");
                     touches = Touches::default();
                 }
-                match uncover(&mut hiding, asleep, own_wake, touches.held(), last_lift, now) {
+                match uncover(&mut hiding, asleep, own_wake, frame.is_none(), touches.held(), last_lift, now) {
                     Uncover::Fade(alpha) => pending = Some(Pending::Fading(alpha)),
                     Uncover::Wait => {}
                     Uncover::Remove => {
                         presenter.unmap()?;
+                        sleep_committed = false;
                         let steps = if fade_steps > 0 {
                             format!(" after {fade_steps} fade steps, the longest {} ms", longest_step.as_millis())
                         } else {
@@ -523,8 +544,14 @@ pub fn run(options: Options) -> Result<(), String> {
             };
             match next {
                 next if !presented => pending = Some(next),
-                Pending::Frame(pixmap) => frame = (screen.asleep() || hiding.is_some()).then_some(pixmap),
-                Pending::Black => frame = None,
+                Pending::Frame(pixmap) => {
+                    frame = (screen.asleep() || hiding.is_some()).then_some(pixmap);
+                    sleep_committed = screen.asleep();
+                }
+                Pending::Black => {
+                    frame = None;
+                    sleep_committed = screen.asleep();
+                }
                 Pending::Fading(_) => {
                     fade_steps += 1;
                     longest_step = longest_step.max(started.elapsed());
@@ -533,7 +560,8 @@ pub fn run(options: Options) -> Result<(), String> {
         }
         agent.flush(now);
         heartbeat.write(now, heartbeat_text(std::process::id(), screen, true, committed_at.map(|at| now.saturating_duration_since(at))));
-        let mut timeout = TICK.min(heartbeat.due(now)).max(Duration::from_millis(10));
+        let tick = if screen.asleep() { crate::until_next_minute() + MINUTE_LATE } else { TICK };
+        let mut timeout = tick.min(heartbeat.due(now)).max(Duration::from_millis(10));
         if let Some(grace) = tracker.next_change(now) {
             timeout = timeout.min(grace + Duration::from_millis(50));
         }
@@ -728,16 +756,16 @@ mod tests {
     fn uncovering_holds_then_fades_once_a_frame() {
         let start = Instant::now();
         let mut hiding = None;
-        assert_eq!(uncover(&mut hiding, false, false, false, None, start), Uncover::Remove);
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, start), Uncover::Remove);
         assert!(hiding.is_none());
-        assert_eq!(uncover(&mut hiding, true, false, false, None, start), Uncover::Fade(255));
-        assert_eq!(uncover(&mut hiding, false, false, false, None, start + Duration::from_millis(30)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, false, false, None, start + crate::fade::HOLD), Uncover::Fade(179));
+        assert_eq!(uncover(&mut hiding, true, false, false, false, None, start), Uncover::Fade(255));
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, start + Duration::from_millis(30)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, start + crate::fade::HOLD), Uncover::Fade(179));
         let mut alphas = Vec::new();
         let mut now = start + crate::fade::HOLD;
         while now < start + crate::fade::HOLD + crate::fade::FADE {
             now += crate::fade::FRAME;
-            match uncover(&mut hiding, false, false, false, None, now) {
+            match uncover(&mut hiding, false, false, false, false, None, now) {
                 Uncover::Fade(alpha) => alphas.push(alpha),
                 Uncover::Wait => {}
                 Uncover::Remove => panic!("removed during the fade at {:?}", now - start),
@@ -754,22 +782,22 @@ mod tests {
         let start = Instant::now();
         let at = |milliseconds: u64| start + Duration::from_millis(milliseconds);
         let mut hiding = None;
-        uncover(&mut hiding, true, false, false, None, start);
-        assert_eq!(uncover(&mut hiding, false, false, false, None, at(250)), Uncover::Fade(0));
+        uncover(&mut hiding, true, false, false, false, None, start);
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, at(250)), Uncover::Fade(0));
         assert_eq!(hiding.unwrap().next_change(at(250)), Some(Duration::from_millis(750)));
-        assert_eq!(uncover(&mut hiding, false, false, false, None, at(999)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, false, false, None, at(1000)), Uncover::Remove);
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, at(999)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, at(1000)), Uncover::Remove);
         assert!(hiding.is_none());
         let mut hiding = None;
-        uncover(&mut hiding, true, false, false, None, start);
-        assert_eq!(uncover(&mut hiding, false, false, true, None, at(900)), Uncover::Fade(0));
-        assert_eq!(uncover(&mut hiding, false, false, true, None, at(3000)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, false, false, None, at(3001)), Uncover::Wait);
+        uncover(&mut hiding, true, false, false, false, None, start);
+        assert_eq!(uncover(&mut hiding, false, false, false, true, None, at(900)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, false, false, true, None, at(3000)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, at(3001)), Uncover::Wait);
         assert_eq!(hiding.unwrap().next_change(at(3001)), Some(AFTER_LIFT));
-        assert_eq!(uncover(&mut hiding, false, false, false, None, at(3250)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, false, false, None, at(3251)), Uncover::Remove);
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, at(3250)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, false, false, None, at(3251)), Uncover::Remove);
         let mut hiding = None;
-        assert_eq!(uncover(&mut hiding, false, false, true, None, start), Uncover::Remove);
+        assert_eq!(uncover(&mut hiding, false, false, false, true, None, start), Uncover::Remove);
     }
 
     #[test]
@@ -777,20 +805,68 @@ mod tests {
         let start = Instant::now();
         let at = |milliseconds: u64| start + Duration::from_millis(milliseconds);
         let mut hiding = None;
-        assert_eq!(uncover(&mut hiding, true, true, true, None, start), Uncover::Fade(255));
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(120)), Uncover::Fade(22));
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(200)), Uncover::Fade(0));
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(369)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(370)), Uncover::Remove);
+        assert_eq!(uncover(&mut hiding, true, true, false, true, None, start), Uncover::Fade(255));
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(120)), Uncover::Fade(22));
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(200)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(369)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(370)), Uncover::Remove);
         let mut hiding = None;
-        uncover(&mut hiding, true, true, false, None, start);
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(199)), Uncover::Fade(0));
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(200)), Uncover::Remove);
+        uncover(&mut hiding, true, true, false, false, None, start);
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(199)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(200)), Uncover::Remove);
         let mut hiding = None;
-        uncover(&mut hiding, true, true, false, Some(start), start);
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(200)), Uncover::Fade(0));
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(249)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, true, false, None, at(250)), Uncover::Remove);
+        uncover(&mut hiding, true, true, false, false, Some(start), start);
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(200)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(249)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(250)), Uncover::Remove);
+    }
+
+    #[test]
+    fn a_down_and_up_between_two_calls_still_waits_for_the_after_lift_time() {
+        let start = Instant::now();
+        let at = |milliseconds: u64| start + Duration::from_millis(milliseconds);
+        let mut hiding = None;
+        uncover(&mut hiding, true, true, false, false, None, start);
+        assert_eq!(uncover(&mut hiding, false, true, false, false, None, at(150)), Uncover::Fade(9));
+        assert_eq!(uncover(&mut hiding, false, true, false, false, Some(at(180)), at(199)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, true, false, false, Some(at(180)), at(200)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, true, false, false, Some(at(100)), at(429)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, true, false, false, Some(at(180)), at(430)), Uncover::Remove);
+    }
+
+    #[test]
+    fn black_commits_its_last_level_once() {
+        let start = Instant::now();
+        let mut hiding = None;
+        let mut commits = Vec::new();
+        let mut now = start;
+        loop {
+            match uncover(&mut hiding, now == start, true, true, false, None, now) {
+                Uncover::Fade(alpha) => commits.push(alpha),
+                Uncover::Wait => {}
+                Uncover::Remove => break,
+            }
+            now += crate::fade::FRAME / 4;
+        }
+        assert_eq!(commits, vec![255, 181, 124, 75, 42, 25, 9, 0]);
+    }
+
+    #[test]
+    fn a_silent_agent_keeps_a_sleep_surface_and_uncovers_anything_else() {
+        assert_eq!(chosen_screen(Some(Screen::Screensaver), true), Screen::Screensaver);
+        assert_eq!(chosen_screen(Some(Screen::DisplayOff), true), Screen::DisplayOff);
+        assert_eq!(chosen_screen(Some(Screen::Setup), true), Screen::Dashboard);
+        assert_eq!(chosen_screen(None, true), Screen::Dashboard);
+        assert_eq!(chosen_screen(Some(Screen::Setup), false), Screen::Setup);
+        assert_eq!(chosen_screen(None, false), Screen::Boot);
+    }
+
+    #[test]
+    fn a_sleep_surface_never_committed_is_removed_without_a_hide() {
+        let start = Instant::now();
+        let mut hiding = None;
+        assert_eq!(uncover(&mut hiding, false, true, false, false, Some(start), start), Uncover::Remove);
+        assert!(hiding.is_none());
     }
 
     #[test]
@@ -798,7 +874,7 @@ mod tests {
         let start = Instant::now();
         let at = |milliseconds: u64| start + Duration::from_millis(milliseconds);
         let mut hiding = None;
-        uncover(&mut hiding, true, false, false, None, start);
+        uncover(&mut hiding, true, false, false, false, None, start);
         let mut current = hiding.unwrap();
         assert!(!current.touched(true, at(10)));
         assert!(current.touched(false, at(10)));

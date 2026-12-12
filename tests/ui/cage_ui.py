@@ -24,6 +24,8 @@ STATE = {
     "browser": {"connected": False, "page": None},
 }
 
+HOLD_MS = 50
+VM_MARGIN_MS = 30
 failures = []
 
 
@@ -167,20 +169,24 @@ def sleep_and_wake(agent, alive, browser_log, ui_log, sleep, clock, screen, surf
     removed_before = log_count(ui_log, "surface removed")
     fading = "the clock" if surface == "clock" else "black"
     fades_before = log_count(ui_log, f"fades {fading} (woken by the agent)")
-    woken = time.monotonic_ns()
-    agent.send("dashboard", display={"sleep": "none"}, clock=clock)
-    check(wait(screen_is(alive, "dashboard"), 5), f"sleep none after {label} shows the dashboard")
-    check(agent.screen_reported("dashboard"), f"sleep none after {label} reports the dashboard")
 
     def removed():
         return log_count(ui_log, "surface removed") > removed_before
 
-    check(wait(lambda: log_count(ui_log, f"fades {fading} (woken by the agent)") > fades_before, 1), f"the hide after {label} fades {fading}")
+    woken = time.monotonic_ns()
+    agent.send("dashboard", display={"sleep": "none"}, clock=clock)
     time.sleep(max(0, woken / 1e9 + 0.8 - time.monotonic()))
-    check(not removed(), f"the clear surface stays for the touch guard after {label}")
+    sampled = (time.monotonic_ns() - woken) // 1_000_000
+    stayed = not removed()
+    check(wait(screen_is(alive, "dashboard"), 5), f"sleep none after {label} shows the dashboard")
+    check(agent.screen_reported("dashboard"), f"sleep none after {label} reports the dashboard")
+    check(wait(lambda: log_count(ui_log, f"fades {fading} (woken by the agent)") > fades_before, 1), f"the hide after {label} fades {fading}")
+    check(stayed, f"the clear surface stays for the touch guard after {label} (looked {sampled} ms after the wake)")
     check(wait(removed, 5), f"sleep none after {label} removes the surface")
-    early = frames_between(browser_log, woken, woken + 180_000_000)
-    check(early > 0, f"the browser draws below the uncovered surface before it is removed after {label} ({early} frames in 180 ms)")
+    first = next((at for at in browser_frames(browser_log) if at >= woken), None)
+    late = None if first is None else (first - woken) / 1e6
+    check(late is not None and late <= HOLD_MS + VM_MARGIN_MS,
+          f"the browser's first frame after {label} lands during the hold ({'none' if late is None else f'{late:.1f} ms'} after the wake, at most {HOLD_MS} ms hold + {VM_MARGIN_MS} ms VM margin)")
     time.sleep(0.5)
     after = time.monotonic_ns()
     time.sleep(1)
