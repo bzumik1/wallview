@@ -5,7 +5,7 @@ pub mod outcome;
 use std::fs::{self, File};
 use std::io::Read;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +26,7 @@ const TOOL_LIMIT: Duration = Duration::from_secs(10);
 const SET_PRIMARY_LIMIT: Duration = Duration::from_secs(300);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 const RESTART_DELAY: Duration = Duration::from_secs(3);
+const RESTART_GRACE: Duration = Duration::from_secs(120);
 const REBOOT_HOLD_SECONDS: &str = "900";
 const VERIFY_INTERVAL: Duration = Duration::from_secs(10);
 const WAIT_INTERVAL: Duration = Duration::from_secs(60);
@@ -261,6 +262,8 @@ struct Shared {
     wake: Condvar,
     store: Mutex<()>,
     changes: AtomicU64,
+    changing: AtomicBool,
+    restarted: Mutex<Option<Instant>>,
 }
 
 struct Job {
@@ -295,8 +298,27 @@ impl Update {
                 wake: Condvar::new(),
                 store: Mutex::new(()),
                 changes: AtomicU64::new(0),
+                changing: AtomicBool::new(false),
+                restarted: Mutex::new(None),
             }),
         }
+    }
+
+    pub fn changing_os(&self) -> bool {
+        self.shared.changing.load(Ordering::SeqCst) || self.restart_pending() || install::rauc_busy() == Some(true)
+    }
+
+    fn restart_pending(&self) -> bool {
+        self.shared.restarted.lock().unwrap().is_some_and(|since| since.elapsed() < RESTART_GRACE)
+    }
+
+    #[cfg(test)]
+    pub fn set_changing(&self, changing: bool) {
+        self.shared.changing.store(changing, Ordering::SeqCst);
+    }
+
+    fn finish_change(&self) {
+        self.shared.changing.store(false, Ordering::SeqCst);
     }
 
     pub fn changes(&self) -> u64 {
@@ -429,13 +451,19 @@ impl Update {
             return;
         };
         let update = self.clone();
-        thread::spawn(move || update.install_offer(offer, hold, channel, source));
+        thread::spawn(move || {
+            update.install_offer(offer, hold, channel, source);
+            update.finish_change();
+        });
     }
 
     pub fn previous_version(&self) {
         if self.begin(Live::new(Phase::Installing, "", "checking whether the previous version can be started", None), |_| ()).is_some() {
             let update = self.clone();
-            thread::spawn(move || update.switch_back());
+            thread::spawn(move || {
+                update.switch_back();
+                update.finish_change();
+            });
         }
     }
 
@@ -446,6 +474,14 @@ impl Update {
             return None;
         }
         state.busy = true;
+        self.shared.changing.store(true, Ordering::SeqCst);
+        drop(state);
+        if crate::radio::flashing() {
+            self.conclude(refused("", "the radio is being flashed; try again when Radio status says it has finished"));
+            self.finish_change();
+            return None;
+        }
+        let mut state = self.shared.state.lock().unwrap();
         state.live = Some(live);
         let taken = take(&state);
         drop(state);
@@ -559,7 +595,9 @@ impl Update {
         thread::sleep(RESTART_DELAY);
         command::run("wallview-log", &["shutdown", "--by", "update", reason], SHUTDOWN_LIMIT);
         let restarted = Command::new("reboot").status().is_ok_and(|status| status.success());
-        if !restarted {
+        if restarted {
+            *self.shared.restarted.lock().unwrap() = Some(Instant::now());
+        } else {
             crate::log_warning!("update: the restart failed");
         }
         let mut state = self.shared.state.lock().unwrap();
