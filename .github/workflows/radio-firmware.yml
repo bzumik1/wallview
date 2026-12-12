@@ -56,36 +56,41 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ env.BUILDER_REPO }}
-          ref: ${{ env.BUILDER_REF }}
-          path: builder
-          persist-credentials: false
-      - name: Add WallView manifests
+      - name: Fetch the builder
         run: |
-          mkdir -p builder/manifests/wallview
-          cp radio-firmware/manifests/*.yaml builder/manifests/wallview/
+          builder=$RUNNER_TEMP/builder
+          git init -q "$builder"
+          git -C "$builder" fetch -q --depth 1 "https://github.com/$BUILDER_REPO" "$BUILDER_REF"
+          git -C "$builder" checkout -q FETCH_HEAD
+          mkdir -p "$builder/manifests/wallview" "$builder/artifacts"
+          cp radio-firmware/manifests/*.yaml "$builder/manifests/wallview/"
       - name: Revoke the write token on branch builds
         if: needs.draft.outputs.tag == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X DELETE installation/token
       - name: Build the builder image
-        run: docker build --tag silabs-firmware-builder:local builder
+        run: docker build --tag silabs-firmware-builder:local "$RUNNER_TEMP/builder"
       - name: Build ${{ matrix.manifest }}
         run: |
-          mkdir -p builder/artifacts
-          docker run --rm -v "$PWD/builder:/repo" silabs-firmware-builder:local \
+          docker run --rm -v "$RUNNER_TEMP/builder:/repo" silabs-firmware-builder:local \
             --manifest manifests/wallview/${{ matrix.manifest }}.yaml \
             --output gbl \
             --output-dir artifacts
-          ls -l builder/artifacts
-          sha256sum builder/artifacts/*
+      - name: Check the build output
+        run: |
+          artifacts=$RUNNER_TEMP/builder/artifacts
+          [ ! -L "$artifacts" ]
+          [ -d "$artifacts" ]
+          [ -z "$(find "$artifacts" -name '*.gbl' \( ! -type f -o -name '*#*' \) -print)" ]
+          cd "$artifacts"
+          ls -l
+          sha256sum -- *.gbl
       - name: Upload to the draft release
         if: needs.draft.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.draft.outputs.tag }}
-        run: gh release upload "$TAG" builder/artifacts/*.gbl --clobber
+        working-directory: ${{ runner.temp }}/builder/artifacts
+        run: gh release upload "$TAG" ./*.gbl --clobber
