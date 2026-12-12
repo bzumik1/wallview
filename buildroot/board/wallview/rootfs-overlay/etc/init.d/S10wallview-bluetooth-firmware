@@ -319,7 +319,10 @@ provide() {
 
 start() {
 	mkdir -p "$RUN"
-	(set -C; echo pending > "$STATE") 2>/dev/null || return 0
+	(set -C; echo pending > "$STATE") 2>/dev/null || {
+		[ -e "$STATE" ] || log "cannot write $STATE"
+		return 0
+	}
 	if [ "$BACKGROUND" = yes ]; then
 		provide < /dev/null > /dev/null 2>&1 &
 	else

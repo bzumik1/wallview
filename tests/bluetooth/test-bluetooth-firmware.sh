@@ -142,8 +142,16 @@ with_command() {
 
 used() {
 	[ -e "$WORK/bin/$1.used" ] && return 0
-	echo "SKIP [$CURRENT] $SHELL_UNDER_TEST runs its own $1, not the test's"
+	if [ -n "$TEST_BUSYBOX" ]; then
+		echo "SKIP [$CURRENT] $SHELL_UNDER_TEST runs its own $1, not the test's"
+	else
+		fail "the test's $1 was not used"
+	fi
 	return 1
+}
+
+uptime_ms() {
+	awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime
 }
 
 start_with_commands() {
@@ -549,6 +557,39 @@ reprobed || fail "not probed again"
 installed_from_vendor || fail "not installed"
 stored || fail "no valid copy in /data"
 [ "$(state)" = "$WALLVIEW_BTFW_STORE" ] || fail "state $(state)"
+teardown
+
+setup "a slow vendor mount does not hold up the start"
+vendor_files
+vendor_image
+export WALLVIEW_BTFW_BACKGROUND=yes
+with_command mount "sleep 3
+exec \"$(command -v mount)\" \"\$@\""
+before=$(uptime_ms)
+start_with_commands
+took=$(($(uptime_ms) - before))
+[ "$(state)" = pending ] || fail "state $(state) right after the start"
+[ "$took" -lt 1500 ] || fail "the start took $took ms"
+polls=0
+until { [ "$(state)" != pending ] && logged "probed again"; } || [ "$polls" -ge 300 ]; do
+	sleep 0.1
+	polls=$((polls + 1))
+done
+if used mount; then
+	installed_from_vendor || fail "not installed"
+	[ "$(state)" = "$WALLVIEW_BTFW_STORE" ] || fail "state $(state)"
+fi
+teardown
+
+setup "a state file that cannot be written is logged and nothing runs"
+vendor_files
+vendor_image
+mount -t tmpfs -o ro tmpfs "$WORK/run"
+start
+umount "$WORK/run"
+logged "cannot write $WORK/run/bluetooth-firmware" || fail "not logged"
+nothing_installed || fail "installed"
+not_reprobed || fail "probed"
 teardown
 
 setup "a start in the same boot while the background job runs does nothing"
