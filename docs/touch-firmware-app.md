@@ -1151,14 +1151,18 @@ takes 30 cycles to `rom_timer_load` again (V-t2 loaded them right after the firs
 broke G-BOOT-4's "nothing runs before `rom_timer_load` that the vendor does not run there"). This is safe because IRQ3
 needs a conversion, and the first conversion starts in the ROM scan code of frame 1, after `rom_frame_start`;
 `test_accept.BootOrder` checks it in every scenario of `wait_scenarios` and `quiet_scenarios` at `word` N = 0, N = 2 b1
-p1 and `uniform` ws 1.0: `mode_loop` is entered before the first exception 19 entry, and r8-r10 hold the constants
-there (first entry at about 28.9 ms, about 21700 cycles after the load). N = 0: asleep 20,
-rewind 24, elsewhere 23 cycles in `test_irq3_afe` (V-s 24, 27, 27; V-t2 rewind 25). The exposure of exception 19 has two values, one per
-path (`driver`, 500 ms): 5/7 at N = 0, 9/13 at `word` N = 1 b1 p1 and 13/19 at N = 2 (V-s 8/9, 13/15, 18/21); the lower
-value equals the vendor's 5/9/13, the higher one is above it. Jakub's grant allows that only with no lost wake-up and
-no corner in which the handler is longer than the vendor's, so `Exposure` pins the values and checks the limit for
-exceptions 17 and 20 only. No handler of ours returns through a `pop` in flash any more, so no returning word is
-fetched again in a run of our image.
+p1 and `uniform` ws 1.0 over 150 ms: `mode_loop` is entered before the first exception 19 entry, and r8-r10 hold the
+constants at every exception 19 entry (`idle`, N = 0: loaded at 28.04 ms, first entry at 28.94 ms, 21677 cycles later).
+Open [I] for the ROM reviewer: between `rom_nvic_init` enabling IRQ 3 and the load (about 15 cycles at N = 0) r8-r10
+are not yet set (Cortex-M0 high registers are UNKNOWN after reset), so the order is safe only if no AFE interrupt can be
+pending there, also after a warm or watchdog reset; the simulator shows none, but its AFE model starts no conversion
+before the scan. V-t2 had no such window; loading before `rom_nvic_init` would delay it and break the G-BOOT-4 gate.
+N = 0: asleep 20, rewind 24, elsewhere 23 cycles in `test_irq3_afe` (V-s 24, 27, 27; V-t2 rewind 25). The exposure
+of exception 19 has two values, one per path (`driver`, 500 ms): 5/7 at N = 0, 9/13 at `word` N = 1 b1 p1 and 13/19 at
+N = 2 (V-s 8/9, 13/15, 18/21); the lower value equals the vendor's 5/9/13, the higher one is above it. Jakub's grant
+allows that only with no lost wake-up and no corner in which the handler is longer than the vendor's, so `Exposure` pins
+the values and checks the limit for exceptions 17 and 20 only. No handler of ours returns through a `pop` in flash any
+more, so no returning word is fetched again in a run of our image.
 
 Reserved registers. Apple clang has no `-ffixed-r8`, so the build decodes every `.text` section and fails on any
 instruction outside `.text.reset_handler` that writes r8, r9 or r10 (`isa.py` `writes_reserved`; `mov r8, r8`, the

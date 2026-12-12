@@ -1305,7 +1305,7 @@ class BootOrder(unittest.TestCase):
     CORNERS = (accept.BASE_CORNER, "word N=2 b=1 p=1", "uniform ws=1.0")
     HORIZON_MS = 150
 
-    def test_the_first_afe_interrupt_of_every_boot_comes_after_the_reset_loads_its_constants(self):
+    def test_every_afe_interrupt_of_every_boot_comes_after_the_reset_loads_its_constants_and_sees_them(self):
         import tempfile
         from pathlib import Path
         import rom
@@ -1327,16 +1327,17 @@ class BootOrder(unittest.TestCase):
                             seen.setdefault("loaded", c.now())
 
                     def on_event(event, t, data):
-                        if event == "exception" and data["exc"] == 19 and "irq3" not in seen:
-                            seen["irq3"] = t, [chip.mu.reg_read(r) for r in (UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10)]
+                        if event == "exception" and data["exc"] == 19:
+                            seen.setdefault("irq3", []).append(
+                                (t, [chip.mu.reg_read(r) for r in (UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10)]))
                     chip.add_call_watch(loaded_at, Loaded())
                     chip.listen(on_event)
                     if driver:
                         sim.host.start("driver", mainline_driver)
                     sim.run_ms(self.HORIZON_MS)
                     self.assertIn("irq3", seen, (corner, name))
-                    self.assertLess(seen["loaded"], seen["irq3"][0], (corner, name))
-                    self.assertEqual(seen["irq3"][1], constants, (corner, name))
+                    self.assertLess(seen["loaded"], seen["irq3"][0][0], (corner, name))
+                    self.assertEqual({tuple(values) for _, values in seen["irq3"]}, {tuple(constants)}, (corner, name))
 
 
 if __name__ == "__main__":
