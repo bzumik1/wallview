@@ -1082,6 +1082,7 @@ pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
     if command.key == SCREENSAVER {
         let mode = screensaver::Mode::from_label(&command.state).ok_or("an unknown screensaver option");
         change_screensaver(device, keyed, mode.map(Change::Mode));
+        return;
     }
     if command.key == RADIO_MODE {
         if let Some(mode) = Mode::from_label(&command.state) {
@@ -1122,6 +1123,7 @@ pub fn handle_switch(device: &Device, data: &[u8], keyed: bool) {
     };
     if command.key == WAKE_ON_PRESENCE {
         change_screensaver(device, keyed, Ok(Change::WakeOnPresence(command.state)));
+        return;
     }
     if let Some(setting) = switch_setting(command.key, command.state) {
         settings::apply(device, setting, Phase::Set);

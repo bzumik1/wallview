@@ -208,7 +208,7 @@ impl Device {
             write_backlight(true);
             std::thread::sleep(std::time::Duration::from_millis(400));
         }
-        write_backlight(self.screensaver.sleep().lit());
+        self.screensaver.enforce_backlight(self);
     }
 
     pub fn restart_kiosk(&self) {
