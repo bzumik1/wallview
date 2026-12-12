@@ -906,16 +906,18 @@ fn bridge(radio: &Radio, kind: BridgeKind, node_name: &str, friendly_name: &str,
     };
     let mut session: Option<Session> = None;
     let mut refused_logged: Vec<std::net::IpAddr> = Vec::new();
+    let close = |finished: Session| {
+        let uploaded = finished.saw_upload();
+        finished.stop(&serial);
+        crate::log_info!("radio: Zigbee host disconnected");
+        if kind == BridgeKind::Recovery || uploaded {
+            radio.request_probe(uploaded);
+        }
+    };
     let reap = |session: &mut Option<Session>, refused_logged: &mut Vec<std::net::IpAddr>| {
         if session.as_ref().is_some_and(Session::finished) {
-            let finished = session.take().unwrap();
-            let uploaded = finished.saw_upload();
-            finished.stop(&serial);
+            close(session.take().unwrap());
             refused_logged.clear();
-            crate::log_info!("radio: Zigbee host disconnected");
-            if kind == BridgeKind::Recovery || uploaded {
-                radio.request_probe(uploaded);
-            }
         }
     };
 
@@ -955,7 +957,7 @@ fn bridge(radio: &Radio, kind: BridgeKind, node_name: &str, friendly_name: &str,
         }
     }
     if let Some(session) = session {
-        session.stop(&serial);
+        close(session);
     }
     Ok(())
 }
