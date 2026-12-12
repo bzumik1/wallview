@@ -2829,7 +2829,8 @@ class PathTrace:
             self.reads0 += 1
             if self.reads0 == self.ack:
                 uc.mem_write(REPORT_RAM, bytes([ACK]))
-        self.events.append((self.target.chip.now(), kind, address, size, value & (1 << 8 * size) - 1))
+        masked = None if value is None else value & (1 << 8 * size) - 1
+        self.events.append((self.target.chip.now(), kind, address, size, masked))
 
     def run(self, name, setup, ack=None):
         t = self.target
