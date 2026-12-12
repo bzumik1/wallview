@@ -196,6 +196,7 @@ pub struct Saver {
     near: Option<bool>,
     presence_ignored: bool,
     not_near_since: Option<Instant>,
+    black_next: bool,
 }
 
 fn asleep(mode: Mode, clock: bool) -> Sleep {
@@ -208,7 +209,7 @@ fn asleep(mode: Mode, clock: bool) -> Sleep {
 
 impl Saver {
     pub fn new(sleep: Sleep, now: Instant) -> Saver {
-        Saver { sleep, idle_since: now, near: None, presence_ignored: false, not_near_since: None }
+        Saver { sleep, idle_since: now, near: None, presence_ignored: false, not_near_since: None, black_next: false }
     }
 
     pub fn sleep(&self) -> Sleep {
@@ -222,9 +223,25 @@ impl Saver {
     }
 
     pub fn wake(&mut self, now: Instant) {
+        self.black_next |= self.sleep == Sleep::Off;
         self.sleep = Sleep::None;
         self.idle_since = now;
         self.presence_ignored = false;
+    }
+
+    pub fn turn_on(&mut self, now: Instant) {
+        self.wake(now);
+        self.black_next = false;
+    }
+
+    pub fn touch_down(&mut self, ui: bool, now: Instant) {
+        if ui || self.sleep != Sleep::Off {
+            self.wake(now);
+        }
+    }
+
+    pub fn forget_black_next(&mut self) {
+        self.black_next = false;
     }
 
     pub fn black_after_a_restart(&mut self) {
@@ -239,7 +256,7 @@ impl Saver {
         self.not_near_since = (self.near == Some(false)).then_some(now);
     }
 
-    pub fn presence(&mut self, near: Option<bool>, settings: &Settings, now: Instant) {
+    pub fn presence(&mut self, near: Option<bool>, settings: &Settings, ui: bool, now: Instant) {
         let rising = near == Some(true) && self.near != Some(true);
         self.near = near;
         if near == Some(false) {
@@ -253,7 +270,7 @@ impl Saver {
         if !settings.wake_on_presence {
             return;
         }
-        if rising && self.sleep != Sleep::None && !self.presence_ignored {
+        if rising && self.sleep != Sleep::None && !self.presence_ignored && (ui || self.sleep != Sleep::Off) {
             self.wake(now);
         }
         if near == Some(true) {
@@ -269,7 +286,7 @@ impl Saver {
                 if resting {
                     self.idle_since = now;
                 } else if now.duration_since(self.idle_since) >= settings.delay() {
-                    self.sleep = asleep(settings.mode, situation.clock);
+                    self.sleep = if self.black_next { Sleep::Black } else { asleep(settings.mode, situation.clock) };
                 }
             }
             Sleep::Clock | Sleep::Black => match (self.sleep, asleep(settings.mode, situation.clock)) {
@@ -361,9 +378,12 @@ impl Core {
         }
     }
 
-    fn tick(&mut self, near: Option<bool>, clock_known: bool, now: Instant) {
+    fn tick(&mut self, near: Option<bool>, clock_known: bool, dark: Option<bool>, now: Instant) {
         let settings = self.settings;
-        self.saver.presence(near, &settings, now);
+        if dark == Some(false) {
+            self.saver.forget_black_next();
+        }
+        self.saver.presence(near, &settings, self.screens.connected(), now);
         let situation = Situation { ui: self.screens.connected(), held: self.screens.held(), clock: clock_known && self.screens.present(now) };
         self.saver.tick(&settings, situation, now);
     }
@@ -476,7 +496,7 @@ impl Screensaver {
         }
     }
 
-    fn resume_after_the_clock(&self, device: &Device) {
+    pub fn resume_after_the_clock(&self, device: &Device) {
         let Some(duty) = device.brightness_control.take_wake_duty() else {
             return;
         };
@@ -502,6 +522,9 @@ impl Screensaver {
         let settings = core.settings.with(change);
         if settings == core.settings {
             return;
+        }
+        if settings.mode != core.settings.mode {
+            core.saver.forget_black_next();
         }
         core.settings = settings;
         drop(core);
@@ -531,11 +554,18 @@ impl Screensaver {
     }
 
     pub fn touch_down(&self, device: &Device) {
-        self.change(device, |core, now| core.saver.wake(now));
+        self.change(device, |core, now| {
+            let ui = core.screens.connected();
+            core.saver.touch_down(ui, now)
+        });
     }
 
     pub fn identify(&self, device: &Device) {
-        self.touch_down(device);
+        self.change(device, |core, now| core.saver.wake(now));
+    }
+
+    pub fn turn_on(&self, device: &Device) {
+        self.change_and_enforce(device, |core, now| core.saver.turn_on(now), true);
     }
 
     pub fn enforce_backlight(&self, device: &Device) {
@@ -566,8 +596,13 @@ impl Screensaver {
         }
     }
 
-    fn tick(&self, device: &Device, near: Option<bool>, clock_known: bool) {
-        self.change(device, |core, now| core.tick(near, clock_known, now));
+    fn tick(&self, device: &Device, near: Option<bool>, clock_known: bool, dark: Option<bool>) {
+        self.change(device, |core, now| core.tick(near, clock_known, dark, now));
+        let core = self.lock();
+        if !core.saver.sleep().lit() && device.backlight_on() {
+            crate::log_notice!("screensaver: the backlight came on during sleep {}, turning it off", core.saver.sleep().key());
+            device.set_backlight(false);
+        }
     }
 }
 
@@ -666,7 +701,6 @@ pub fn run(device: Device) {
     if let Err(error) = thread::Builder::new().name("touch-activity".into()).spawn(move || watch_touches(touch_device)) {
         crate::log_warning!("screensaver: cannot start a thread: {error}");
     }
-    device.screensaver.resume_after_the_clock(&device);
     let mut clock_known: Option<(Instant, bool)> = None;
     loop {
         let now = Instant::now();
@@ -675,7 +709,7 @@ pub fn run(device: Device) {
             device.screensaver.store_if_unsaved();
         }
         let known = clock_known.is_some_and(|(_, known)| known);
-        device.screensaver.tick(&device, device.presence.near(), known);
+        device.screensaver.tick(&device, device.presence.near(), known, device.dark_room.get());
         thread::sleep(TICK);
     }
 }
@@ -697,7 +731,7 @@ mod tests {
     fn sleeping(mode: Mode) -> (Saver, Instant) {
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
-        saver.presence(Some(false), &settings(mode), start);
+        saver.presence(Some(false), &settings(mode), true, start);
         saver.tick(&settings(mode), AWAKE, seconds(start, 120));
         (saver, seconds(start, 120))
     }
@@ -877,15 +911,15 @@ mod tests {
         let start = Instant::now();
         let mut core = Core { settings: settings(Mode::Clock), saver: Saver::new(Sleep::None, start), screens: Screens::default() };
         core.show(1, "dashboard", start);
-        core.tick(Some(false), true, seconds(start, 120));
+        core.tick(Some(false), true, None, seconds(start, 120));
         assert_eq!(core.saver.sleep(), Sleep::Clock);
         core.screens.left(1, seconds(start, 200));
-        core.tick(Some(false), true, start + Duration::from_millis(209_900));
+        core.tick(Some(false), true, None, start + Duration::from_millis(209_900));
         assert_eq!(core.saver.sleep(), Sleep::Clock);
-        core.tick(Some(false), true, seconds(start, 210));
+        core.tick(Some(false), true, None, seconds(start, 210));
         assert_eq!(core.saver.sleep(), Sleep::Black);
         core.show(2, "dashboard", seconds(start, 211));
-        core.tick(Some(false), true, seconds(start, 212));
+        core.tick(Some(false), true, None, seconds(start, 212));
         assert_eq!(core.saver.sleep(), Sleep::Black);
     }
 
@@ -895,7 +929,7 @@ mod tests {
             let start = Instant::now();
             let mut core = Core { settings: settings(Mode::Clock), saver: Saver::new(Sleep::None, start), screens: Screens::default() };
             core.show(1, "dashboard", start);
-            core.tick(Some(false), true, seconds(start, 120));
+            core.tick(Some(false), true, None, seconds(start, 120));
             core.show(1, screen, seconds(start, 121));
             assert_eq!(core.saver.sleep(), sleep, "{screen}");
         }
@@ -908,6 +942,58 @@ mod tests {
         assert_eq!(screen_shown(Sleep::Clock, Some("dashboard")), Some("screensaver"));
         assert_eq!(screen_shown(Sleep::Black, None), Some("screensaver"));
         assert_eq!(screen_shown(Sleep::Off, Some("dashboard")), Some("display off"));
+    }
+
+    #[test]
+    fn without_a_ui_neither_a_touch_nor_presence_wakes_a_display_turned_off() {
+        let wake = Settings::default();
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.presence(Some(false), &wake, false, start);
+        saver.display_off(start);
+        saver.touch_down(false, seconds(start, 1));
+        saver.presence(Some(false), &wake, false, seconds(start, 7));
+        saver.presence(Some(true), &wake, false, seconds(start, 8));
+        assert_eq!(saver.sleep(), Sleep::Off);
+        saver.touch_down(true, seconds(start, 9));
+        assert_eq!(saver.sleep(), Sleep::None);
+        let (mut black, now) = sleeping(Mode::Black);
+        black.touch_down(false, now);
+        assert_eq!(black.sleep(), Sleep::None);
+    }
+
+    #[test]
+    fn after_a_wake_from_off_the_next_sleep_is_black_until_a_turn_on() {
+        let clock = Settings::default();
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.display_off(start);
+        saver.touch_down(true, seconds(start, 1));
+        saver.tick(&clock, AWAKE, seconds(start, 121));
+        assert_eq!(saver.sleep(), Sleep::Black);
+        saver.touch_down(true, seconds(start, 122));
+        saver.tick(&clock, AWAKE, seconds(start, 242));
+        assert_eq!(saver.sleep(), Sleep::Black);
+        saver.turn_on(seconds(start, 243));
+        saver.tick(&clock, AWAKE, seconds(start, 363));
+        assert_eq!(saver.sleep(), Sleep::Clock);
+        saver.display_off(seconds(start, 364));
+        saver.turn_on(seconds(start, 365));
+        saver.tick(&clock, AWAKE, seconds(start, 485));
+        assert_eq!(saver.sleep(), Sleep::Clock);
+    }
+
+    #[test]
+    fn a_room_no_longer_dark_or_a_new_mode_forgets_the_black_after_off() {
+        let start = Instant::now();
+        for (dark, mode, sleep) in [(Some(true), Mode::Clock, Sleep::Black), (None, Mode::Clock, Sleep::Black), (Some(false), Mode::Clock, Sleep::Clock)] {
+            let mut core = Core { settings: settings(mode), saver: Saver::new(Sleep::None, start), screens: Screens::default() };
+            core.screens.shown(1, "dashboard");
+            core.saver.display_off(start);
+            core.saver.touch_down(true, start);
+            core.tick(Some(false), true, dark, seconds(start, 121));
+            assert_eq!(core.saver.sleep(), sleep, "{dark:?}");
+        }
     }
 
     #[test]
@@ -1014,13 +1100,13 @@ mod tests {
     fn presence_near_wakes_on_its_rising_edge_and_holds_the_timer() {
         let (mut saver, now) = sleeping(Mode::Clock);
         let wake = Settings::default();
-        saver.presence(Some(false), &wake, now);
+        saver.presence(Some(false), &wake, true, now);
         assert_eq!(saver.sleep(), Sleep::Clock);
-        saver.presence(Some(true), &wake, now);
+        saver.presence(Some(true), &wake, true, now);
         assert_eq!(saver.sleep(), Sleep::None);
         saver.tick(&wake, AWAKE, now + Duration::from_secs(1000));
         assert_eq!(saver.sleep(), Sleep::None);
-        saver.presence(Some(false), &wake, now + Duration::from_secs(1000));
+        saver.presence(Some(false), &wake, true, now + Duration::from_secs(1000));
         saver.tick(&wake, AWAKE, now + Duration::from_secs(1119));
         assert_eq!(saver.sleep(), Sleep::None);
         saver.tick(&wake, AWAKE, now + Duration::from_secs(1120));
@@ -1032,16 +1118,16 @@ mod tests {
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
         let wake = Settings::default();
-        saver.presence(Some(true), &wake, start);
+        saver.presence(Some(true), &wake, true, start);
         saver.display_off(start);
-        saver.presence(Some(true), &wake, seconds(start, 10));
+        saver.presence(Some(true), &wake, true, seconds(start, 10));
         assert_eq!(saver.sleep(), Sleep::Off);
-        saver.presence(None, &wake, seconds(start, 11));
+        saver.presence(None, &wake, true, seconds(start, 11));
         saver.tick(&wake, AWAKE, seconds(start, 200));
         assert_eq!(saver.sleep(), Sleep::Off);
-        saver.presence(Some(false), &wake, seconds(start, 201));
-        saver.presence(Some(false), &wake, seconds(start, 206));
-        saver.presence(Some(true), &wake, seconds(start, 207));
+        saver.presence(Some(false), &wake, true, seconds(start, 201));
+        saver.presence(Some(false), &wake, true, seconds(start, 206));
+        saver.presence(Some(true), &wake, true, seconds(start, 207));
         assert_eq!(saver.sleep(), Sleep::None);
     }
 
@@ -1049,11 +1135,11 @@ mod tests {
     fn without_wake_on_presence_presence_neither_wakes_nor_holds() {
         let quiet = Settings { wake_on_presence: false, ..Settings::default() };
         let (mut saver, now) = sleeping(Mode::Clock);
-        saver.presence(Some(true), &quiet, now);
+        saver.presence(Some(true), &quiet, true, now);
         assert_eq!(saver.sleep(), Sleep::Clock);
         let start = Instant::now();
         let mut awake = Saver::new(Sleep::None, start);
-        awake.presence(Some(true), &quiet, start);
+        awake.presence(Some(true), &quiet, true, start);
         awake.tick(&quiet, AWAKE, seconds(start, 120));
         assert_eq!(awake.sleep(), Sleep::Clock);
     }
@@ -1063,19 +1149,19 @@ mod tests {
         let wake = Settings::default();
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
-        saver.presence(Some(true), &wake, start);
+        saver.presence(Some(true), &wake, true, start);
         saver.display_off(start);
-        saver.presence(Some(false), &wake, seconds(start, 1));
-        saver.presence(Some(true), &wake, seconds(start, 3));
+        saver.presence(Some(false), &wake, true, seconds(start, 1));
+        saver.presence(Some(true), &wake, true, seconds(start, 3));
         assert_eq!(saver.sleep(), Sleep::Off);
-        saver.presence(Some(false), &wake, seconds(start, 4));
-        saver.presence(Some(false), &wake, start + Duration::from_millis(8_900));
-        saver.presence(Some(true), &wake, seconds(start, 9));
+        saver.presence(Some(false), &wake, true, seconds(start, 4));
+        saver.presence(Some(false), &wake, true, start + Duration::from_millis(8_900));
+        saver.presence(Some(true), &wake, true, seconds(start, 9));
         assert_eq!(saver.sleep(), Sleep::Off);
-        saver.presence(Some(false), &wake, seconds(start, 10));
-        saver.presence(Some(false), &wake, seconds(start, 15));
+        saver.presence(Some(false), &wake, true, seconds(start, 10));
+        saver.presence(Some(false), &wake, true, seconds(start, 15));
         assert_eq!(saver.sleep(), Sleep::Off);
-        saver.presence(Some(true), &wake, seconds(start, 16));
+        saver.presence(Some(true), &wake, true, seconds(start, 16));
         assert_eq!(saver.sleep(), Sleep::None);
     }
 
@@ -1084,14 +1170,14 @@ mod tests {
         let wake = Settings::default();
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
-        saver.presence(Some(false), &wake, start);
+        saver.presence(Some(false), &wake, true, start);
         saver.display_off(seconds(start, 60));
-        saver.presence(Some(false), &wake, seconds(start, 64));
-        saver.presence(Some(true), &wake, seconds(start, 64));
+        saver.presence(Some(false), &wake, true, seconds(start, 64));
+        saver.presence(Some(true), &wake, true, seconds(start, 64));
         assert_eq!(saver.sleep(), Sleep::Off);
-        saver.presence(Some(false), &wake, seconds(start, 65));
-        saver.presence(Some(false), &wake, seconds(start, 70));
-        saver.presence(Some(true), &wake, seconds(start, 70));
+        saver.presence(Some(false), &wake, true, seconds(start, 65));
+        saver.presence(Some(false), &wake, true, seconds(start, 70));
+        saver.presence(Some(true), &wake, true, seconds(start, 70));
         assert_eq!(saver.sleep(), Sleep::None);
     }
 
@@ -1101,10 +1187,10 @@ mod tests {
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
         saver.display_off(start);
-        saver.presence(Some(false), &wake, seconds(start, 1));
-        saver.presence(None, &wake, seconds(start, 4));
-        saver.presence(Some(false), &wake, seconds(start, 5));
-        saver.presence(Some(true), &wake, seconds(start, 7));
+        saver.presence(Some(false), &wake, true, seconds(start, 1));
+        saver.presence(None, &wake, true, seconds(start, 4));
+        saver.presence(Some(false), &wake, true, seconds(start, 5));
+        saver.presence(Some(true), &wake, true, seconds(start, 7));
         assert_eq!(saver.sleep(), Sleep::Off);
     }
 
@@ -1113,13 +1199,13 @@ mod tests {
         let wake = Settings::default();
         let start = Instant::now();
         let mut saver = Saver::new(Sleep::None, start);
-        saver.presence(Some(false), &wake, start);
+        saver.presence(Some(false), &wake, true, start);
         saver.display_off(start);
-        saver.presence(Some(true), &wake, start + Duration::from_millis(100));
+        saver.presence(Some(true), &wake, true, start + Duration::from_millis(100));
         assert_eq!(saver.sleep(), Sleep::Off);
-        saver.presence(Some(false), &wake, seconds(start, 2));
-        saver.presence(Some(false), &wake, seconds(start, 7));
-        saver.presence(Some(true), &wake, seconds(start, 8));
+        saver.presence(Some(false), &wake, true, seconds(start, 2));
+        saver.presence(Some(false), &wake, true, seconds(start, 7));
+        saver.presence(Some(true), &wake, true, seconds(start, 8));
         assert_eq!(saver.sleep(), Sleep::None);
     }
 
