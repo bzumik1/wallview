@@ -19,7 +19,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 
 ## OS and boot
 
-- [WallView OS](wallview-os.md): eMMC layout, boot flow, health supervisor, root file system, logs, `/data` and `userdata`, thermal protection, DRAM rate, crash records, building a slot.
+- [WallView OS](wallview-os.md): eMMC layout, boot flow, health supervisor, root file system and its upstream version watch, logs, `/data` and `userdata`, thermal protection, DRAM rate, crash records, building a slot.
 - [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant (design of issue #76, implemented; status at the top).
 - [Writing the open boot chain](open-boot-chain-write.md): mainline TPL, SPL, TF-A and U-Boot on the dev panel: protection design, pins, the staged write S1 to S5 with its results, failure modes.
 - [Open boot chain without USB](open-boot-chain-no-usb.md): the study behind it, the `kexec` trials and the reset measurements.

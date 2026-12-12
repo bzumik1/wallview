@@ -1,0 +1,46 @@
+name: Version watch
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print what would change in the issues
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - "tools/version-watch.py"
+      - "tools/test-version-watch.py"
+      - ".github/workflows/version-watch.yml"
+
+concurrency:
+  group: version-watch-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Test the script
+        run: python3 -I tools/test-version-watch.py
+
+      - name: Compare the pins with upstream
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            set -- --dry-run --show-bodies
+          fi
+          python3 -I tools/version-watch.py --repo "$GITHUB_REPOSITORY" "$@"

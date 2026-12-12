@@ -165,6 +165,12 @@ Known cost: with `BR2_PACKAGE_MESA3D_LLVM` Mesa also builds gallivm, so `libgall
 
 The large unified WebCore sources need 2–3 GB per compiler process. With an 8 GB VM and four jobs the OOM killer stopped the build; with two jobs it crawled because of swapping. What works on a 16 GB Mac: VM memory 12 GB (`limactl edit wallview --memory 12`), 16 GB of swap files in the VM (`fallocate`, `mkswap`, `swapon`, again after every VM restart) and four jobs (`make … BR2_JLEVEL=4`; the defconfig keeps the safe value 2). The whole first build takes several hours (LLVM, Mesa, WebKit).
 
+### Upstream versions
+
+Dependabot covers only the GitHub Actions, the Rust crates, npm and pip. Everything else in the image is pinned by hand, and the weekly `Version watch` workflow (`.github/workflows/version-watch.yml`, Monday morning) compares those pins with the newest upstream releases: the kernel (point release on its LTS branch and a newer LTS branch), linux-firmware, Buildroot (point release and a newer LTS branch), `chromium` in the Debian snapshot of the Chromium root, the Simplicity SDK of the radio manifests with its EmberZNet and OpenThread versions, `silabs-firmware-builder`, U-Boot, TF-A, the PX30 files of rkbin, the Rust toolchain, the Inter font and the `okay_nabu` wake word model. For every component behind its upstream it keeps one issue open, titled `<component>: <pinned> → <newest>`, updates it when either side moves and closes it when the pin catches up. It only opens issues; nothing is upgraded, and radio images and the boot chain are notify only (used only after they are proven on the development panel).
+
+Run it locally with `python3 tools/version-watch.py --dry-run` (add component names such as `linux_kernel rkbin` to check only those, `--show-bodies` to print the issue texts, and `GH_TOKEN=$(gh auth token)` against the GitHub API rate limit); `python3 tools/test-version-watch.py` tests it offline. A manual run of the workflow is a dry run unless `dry_run` is unticked.
+
 ## Logs
 
 Design and the parts still to come: [Logging and diagnostics](logging.md).

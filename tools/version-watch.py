@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import lzma
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+USER_AGENT = "wallview-version-watch"
+BOT = "github-actions[bot]"
+MARKER = "<!-- version-watch: {} -->"
+MARKER_PATTERN = re.compile(r"<!-- version-watch: ([a-z0-9-]+) -->")
+NOTIFY_ONLY = "**Notify only.** A new {} is used only after it is proven on the development panel."
+FOOTER = "Nothing is upgraded automatically. Update the pin in a pull request and build and test it like any other change."
+
+KERNEL_ORG = "https://cdn.kernel.org/pub/linux/kernel"
+LINUX_FIRMWARE_GIT = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
+BUILDROOT_GIT = "https://gitlab.com/buildroot.org/buildroot.git"
+UBOOT_GIT = "https://source.denx.de/u-boot/u-boot.git"
+TFA_GIT = "https://github.com/TrustedFirmware-A/trusted-firmware-a.git"
+CONAN = "https://conan.silabs.net/v2/conans"
+SDK_NOTES = "https://docs.silabs.com/sisdk-release-notes/{}/sisdk-release-notes-overview/"
+RKBIN_PATHS = ("bin/rk33/px30_", "RKBOOT/PX30MINIALL.ini", "tools/boot_merger")
+
+
+@dataclass
+class Pin:
+    path: str
+    name: str
+    value: str
+
+
+@dataclass
+class Result:
+    key: str
+    name: str
+    pinned: str
+    newest: str
+    behind: bool
+    pins: list
+    links: list
+    notes: list = field(default_factory=list)
+    notify_only: str = ""
+
+    @property
+    def title(self):
+        return f"{self.name}: {self.pinned} → {self.newest}"
+
+
+@dataclass
+class Action:
+    kind: str
+    key: str
+    number: int = 0
+    title: str = ""
+    body: str = ""
+    comment: str = ""
+
+
+def numeric(version):
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def newest_matching(candidates, pattern):
+    matches = [candidate for candidate in candidates if re.fullmatch(pattern, candidate)]
+    if not matches:
+        raise LookupError(f"no upstream version matches {pattern}")
+    return max(matches, key=numeric)
+
+
+def _dpkg_order(text, index):
+    if index >= len(text):
+        return 0
+    char = text[index]
+    if char == "~":
+        return -1
+    if char.isdigit():
+        return 0
+    if char.isalpha():
+        return ord(char)
+    return ord(char) + 256
+
+
+def _dpkg_part_compare(a, b):
+    i = j = 0
+    while i < len(a) or j < len(b):
+        while (i < len(a) and not a[i].isdigit()) or (j < len(b) and not b[j].isdigit()):
+            order_a, order_b = _dpkg_order(a, i), _dpkg_order(b, j)
+            if order_a != order_b:
+                return order_a - order_b
+            i += 1
+            j += 1
+        while i < len(a) and a[i] == "0":
+            i += 1
+        while j < len(b) and b[j] == "0":
+            j += 1
+        first_difference = 0
+        while i < len(a) and a[i].isdigit() and j < len(b) and b[j].isdigit():
+            if not first_difference:
+                first_difference = ord(a[i]) - ord(b[j])
+            i += 1
+            j += 1
+        if i < len(a) and a[i].isdigit():
+            return 1
+        if j < len(b) and b[j].isdigit():
+            return -1
+        if first_difference:
+            return first_difference
+    return 0
+
+
+def debian_compare(a, b):
+    def split(version):
+        epoch, _, rest = version.partition(":") if ":" in version else ("0", "", version)
+        upstream, _, revision = rest.rpartition("-") if "-" in rest else (rest, "", "")
+        return int(epoch), upstream, revision
+
+    epoch_a, upstream_a, revision_a = split(a)
+    epoch_b, upstream_b, revision_b = split(b)
+    if epoch_a != epoch_b:
+        return epoch_a - epoch_b
+    return _dpkg_part_compare(upstream_a, upstream_b) or _dpkg_part_compare(revision_a, revision_b)
+
+
+def newest_debian(versions):
+    best = None
+    for version in versions:
+        if best is None or debian_compare(version, best) > 0:
+            best = version
+    if best is None:
+        raise LookupError("package not found")
+    return best
+
+
+def wake_word_key(tag):
+    match = re.fullmatch(r"[a-z_]+?_(\d{8})(?:\.(\d+))?", tag)
+    return (int(match.group(1)), int(match.group(2) or 0)) if match else (0, 0)
+
+
+def read(path):
+    return (ROOT / path).read_text()
+
+
+def pin_values(path, pattern, name):
+    values = re.findall(pattern, read(path), re.M)
+    if not values:
+        raise LookupError(f"{name} not found in {path}")
+    return [Pin(path, name, value) for value in values]
+
+
+def workflow_env(path, name):
+    return pin_values(path, rf'^\s+{name}:\s*"?([^"\s]+)"?\s*$', name)
+
+
+def shell_var(path, name):
+    return pin_values(path, rf"^{name}=(\S+)$", name)
+
+
+def make_var(path, name):
+    return pin_values(path, rf"^{name}\s*=\s*(\S+)$", name)
+
+
+def single(pins):
+    values = {pin.value for pin in pins}
+    if len(values) != 1:
+        raise ValueError(f"{pins[0].name} differs in {pins[0].path}: {', '.join(sorted(values))}")
+    return pins[0].value
+
+
+def oldest(pins, key=numeric):
+    return min((pin.value for pin in pins), key=key)
+
+
+def mismatch_note(pins):
+    if len({pin.value for pin in pins}) > 1:
+        return ["The pins below disagree; the oldest is shown in the title."]
+    return []
+
+
+class Upstream:
+    def __init__(self, token=""):
+        self.token = token
+
+    def get(self, url, headers=None, attempts=3):
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+        for attempt in range(attempts):
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    return response.read()
+            except urllib.error.HTTPError as error:
+                if error.code < 500 or attempt == attempts - 1:
+                    raise
+            except (urllib.error.URLError, TimeoutError):
+                if attempt == attempts - 1:
+                    raise
+            time.sleep(5 * (attempt + 1))
+
+    def text(self, url):
+        return self.get(url).decode()
+
+    def json(self, url):
+        return json.loads(self.get(url))
+
+    def github(self, path):
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return json.loads(self.get(f"https://api.github.com/{path}", headers))
+
+    def github_head(self, repo):
+        branch = self.github(f"repos/{repo}")["default_branch"]
+        return branch, self.github(f"repos/{repo}/commits/{branch}")["sha"]
+
+    def tags(self, url):
+        output = subprocess.run(
+            ["git", "ls-remote", "--tags", "--refs", url],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=True,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        ).stdout
+        return [line.split("refs/tags/", 1)[1] for line in output.splitlines() if "refs/tags/" in line]
+
+    def debian_versions(self, base, suite, package):
+        data = lzma.decompress(self.get(f"{base}/dists/{suite}/main/binary-arm64/Packages.xz")).decode()
+        prefix = f"Package: {package}\n"
+        versions = []
+        for stanza in data.split("\n\n"):
+            if stanza.startswith(prefix):
+                match = re.search(r"^Version: (\S+)$", stanza, re.M)
+                if match:
+                    versions.append(match.group(1))
+        return versions
+
+
+def linux_kernel(upstream):
+    pins = workflow_env(".github/workflows/boot-image.yml", "LINUX_VERSION")
+    pinned = single(pins)
+    branch = ".".join(pinned.split(".")[:2])
+    releases = upstream.json("https://www.kernel.org/releases.json")["releases"]
+    listed = [entry for entry in releases if entry["moniker"] in ("stable", "longterm")]
+    same = [entry for entry in listed if entry["version"] == branch or entry["version"].startswith(branch + ".")]
+    if not same:
+        raise LookupError(f"branch {branch} is not listed on kernel.org")
+    newest = max((entry["version"] for entry in same), key=numeric)
+    notes = []
+    if any(entry["iseol"] for entry in same):
+        notes.append(f"kernel.org marks {branch} as end of life.")
+    major = pinned.split(".")[0]
+    links = [
+        f"Changelog: {KERNEL_ORG}/v{major}.x/ChangeLog-{newest}",
+        "Security: https://lore.kernel.org/linux-cve-announce/",
+    ]
+    return Result("linux", "Linux kernel", pinned, newest, numeric(newest) > numeric(pinned), pins, links, notes)
+
+
+def linux_lts(upstream):
+    pins = workflow_env(".github/workflows/boot-image.yml", "LINUX_VERSION")
+    branch = ".".join(single(pins).split(".")[:2])
+    releases = upstream.json("https://www.kernel.org/releases.json")["releases"]
+    longterm = [entry for entry in releases if entry["moniker"] == "longterm" and not entry["iseol"]]
+    if not longterm:
+        raise LookupError("no longterm branch listed on kernel.org")
+    best = max(longterm, key=lambda entry: numeric(entry["version"]))
+    newest = ".".join(best["version"].split(".")[:2])
+    notes = [f"Newest release on that branch: {best['version']}. Moving to a new LTS branch means rebasing the kernel patches in `kernel/patches/`."]
+    links = ["Releases: https://www.kernel.org/category/releases.html"]
+    return Result("linux-lts", "Linux kernel LTS branch", branch, newest, numeric(newest) > numeric(branch), pins, links, notes)
+
+
+def linux_firmware(upstream):
+    workflow = ".github/workflows/boot-image.yml"
+    pins = workflow_env(workflow, "LINUX_FIRMWARE_TAG")
+    pinned = single(pins)
+    expected = single(workflow_env(workflow, "RTW8723D_FW_SHA256"))
+    newest = newest_matching(upstream.tags(LINUX_FIRMWARE_GIT), r"\d{8}")
+    behind = numeric(newest) > numeric(pinned)
+    notes = []
+    if behind:
+        blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
+        changed = hashlib.sha256(blob).hexdigest() != expected
+        notes.append(
+            "The image takes only `rtw88/rtw8723d_fw.bin` from linux-firmware; "
+            + ("it **changed** in the newest tag (update `RTW8723D_FW_SHA256` too)." if changed else "it is unchanged in the newest tag.")
+        )
+    links = [
+        f"Changes: {LINUX_FIRMWARE_GIT}/log/?h={newest}",
+        f"Wi-Fi firmware history: {LINUX_FIRMWARE_GIT}/log/rtw88/rtw8723d_fw.bin",
+    ]
+    return Result("linux-firmware", "linux-firmware", pinned, newest, behind, pins, links, notes)
+
+
+BUILDROOT_WORKFLOWS = (
+    ".github/workflows/rootfs.yml",
+    ".github/workflows/boot-image.yml",
+    ".github/workflows/bundle.yml",
+    ".github/workflows/rauc.yml",
+)
+
+
+def buildroot_pins():
+    return [pin for path in BUILDROOT_WORKFLOWS for pin in workflow_env(path, "BUILDROOT_VERSION")]
+
+
+def buildroot(upstream):
+    pins = buildroot_pins()
+    pinned = oldest(pins)
+    branch = ".".join(pinned.split(".")[:2])
+    newest = newest_matching(upstream.tags(BUILDROOT_GIT), re.escape(branch) + r"(\.\d+)?")
+    notes = mismatch_note(pins) + ["Update `BUILDROOT_COMMIT` in `.github/workflows/boot-image.yml` with the version."]
+    links = [f"Changes: https://gitlab.com/buildroot.org/buildroot/-/blob/{newest}/CHANGES"]
+    return Result("buildroot", "Buildroot", pinned, newest, numeric(newest) > numeric(pinned), pins, links, notes)
+
+
+def buildroot_lts(upstream):
+    pins = buildroot_pins()
+    branch = ".".join(oldest(pins).split(".")[:2])
+    latest = newest_matching(upstream.tags(BUILDROOT_GIT), r"\d{4}\.02(\.\d+)?")
+    newest = ".".join(latest.split(".")[:2])
+    notes = [f"Newest release on that branch: {latest}. Buildroot's long-term branches are the YYYY.02 releases."]
+    if not branch.endswith(".02"):
+        notes.append(f"The pinned branch {branch} is not a long-term branch.")
+    links = [f"Changes: https://gitlab.com/buildroot.org/buildroot/-/blob/{latest}/CHANGES"]
+    return Result("buildroot-lts", "Buildroot LTS branch", branch, newest, numeric(newest) > numeric(branch), pins, links, notes)
+
+
+def chromium(upstream):
+    pin_file = "buildroot/board/wallview/chromium/pin"
+    pins = shell_var(pin_file, "SNAPSHOT")
+    snapshot = single(pins)
+    suite = single(shell_var("tools/build-chromium-root.sh", "SUITE"))
+    sources = (("debian", suite), ("debian-security", f"{suite}-security"))
+    pinned_versions = []
+    newest_versions = []
+    for archive, dist in sources:
+        pinned_versions += upstream.debian_versions(f"https://snapshot.debian.org/archive/{archive}/{snapshot}", dist, "chromium")
+        newest_versions += upstream.debian_versions(f"https://deb.debian.org/{archive}", dist, "chromium")
+    pinned = newest_debian(pinned_versions)
+    newest = newest_debian(newest_versions)
+    notes = [
+        f"`chromium` in {suite} and {suite}-security at snapshot `{snapshot}` against the archive today.",
+        "The weekly `bump` job of the Chromium root workflow lists every newer package in the tree; follow its issue to update the pin (docs/chromium.md).",
+    ]
+    links = [
+        "Security: https://security-tracker.debian.org/tracker/source-package/chromium",
+        "Changelog: https://tracker.debian.org/pkg/chromium",
+    ]
+    return Result("chromium", "Chromium (Debian)", pinned, newest, debian_compare(newest, pinned) > 0, pins, links, notes)
+
+
+def builder_sdks(upstream, ref):
+    dockerfile = upstream.text(f"https://raw.githubusercontent.com/NabuCasa/silabs-firmware-builder/{ref}/Dockerfile")
+    match = re.search(r'^ARG SDK_VERSIONS="([^"]+)"', dockerfile, re.M)
+    return match.group(1).split() if match else []
+
+
+def stack_versions(upstream, sdk):
+    try:
+        page = upstream.text(SDK_NOTES.format(sdk))
+    except urllib.error.HTTPError:
+        return {}
+    versions = {}
+    for label, stack in (("Zigbee SDK", "EmberZNet"), ("OpenThread SDK", "OpenThread")):
+        match = re.search(rf'"text":"{label}"[^}}]*?"docLeafVersion":"([^"]+)"', page)
+        if match:
+            versions[stack] = match.group(1)
+    return versions
+
+
+def simplicity_sdk(upstream):
+    manifests = sorted((ROOT / "radio-firmware/manifests").glob("*.yaml"))
+    pins = [
+        pin
+        for manifest in manifests
+        for pin in pin_values(str(manifest.relative_to(ROOT)), r'^sdk:\s*"simplicity_sdk:([^"]+)"', "sdk")
+    ]
+    pinned = oldest(pins)
+    results = upstream.json(f"{CONAN}/search?q=simplicity-sdk*")["results"]
+    available = [entry.split("/")[1].split("@")[0] for entry in results if entry.startswith("simplicity-sdk/")]
+    newest = newest_matching(available, r"\d{4}\.\d+\.\d+")
+    behind = numeric(newest) > numeric(pinned)
+    notes = mismatch_note(pins)
+    old_stacks = stack_versions(upstream, pinned)
+    new_stacks = stack_versions(upstream, newest) if behind else old_stacks
+    for stack in ("EmberZNet", "OpenThread"):
+        notes.append(f"{stack}: {old_stacks.get(stack, 'unknown')} → {new_stacks.get(stack, 'unknown')}.")
+    workflow = ".github/workflows/radio-firmware.yml"
+    builder_ref = single(workflow_env(workflow, "BUILDER_REF"))
+    _, head = upstream.github_head("NabuCasa/silabs-firmware-builder")
+    pinned_sdks = builder_sdks(upstream, builder_ref)
+    head_sdks = builder_sdks(upstream, head)
+    notes.append(f"The pinned builder (`BUILDER_REF` {builder_ref[:12]}) installs SDK {', '.join(pinned_sdks) or 'unknown'}; its head ({head[:12]}) installs {', '.join(head_sdks) or 'unknown'}.")
+    links = [f"Release notes: {SDK_NOTES.format(newest)}"]
+    return Result("simplicity-sdk", "Simplicity SDK", pinned, newest, behind, pins, links, notes, "radio image")
+
+
+def compare(upstream, repo, base, head):
+    return upstream.github(f"repos/{repo}/compare/{base}...{head}")
+
+
+def silabs_firmware_builder(upstream):
+    repo = "NabuCasa/silabs-firmware-builder"
+    pins = workflow_env(".github/workflows/radio-firmware.yml", "BUILDER_REF")
+    pinned = single(pins)
+    branch, head = upstream.github_head(repo)
+    result = compare(upstream, repo, pinned, head)
+    behind = result["ahead_by"] > 0
+    notes = [f"`{branch}` is {result['ahead_by']} commits ahead of the pin (compare status: {result['status']})."]
+    links = [f"Changes: https://github.com/{repo}/compare/{pinned[:12]}...{head[:12]}"]
+    return Result("silabs-firmware-builder", "silabs-firmware-builder", pinned[:12], head[:12], behind, pins, links, notes, "radio image")
+
+
+def uboot(upstream):
+    pins = shell_var("tools/build-bootloader.sh", "UBOOT_TAG")
+    pinned = single(pins)
+    newest = newest_matching(upstream.tags(UBOOT_GIT), r"v\d{4}\.\d{2}")
+    links = [
+        f"Changes: https://source.denx.de/u-boot/u-boot/-/compare/{pinned}...{newest}",
+        "Release cycle: https://docs.u-boot.org/en/latest/develop/release_cycle.html",
+    ]
+    return Result("u-boot", "U-Boot", pinned, newest, numeric(newest) > numeric(pinned), pins, links, [], "boot loader")
+
+
+def tfa(upstream):
+    pins = shell_var("tools/build-bootloader.sh", "TFA_TAG")
+    pinned = single(pins)
+    newest = newest_matching(upstream.tags(TFA_GIT), r"v\d+\.\d+(\.\d+)?")
+    links = [
+        "Changelog: https://trustedfirmware-a.readthedocs.io/en/latest/change-log.html",
+        "Security: https://trustedfirmware-a.readthedocs.io/en/latest/security_advisories/index.html",
+    ]
+    return Result("tf-a", "TF-A", pinned, newest, numeric(newest) > numeric(pinned), pins, links, [], "boot loader")
+
+
+def rkbin(upstream):
+    repo = "rockchip-linux/rkbin"
+    pins = workflow_env(".github/workflows/bootloader.yml", "RKBIN_COMMIT")
+    pinned = single(pins)
+    branch, head = upstream.github_head(repo)
+    result = compare(upstream, repo, pinned, head)
+    changed = sorted(item["filename"] for item in result.get("files", []) if item["filename"].startswith(RKBIN_PATHS))
+    notes = [f"`{branch}` is {result['ahead_by']} commits ahead of the pin (compare status: {result['status']})."]
+    if changed:
+        notes.append("PX30 files changed: " + ", ".join(f"`{name}`" for name in changed) + ".")
+    elif result["ahead_by"]:
+        notes.append("None of the files the bootloader build takes (PX30 blobs, `PX30MINIALL.ini`, `boot_merger`) changed.")
+    links = [f"Changes: https://github.com/{repo}/compare/{pinned[:12]}...{head[:12]}"]
+    return Result("rkbin", "rkbin", pinned[:12], head[:12], bool(changed), pins, links, notes, "boot loader")
+
+
+def rust(upstream):
+    pins = (
+        pin_values(".github/workflows/rootfs.yml", r"--default-toolchain\s+(\S+)", "--default-toolchain")
+        + pin_values(".github/workflows/rauc.yml", r"--default-toolchain\s+(\S+)", "--default-toolchain")
+        + workflow_env(".github/workflows/agent.yml", "RUST_TOOLCHAIN")
+    )
+    pinned = oldest(pins)
+    manifest = upstream.text("https://static.rust-lang.org/dist/channel-rust-stable.toml")
+    match = re.search(r'^\[pkg\.rust\]\nversion = "(\d+\.\d+\.\d+)', manifest, re.M)
+    if not match:
+        raise LookupError("no rust version in the stable channel manifest")
+    newest = match.group(1)
+    links = [
+        f"Release notes: https://github.com/rust-lang/rust/releases/tag/{newest}",
+        "Security: https://blog.rust-lang.org/",
+    ]
+    return Result("rust", "Rust toolchain", pinned, newest, numeric(newest) > numeric(pinned), pins, links, mismatch_note(pins))
+
+
+def inter(upstream):
+    pins = workflow_env(".github/workflows/panel-ui.yml", "INTER_VERSION")
+    pinned = single(pins)
+    newest = upstream.github("repos/rsms/inter/releases/latest")["tag_name"].lstrip("v")
+    notes = ["The image ships `InterVariable.woff2` from `buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/`; update it with the version."]
+    links = [f"Release notes: https://github.com/rsms/inter/releases/tag/v{newest}"]
+    return Result("inter", "Inter font", pinned, newest, numeric(newest) > numeric(pinned), pins, links, notes)
+
+
+def wake_words(upstream):
+    pins = make_var("buildroot/package/wallview-wake-words/wallview-wake-words.mk", "WALLVIEW_WAKE_WORDS_VERSION")
+    pins += pin_values("tools/voice/fetch-wake-words.sh", r"^release=https://github\.com/kahrendt/microWakeWord/releases/download/(\S+)$", "release")
+    pinned = min((pin.value for pin in pins), key=wake_word_key)
+    prefix = re.match(r"([a-z_]+?_)\d{8}", pinned).group(1)
+    releases = upstream.github("repos/kahrendt/microWakeWord/releases?per_page=100")
+    tags = [release["tag_name"] for release in releases if release["tag_name"].startswith(prefix) and not release["draft"]]
+    if not tags:
+        raise LookupError(f"no {prefix}* release")
+    newest = max(tags, key=wake_word_key)
+    links = [f"Release: https://github.com/kahrendt/microWakeWord/releases/tag/{newest}"]
+    return Result("wake-words", "Wake word model okay_nabu", pinned, newest, wake_word_key(newest) > wake_word_key(pinned), pins, links, mismatch_note(pins))
+
+
+COMPONENTS = (
+    linux_kernel,
+    linux_lts,
+    linux_firmware,
+    buildroot,
+    buildroot_lts,
+    chromium,
+    simplicity_sdk,
+    silabs_firmware_builder,
+    uboot,
+    tfa,
+    rkbin,
+    rust,
+    inter,
+    wake_words,
+)
+
+
+def render(result):
+    lines = [f"**{result.name}** is pinned at `{result.pinned}`; the newest upstream release is `{result.newest}`.", ""]
+    if result.notify_only:
+        lines += [NOTIFY_ONLY.format(result.notify_only), ""]
+    lines += ["Pinned in:"]
+    lines += [f"- `{pin.path}`: `{pin.name}` = `{pin.value}`" for pin in result.pins]
+    lines += ["", "Upstream:"] + [f"- {link}" for link in result.links]
+    if result.notes:
+        lines += ["", "Notes:"] + [f"- {note}" for note in result.notes]
+    lines += ["", FOOTER, "", MARKER.format(result.key)]
+    return "\n".join(lines) + "\n"
+
+
+def plan(results, issues):
+    by_key = {}
+    for issue in sorted(issues, key=lambda issue: issue["number"]):
+        match = MARKER_PATTERN.search(issue.get("body") or "")
+        if match and match.group(1) not in by_key:
+            by_key[match.group(1)] = issue
+    actions = []
+    for result in results:
+        issue = by_key.get(result.key)
+        if result.behind:
+            body = render(result)
+            if issue is None:
+                actions.append(Action("create", result.key, title=result.title, body=body))
+            elif issue["title"] != result.title or (issue.get("body") or "") != body:
+                comment = ""
+                if issue["title"] != result.title:
+                    comment = f"Now `{result.pinned}` → `{result.newest}`."
+                actions.append(Action("update", result.key, issue["number"], result.title, body, comment))
+        elif issue is not None:
+            comment = f"The pin `{result.pinned}` has caught up with the newest upstream release `{result.newest}`. Closing."
+            actions.append(Action("close", result.key, issue["number"], comment=comment))
+    return actions
+
+
+class Issues:
+    def __init__(self, repo, token):
+        self.repo = repo
+        self.token = token
+
+    def request(self, method, path, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{self.repo}/{path}",
+            data=data,
+            method=method,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {self.token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": USER_AGENT,
+            },
+        )
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read() or b"null")
+
+    def open_watch_issues(self):
+        issues = []
+        page = 1
+        while True:
+            batch = self.request("GET", f"issues?state=open&creator={urllib.request.quote(BOT)}&per_page=100&page={page}")
+            issues += [issue for issue in batch if "pull_request" not in issue and issue["user"]["login"] == BOT]
+            if len(batch) < 100:
+                return issues
+            page += 1
+
+    def apply(self, action):
+        if action.kind == "create":
+            issue = self.request("POST", "issues", {"title": action.title, "body": action.body})
+            return issue["number"]
+        if action.kind == "update":
+            self.request("PATCH", f"issues/{action.number}", {"title": action.title, "body": action.body})
+            if action.comment:
+                self.request("POST", f"issues/{action.number}/comments", {"body": action.comment})
+            return action.number
+        self.request("POST", f"issues/{action.number}/comments", {"body": action.comment})
+        self.request("PATCH", f"issues/{action.number}", {"state": "closed", "state_reason": "completed"})
+        return action.number
+
+
+def check(upstream, names):
+    results = []
+    errors = []
+    for component in COMPONENTS:
+        if names and component.__name__ not in names:
+            continue
+        try:
+            results.append(component(upstream))
+        except Exception as error:
+            errors.append((component.__name__, f"{type(error).__name__}: {error}"))
+    return results, errors
+
+
+def report(results, errors):
+    rows = [(result.name, result.pinned, result.newest, "behind" if result.behind else "current") for result in results]
+    rows += [(name, "", "", f"error: {message}") for name, message in errors]
+    widths = [max(len(row[column]) for row in rows + [("component", "pinned", "newest", "state")]) for column in range(3)]
+    lines = [f"{'component':<{widths[0]}}  {'pinned':<{widths[1]}}  {'newest':<{widths[2]}}  state"]
+    lines += [f"{name:<{widths[0]}}  {pinned:<{widths[1]}}  {newest:<{widths[2]}}  {state}" for name, pinned, newest, state in rows]
+    print("\n".join(lines))
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as handle:
+            handle.write("| Component | Pinned | Newest | State |\n|---|---|---|---|\n")
+            handle.writelines(f"| {name} | `{pinned}` | `{newest}` | {state} |\n" for name, pinned, newest, state in rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Compare the upstream versions pinned in the WallView OS image with the newest releases.")
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="owner/name whose issues to keep in step")
+    parser.add_argument("--dry-run", action="store_true", help="print the issue changes instead of making them")
+    parser.add_argument("--show-bodies", action="store_true", help="print the issue bodies in a dry run")
+    parser.add_argument("components", nargs="*", help="check only these components (function names)")
+    args = parser.parse_args()
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+    known = {component.__name__ for component in COMPONENTS}
+    unknown = set(args.components) - known
+    if unknown:
+        parser.error(f"unknown components: {', '.join(sorted(unknown))}; known: {', '.join(sorted(known))}")
+    if not args.dry_run and not (args.repo and token):
+        parser.error("keeping issues in step needs --repo and GITHUB_TOKEN; use --dry-run to only print")
+    results, errors = check(Upstream(token), set(args.components))
+    report(results, errors)
+    issues = []
+    if args.repo and token:
+        issues = Issues(args.repo, token).open_watch_issues()
+    elif args.dry_run:
+        print("\nno --repo or token: planning as if no watch issue were open")
+    actions = plan(results, issues)
+    print()
+    if not actions:
+        print("issues: nothing to change")
+    for action in actions:
+        target = f"#{action.number}" if action.number else "new issue"
+        label = action.title or action.comment
+        if args.dry_run:
+            print(f"would {action.kind} {target}: {label}")
+            if args.show_bodies and action.body:
+                print("    " + action.body.replace("\n", "\n    "))
+        else:
+            number = Issues(args.repo, token).apply(action)
+            print(f"{action.kind}d #{number}: {label}")
+    for name, message in errors:
+        print(f"error: {name}: {message}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
