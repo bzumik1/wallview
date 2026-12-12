@@ -25,6 +25,10 @@ const HEARTBEAT_MIN: Duration = Duration::from_secs(1);
 const AGENT_SILENCE: Duration = Duration::from_secs(60);
 const MINUTE_LATE: Duration = Duration::from_millis(20);
 const OUTGOING_RETRY: Duration = Duration::from_millis(10);
+const AGENT_STALL: Duration = Duration::from_secs(5);
+const STUCK_TOUCH: Duration = Duration::from_secs(5);
+const OWN_WAKE: Duration = Duration::from_secs(2);
+const AFTER_LIFT: Duration = Duration::from_millis(250);
 
 pub struct Options {
     pub fonts: PathBuf,
@@ -44,6 +48,7 @@ struct Agent {
     outgoing: Vec<u8>,
     reported: Option<Screen>,
     stated: bool,
+    stalled_since: Option<Instant>,
     next_attempt: Instant,
     delay: Duration,
     failed_once: bool,
@@ -66,6 +71,7 @@ impl Agent {
             outgoing: Vec::new(),
             reported: None,
             stated: false,
+            stalled_since: None,
             next_attempt: now,
             delay: RECONNECT_FIRST,
             failed_once: false,
@@ -93,6 +99,7 @@ impl Agent {
         let Some(stream) = &mut self.stream else {
             return;
         };
+        let waiting = self.outgoing.len();
         let problem = loop {
             if self.outgoing.is_empty() {
                 break None;
@@ -107,10 +114,17 @@ impl Agent {
                 Err(error) => break Some(error.to_string()),
             }
         };
+        if self.outgoing.is_empty() || self.outgoing.len() < waiting {
+            self.stalled_since = None;
+        } else {
+            self.stalled_since.get_or_insert(now);
+        }
         if let Some(reason) = problem {
             self.lost(reason, now);
         } else if self.outgoing.len() > MAX_LINE {
             self.lost(format!("more than {MAX_LINE} bytes wait to be sent"), now);
+        } else if self.stalled_since.is_some_and(|since| now.saturating_duration_since(since) >= AGENT_STALL) {
+            self.lost(format!("the agent has not read for {} s", AGENT_STALL.as_secs()), now);
         }
     }
 
@@ -126,6 +140,7 @@ impl Agent {
                 self.outgoing.clear();
                 self.reported = None;
                 self.stated = false;
+                self.stalled_since = None;
                 self.delay = RECONNECT_FIRST;
                 self.failed_once = false;
             }
@@ -147,6 +162,7 @@ impl Agent {
         self.outgoing.clear();
         self.reported = None;
         self.stated = false;
+        self.stalled_since = None;
         self.next_attempt = now + RECONNECT_FIRST;
         self.delay = RECONNECT_FIRST;
     }
@@ -258,6 +274,28 @@ enum Pending {
 struct Hiding {
     hide: Hide,
     alpha: Option<u8>,
+    own_wake: bool,
+    touching: bool,
+    lifted: Option<Instant>,
+}
+
+impl Hiding {
+    fn guarded(&self, now: Instant) -> bool {
+        if self.own_wake {
+            self.hide.alpha(now).is_some()
+        } else {
+            self.hide.guarding(now)
+        }
+    }
+
+    fn lift_pending(&self, now: Instant) -> Option<Duration> {
+        self.lifted.map(|at| (at + AFTER_LIFT).saturating_duration_since(now)).filter(|left| !left.is_zero())
+    }
+
+    fn next_change(&self, now: Instant) -> Option<Duration> {
+        let hide = self.hide.next_change(now).filter(|_| self.hide.alpha(now).is_some() || self.guarded(now));
+        [hide, self.lift_pending(now)].into_iter().flatten().min()
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -267,16 +305,20 @@ enum Uncover {
     Remove,
 }
 
-fn uncover(hiding: &mut Option<Hiding>, asleep: bool, touching: bool, now: Instant) -> Uncover {
+fn uncover(hiding: &mut Option<Hiding>, asleep: bool, own_wake: bool, touching: bool, now: Instant) -> Uncover {
     if hiding.is_none() && asleep {
-        *hiding = Some(Hiding { hide: Hide::start(now), alpha: None });
+        *hiding = Some(Hiding { hide: Hide::start(now), alpha: None, own_wake, touching, lifted: None });
     }
     let Some(current) = hiding else {
         return Uncover::Remove;
     };
+    if current.touching && !touching {
+        current.lifted = Some(now);
+    }
+    current.touching = touching;
     let alpha = match current.hide.alpha(now) {
         Some(alpha) => alpha,
-        None if touching || current.hide.guarding(now) => 0,
+        None if touching || current.guarded(now) || current.lift_pending(now).is_some() => 0,
         None => {
             *hiding = None;
             return Uncover::Remove;
@@ -287,6 +329,10 @@ fn uncover(hiding: &mut Option<Hiding>, asleep: bool, touching: bool, now: Insta
     }
     current.alpha = Some(alpha);
     Uncover::Fade(alpha)
+}
+
+fn stuck(held: bool, last_touch: Option<Instant>, now: Instant) -> bool {
+    held && last_touch.is_none_or(|at| now.saturating_duration_since(at) >= STUCK_TOUCH)
 }
 
 fn surface_name(drawn: &Drawn) -> &'static str {
@@ -344,6 +390,11 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut pending: Option<Pending> = None;
     let mut frame: Option<tiny_skia::Pixmap> = None;
     let mut hiding: Option<Hiding> = None;
+    let mut hidden: Option<Drawn> = None;
+    let mut woke_at: Option<Instant> = None;
+    let mut last_touch: Option<Instant> = None;
+    let mut fade_steps = 0u32;
+    let mut longest_step = Duration::ZERO;
     let mut committed_at: Option<Instant> = None;
     let mut heard = start;
     let mut silent = false;
@@ -377,9 +428,15 @@ pub fn run(options: Options) -> Result<(), String> {
                 if show(&mut presenter, screen)? {
                     shown = None;
                 }
-                if hiding.take().is_some() {
-                    log(format!("screen {}, the fade stops", screen.name()));
+                if let Some(stopped) = hiding.take() {
+                    log(format!("screen {}, the hide stops in the {}", screen.name(), stopped.hide.phase(now)));
                     shown = None;
+                    if let (Some(drawn), Some(pixmap)) = (hidden.take(), &frame) {
+                        if drawn == wanted {
+                            pending = Some(Pending::Frame(pixmap.clone()));
+                            shown = Some(Shown { screen, drawn });
+                        }
+                    }
                 }
                 if shown.as_ref().is_none_or(|shown| shown.drawn != wanted) {
                     let before = shown.as_ref().map(|shown| (shown.screen, surface_name(&shown.drawn)));
@@ -398,19 +455,39 @@ pub fn run(options: Options) -> Result<(), String> {
             }
             None if presenter.mapped() => {
                 let asleep = shown.as_ref().is_some_and(|shown| shown.screen.asleep());
+                let own_wake = woke_at.is_some_and(|at| now.saturating_duration_since(at) < OWN_WAKE);
                 if hiding.is_none() && asleep {
-                    log(format!("screen {}, the surface uncovers the browser and fades", screen.name()));
+                    if let Some(Pending::Frame(pixmap)) = pending.take() {
+                        frame = Some(pixmap);
+                    }
+                    hidden = shown.take().map(|shown| shown.drawn);
+                    woke_at = None;
+                    fade_steps = 0;
+                    longest_step = Duration::ZERO;
+                    let fading = if frame.is_some() { "the clock" } else { "black" };
+                    let wake = if own_wake { "its own touch" } else { "the agent" };
+                    log(format!("screen {}, the surface uncovers the browser and fades {fading} (woken by {wake})", screen.name()));
                 }
                 shown = None;
-                match uncover(&mut hiding, asleep, touches.held(), now) {
+                if hiding.is_some() && stuck(touches.held(), last_touch, now) {
+                    log("a touch had no event for 5 s and is forgotten");
+                    touches = Touches::default();
+                }
+                match uncover(&mut hiding, asleep, own_wake, touches.held(), now) {
                     Uncover::Fade(alpha) => pending = Some(Pending::Fading(alpha)),
                     Uncover::Wait => {}
                     Uncover::Remove => {
                         presenter.unmap()?;
-                        log(format!("screen {}, surface removed", screen.name()));
+                        let steps = if fade_steps > 0 {
+                            format!(" after {fade_steps} fade steps, the longest {} ms", longest_step.as_millis())
+                        } else {
+                            String::new()
+                        };
+                        log(format!("screen {}, surface removed{steps}", screen.name()));
                         pending = None;
                         committed_at = None;
                         frame = None;
+                        hidden = None;
                         touches = Touches::default();
                     }
                 }
@@ -425,6 +502,7 @@ pub fn run(options: Options) -> Result<(), String> {
             if presenter.has_feedback() {
                 committed_at.get_or_insert(now);
             }
+            let started = Instant::now();
             let presented = match &next {
                 Pending::Frame(pixmap) => presenter.present(|target| copy_pixmap(pixmap, 255, target), true)?,
                 Pending::Black => presenter.present_solid(255, true)?,
@@ -436,9 +514,12 @@ pub fn run(options: Options) -> Result<(), String> {
             };
             match next {
                 next if !presented => pending = Some(next),
-                Pending::Frame(pixmap) => frame = screen.asleep().then_some(pixmap),
-                Pending::Black | Pending::Fading(0) => frame = None,
-                Pending::Fading(_) => {}
+                Pending::Frame(pixmap) => frame = (screen.asleep() || hiding.is_some()).then_some(pixmap),
+                Pending::Black => frame = None,
+                Pending::Fading(_) => {
+                    fade_steps += 1;
+                    longest_step = longest_step.max(started.elapsed());
+                }
             }
         }
         agent.flush(now);
@@ -453,8 +534,11 @@ pub fn run(options: Options) -> Result<(), String> {
         if shown.as_ref().is_some_and(|shown| matches!(shown.drawn, Drawn::Frame(Kind::Clock { .. }, ..))) {
             timeout = timeout.min(crate::until_next_minute() + MINUTE_LATE);
         }
-        if let Some(change) = hiding.and_then(|current| current.hide.next_change(now)) {
+        if let Some(change) = hiding.and_then(|current| current.next_change(now)) {
             timeout = timeout.min(change);
+        }
+        if let (Some(_), true, Some(at)) = (hiding, touches.held(), last_touch) {
+            timeout = timeout.min((at + STUCK_TOUCH).saturating_duration_since(now));
         }
         if !agent.outgoing.is_empty() {
             timeout = timeout.min(OUTGOING_RETRY);
@@ -472,11 +556,15 @@ pub fn run(options: Options) -> Result<(), String> {
             match event {
                 Event::Presented(_) | Event::Discarded => committed_at = None,
                 Event::Closed => log("the compositor asked to close the surface, ignored"),
-                Event::Touch(contact) => woken |= touches.handle(contact, asleep) == Some(Action::Wake),
+                Event::Touch(contact) => {
+                    last_touch = Some(Instant::now());
+                    woken |= touches.handle(contact, asleep) == Some(Action::Wake);
+                }
                 _ => {}
             }
         }
         if woken {
+            woke_at = Some(Instant::now());
             let told = agent.send(&wake_message(), Instant::now());
             log(format!("touch on screen {}, waking{}", screen.name(), if told { "" } else { ", no agent to tell" }));
         }
@@ -619,16 +707,16 @@ mod tests {
     fn uncovering_holds_then_fades_once_a_frame() {
         let start = Instant::now();
         let mut hiding = None;
-        assert_eq!(uncover(&mut hiding, false, false, start), Uncover::Remove);
+        assert_eq!(uncover(&mut hiding, false, false, false, start), Uncover::Remove);
         assert!(hiding.is_none());
-        assert_eq!(uncover(&mut hiding, true, false, start), Uncover::Fade(255));
-        assert_eq!(uncover(&mut hiding, false, false, start + Duration::from_millis(30)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, false, start + crate::fade::HOLD), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, true, false, false, start), Uncover::Fade(255));
+        assert_eq!(uncover(&mut hiding, false, false, false, start + Duration::from_millis(30)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, false, start + crate::fade::HOLD), Uncover::Wait);
         let mut alphas = Vec::new();
         let mut now = start + crate::fade::HOLD;
         while now < start + crate::fade::HOLD + crate::fade::FADE {
             now += crate::fade::FRAME;
-            match uncover(&mut hiding, false, false, now) {
+            match uncover(&mut hiding, false, false, false, now) {
                 Uncover::Fade(alpha) => alphas.push(alpha),
                 Uncover::Wait => {}
                 Uncover::Remove => panic!("removed during the fade at {:?}", now - start),
@@ -641,23 +729,69 @@ mod tests {
     }
 
     #[test]
-    fn the_clear_surface_swallows_touches_for_a_second_and_to_the_end_of_a_touch() {
+    fn after_a_wake_from_elsewhere_the_clear_surface_swallows_touches_for_a_second() {
         let start = Instant::now();
         let at = |milliseconds: u64| start + Duration::from_millis(milliseconds);
         let mut hiding = None;
-        uncover(&mut hiding, true, false, start);
-        assert_eq!(uncover(&mut hiding, false, false, at(250)), Uncover::Fade(0));
-        assert_eq!(uncover(&mut hiding, false, false, at(500)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, false, at(999)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, false, at(1000)), Uncover::Remove);
+        uncover(&mut hiding, true, false, false, start);
+        assert_eq!(uncover(&mut hiding, false, false, false, at(250)), Uncover::Fade(0));
+        assert_eq!(hiding.unwrap().next_change(at(250)), Some(Duration::from_millis(750)));
+        assert_eq!(uncover(&mut hiding, false, false, false, at(999)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, false, at(1000)), Uncover::Remove);
         assert!(hiding.is_none());
         let mut hiding = None;
-        uncover(&mut hiding, true, false, start);
-        assert_eq!(uncover(&mut hiding, false, true, at(1000)), Uncover::Fade(0));
-        assert_eq!(uncover(&mut hiding, false, true, at(3000)), Uncover::Wait);
-        assert_eq!(uncover(&mut hiding, false, false, at(3001)), Uncover::Remove);
+        uncover(&mut hiding, true, false, false, start);
+        assert_eq!(uncover(&mut hiding, false, false, true, at(900)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, false, true, at(3000)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, false, at(3001)), Uncover::Wait);
+        assert_eq!(hiding.unwrap().next_change(at(3001)), Some(AFTER_LIFT));
+        assert_eq!(uncover(&mut hiding, false, false, false, at(3250)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, false, false, at(3251)), Uncover::Remove);
         let mut hiding = None;
-        assert_eq!(uncover(&mut hiding, false, true, start), Uncover::Remove);
+        assert_eq!(uncover(&mut hiding, false, false, true, start), Uncover::Remove);
+    }
+
+    #[test]
+    fn after_its_own_waking_touch_the_surface_goes_soon_after_the_finger_lifts() {
+        let start = Instant::now();
+        let at = |milliseconds: u64| start + Duration::from_millis(milliseconds);
+        let mut hiding = None;
+        assert_eq!(uncover(&mut hiding, true, true, true, start), Uncover::Fade(255));
+        assert_eq!(uncover(&mut hiding, false, true, false, at(120)), Uncover::Fade(44));
+        assert_eq!(uncover(&mut hiding, false, true, false, at(200)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, true, false, at(369)), Uncover::Wait);
+        assert_eq!(uncover(&mut hiding, false, true, false, at(370)), Uncover::Remove);
+        let mut hiding = None;
+        uncover(&mut hiding, true, true, false, start);
+        assert_eq!(uncover(&mut hiding, false, true, false, at(199)), Uncover::Fade(0));
+        assert_eq!(uncover(&mut hiding, false, true, false, at(200)), Uncover::Remove);
+    }
+
+    #[test]
+    fn a_touch_without_events_for_five_seconds_is_stuck() {
+        let start = Instant::now();
+        assert!(!stuck(false, Some(start), start + STUCK_TOUCH));
+        assert!(!stuck(true, Some(start), start + STUCK_TOUCH - Duration::from_millis(1)));
+        assert!(stuck(true, Some(start), start + STUCK_TOUCH));
+        assert!(stuck(true, None, start));
+    }
+
+    #[test]
+    fn drops_an_agent_that_stops_reading() {
+        let (server, client) = UnixStream::pair().unwrap();
+        client.set_nonblocking(true).unwrap();
+        let start = Instant::now();
+        let mut agent = Agent::new(PathBuf::from("/nonexistent"), start);
+        agent.stream = Some(client);
+        let line = "x".repeat(1000);
+        while agent.outgoing.is_empty() {
+            assert!(agent.send(&line, start));
+        }
+        agent.flush(start + AGENT_STALL - Duration::from_secs(1));
+        assert!(agent.stream.is_some());
+        agent.flush(start + AGENT_STALL);
+        assert!(agent.stream.is_none());
+        drop(server);
     }
 
     #[test]

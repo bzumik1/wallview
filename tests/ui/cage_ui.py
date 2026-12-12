@@ -165,6 +165,8 @@ def sleep_and_wake(agent, alive, browser_log, ui_log, sleep, clock, screen, surf
     count = frames_between(browser_log, covered, time.monotonic_ns())
     check(count == 0, f"the browser gets no frame callbacks under {label} ({count} in 2 s)")
     removed_before = log_count(ui_log, "surface removed")
+    fading = "the clock" if surface == "clock" else "black"
+    fades_before = log_count(ui_log, f"fades {fading} (woken by the agent)")
     woken = time.monotonic_ns()
     agent.send("dashboard", display={"sleep": "none"}, clock=clock)
     check(wait(screen_is(alive, "dashboard"), 5), f"sleep none after {label} shows the dashboard")
@@ -173,6 +175,7 @@ def sleep_and_wake(agent, alive, browser_log, ui_log, sleep, clock, screen, surf
     def removed():
         return log_count(ui_log, "surface removed") > removed_before
 
+    check(wait(lambda: log_count(ui_log, f"fades {fading} (woken by the agent)") > fades_before, 1), f"the hide after {label} fades {fading}")
     time.sleep(max(0, woken / 1e9 + 0.8 - time.monotonic()))
     check(not removed(), f"the clear surface stays for the touch guard after {label}")
     check(wait(removed, 5), f"sleep none after {label} removes the surface")
@@ -312,12 +315,12 @@ def main():
         time.sleep(1)
         check(frames_between(browser_log, covered, time.monotonic_ns()) == 0, "the browser stays covered from the clock to display off")
         fading_before = log_count(ui_log, "uncovers the browser and fades")
-        stopped_before = log_count(ui_log, "the fade stops")
+        stopped_before = log_count(ui_log, "the hide stops in the fade")
         agent.send("dashboard", display={"sleep": "none"}, clock="UTC0")
-        check(wait(lambda: log_count(ui_log, "uncovers the browser and fades") > fading_before, 1), "the surface starts to fade")
-        time.sleep(0.1)
+        check(wait(lambda: log_count(ui_log, "uncovers the browser and fades") > fading_before, 1, 0.01), "the surface starts to fade")
+        time.sleep(0.06)
         agent.send("dashboard", display={"sleep": "black"}, clock="UTC0")
-        check(wait(lambda: log_count(ui_log, "the fade stops") > stopped_before, 1), "a sleep during the fade stops it")
+        check(wait(lambda: log_count(ui_log, "the hide stops in the fade") > stopped_before, 1), "a sleep during the fade stops it")
         check(wait(screen_is(alive, "display-off"), 5), "a sleep during the fade covers the browser again")
         time.sleep(0.5)
         covered = time.monotonic_ns()

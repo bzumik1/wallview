@@ -39,8 +39,20 @@ impl Hide {
         if fading >= FADE {
             return None;
         }
-        let left = 1.0 - fading.as_secs_f32() / FADE.as_secs_f32();
+        let frame_start = FRAME * (fading.as_nanos() / FRAME.as_nanos()) as u32;
+        let left = 1.0 - frame_start.as_secs_f32() / FADE.as_secs_f32();
         Some((255.0 * left.powi(3)).round() as u8)
+    }
+
+    pub fn phase(&self, now: Instant) -> &'static str {
+        let elapsed = now.saturating_duration_since(self.started);
+        if elapsed < HOLD {
+            "hold"
+        } else if elapsed < HOLD + FADE {
+            "fade"
+        } else {
+            "guard"
+        }
     }
 
     pub fn guarding(&self, now: Instant) -> bool {
@@ -72,7 +84,8 @@ mod tests {
         assert_eq!(at(0), Some(255));
         assert_eq!(at(49), Some(255));
         assert_eq!(at(50), Some(255));
-        assert_eq!(at(125), Some(32));
+        assert_eq!(at(125), Some(44));
+        assert_eq!(at(117), at(120));
         assert_eq!(at(199), Some(0));
         assert_eq!(at(200), None);
         let alphas: Vec<u8> = (50..200).map(|milliseconds| at(milliseconds).unwrap()).collect();
@@ -109,6 +122,9 @@ mod tests {
         assert!(hide.guarding(start + HOLD + FADE));
         assert!(hide.guarding(start + GUARD - Duration::from_millis(1)));
         assert!(!hide.guarding(start + GUARD));
+        assert_eq!(hide.phase(start + Duration::from_millis(49)), "hold");
+        assert_eq!(hide.phase(start + HOLD), "fade");
+        assert_eq!(hide.phase(start + HOLD + FADE), "guard");
     }
 
     #[test]
