@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import hashlib
+import http.client
 import json
 import lzma
 import os
@@ -18,7 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 USER_AGENT = "wallview-version-watch"
 BOT = "github-actions[bot]"
 MARKER = "<!-- version-watch: {} -->"
-MARKER_PATTERN = re.compile(r"<!-- version-watch: ([a-z0-9-]+) -->\s*\Z")
+MARKER_PATTERN = re.compile(r"<!-- version-watch: ([a-z0-9-]+) -->")
+SAFE_VERSION = re.compile(r"[\w.+~:-]+")
+NETWORK_ERRORS = (OSError, http.client.HTTPException)
 NOTIFY_ONLY = "**Notify only.** A new {} is used only after it is proven on the development panel."
 FOOTER = "Nothing is upgraded automatically. Update the pin in a pull request and build and test it like any other change."
 
@@ -64,6 +67,7 @@ class Action:
     title: str = ""
     body: str = ""
     comment: str = ""
+    reason: str = "completed"
 
 
 def numeric(version):
@@ -205,7 +209,7 @@ def fetch(request, attempts=3):
         except urllib.error.HTTPError as error:
             if (error.code < 500 and error.code != 429) or attempt == attempts - 1:
                 raise
-        except (urllib.error.URLError, TimeoutError):
+        except NETWORK_ERRORS:
             if attempt == attempts - 1:
                 raise
         time.sleep(5 * (attempt + 1))
@@ -267,7 +271,7 @@ def linux_kernel(upstream):
     if not same:
         raise LookupError(f"branch {branch} is not listed on kernel.org")
     newest = max((entry["version"] for entry in same), key=numeric)
-    notes = []
+    notes = ["Update `LINUX_SHA256` in `.github/workflows/boot-image.yml` with the version."]
     if any(entry["iseol"] for entry in same):
         notes.append(f"kernel.org marks {branch} as end of life.")
     major = pinned.split(".")[0]
@@ -303,7 +307,7 @@ def linux_firmware(upstream):
     if behind:
         try:
             blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
-        except (urllib.error.URLError, TimeoutError) as error:
+        except NETWORK_ERRORS as error:
             state = f"whether it changed in the newest tag could not be checked ({error})."
         else:
             changed = hashlib.sha256(blob).hexdigest() != expected
@@ -383,12 +387,12 @@ def builder_sdks(upstream, ref):
 def stack_versions(upstream, sdk):
     try:
         page = upstream.text(SDK_NOTES.format(sdk))
-    except urllib.error.HTTPError:
+    except NETWORK_ERRORS:
         return {}
     versions = {}
     for label, stack in (("Zigbee SDK", "EmberZNet"), ("OpenThread SDK", "OpenThread")):
         match = re.search(rf'"text":"{label}"[^}}]*?"docLeafVersion":"([^"]+)"', page)
-        if match:
+        if match and SAFE_VERSION.fullmatch(match.group(1)):
             versions[stack] = match.group(1)
     return versions
 
@@ -578,8 +582,8 @@ def render(result):
 
 
 def issue_key(issue):
-    match = MARKER_PATTERN.search(issue.get("body") or "")
-    return match.group(1) if match else None
+    keys = MARKER_PATTERN.findall(issue.get("body") or "")
+    return keys[-1] if keys else None
 
 
 def plan(results, issues, known=()):
@@ -591,9 +595,10 @@ def plan(results, issues, known=()):
             continue
         if key in by_key:
             comment = f"Duplicate of #{by_key[key]['number']}. Closing."
-            actions.append(Action("close", key, issue["number"], comment=comment))
+            actions.append(Action("close", key, issue["number"], comment=comment, reason="not_planned"))
         elif known and key not in known:
-            actions.append(Action("close", key, issue["number"], comment="The version watch no longer checks this component. Closing."))
+            comment = "The version watch no longer checks this component. Closing."
+            actions.append(Action("close", key, issue["number"], comment=comment, reason="not_planned"))
         else:
             by_key[key] = issue
     for result in results:
@@ -651,7 +656,7 @@ class Issues:
             if action.comment:
                 self.request("POST", f"issues/{action.number}/comments", {"body": action.comment})
             return action.number
-        self.request("PATCH", f"issues/{action.number}", {"state": "closed", "state_reason": "completed"})
+        self.request("PATCH", f"issues/{action.number}", {"state": "closed", "state_reason": action.reason})
         self.request("POST", f"issues/{action.number}/comments", {"body": action.comment})
         return action.number
 
@@ -663,7 +668,13 @@ def check(upstream, keys):
         if keys and key not in keys:
             continue
         try:
-            results.append(component(upstream))
+            result = component(upstream)
+            if result.key != key:
+                raise ValueError(f"returned the result of {result.key}")
+            for value in (result.pinned, result.newest):
+                if not SAFE_VERSION.fullmatch(value):
+                    raise ValueError(f"unexpected version text {value!r}")
+            results.append(result)
         except Exception as error:
             errors.append((key, f"{type(error).__name__}: {error}"))
     return results, errors
@@ -705,6 +716,8 @@ def main():
     unknown = set(args.components) - COMPONENTS.keys()
     if unknown:
         parser.error(f"unknown components: {', '.join(sorted(unknown))}")
+    if not args.dry_run and os.environ.get("GITHUB_ACTIONS") != "true":
+        parser.error("only the workflow keeps the issues in step, as github-actions[bot]; use --dry-run here")
     if not args.dry_run and not (args.repo and token):
         parser.error("keeping issues in step needs --repo and GITHUB_TOKEN; use --dry-run to only print")
     results, errors = check(Upstream(token), set(args.components))
@@ -726,7 +739,7 @@ def main():
             continue
         try:
             number = Issues(args.repo, token).apply(action)
-        except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as error:
+        except (*NETWORK_ERRORS, KeyError, ValueError) as error:
             errors.append((action.key, f"could not {action.kind} {target}: {error}"))
         else:
             lines.append(f"{action.kind}d #{number}: {label}")

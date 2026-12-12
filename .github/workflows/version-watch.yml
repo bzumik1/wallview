@@ -14,9 +14,23 @@ on:
       - "tools/version-watch.py"
       - "tools/test-version-watch.py"
       - ".github/workflows/version-watch.yml"
+      - ".github/workflows/agent.yml"
+      - ".github/workflows/boot-image.yml"
+      - ".github/workflows/bootloader.yml"
+      - ".github/workflows/bundle.yml"
+      - ".github/workflows/panel-ui.yml"
+      - ".github/workflows/radio-firmware.yml"
+      - ".github/workflows/rauc.yml"
+      - ".github/workflows/rootfs.yml"
+      - "buildroot/board/wallview/chromium/pin"
+      - "buildroot/package/wallview-wake-words/**"
+      - "radio-firmware/manifests/**"
+      - "tools/build-bootloader.sh"
+      - "tools/build-chromium-root.sh"
+      - "tools/voice/fetch-wake-words.sh"
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('version-watch-{0}', github.ref) || 'version-watch' }}
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) && 'version-watch' || format('version-watch-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:

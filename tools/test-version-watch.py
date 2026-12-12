@@ -1,6 +1,7 @@
 import importlib.util
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("version_watch", Path(__file__).with_name("version-watch.py"))
@@ -96,6 +97,20 @@ class Pins(unittest.TestCase):
         for key in watch.COMPONENTS:
             self.assertIn(f'Result("{key}"', source)
 
+    def test_check_rejects_a_wrong_key_and_unsafe_versions(self):
+        saved = watch.COMPONENTS
+        watch.COMPONENTS = {
+            "rust": lambda upstream: result(),
+            "linux": lambda upstream: result(newest="@someone"),
+            "inter": lambda upstream: watch.Result("inter", "Inter font", "4.1", "4.2", True, [], []),
+        }
+        try:
+            results, errors = watch.check(None, set())
+        finally:
+            watch.COMPONENTS = saved
+        self.assertEqual([item.key for item in results], ["inter"])
+        self.assertEqual([key for key, _ in errors], ["rust", "linux"])
+
     def test_single_rejects_disagreeing_pins(self):
         pins = [watch.Pin("a", "X", "1.0"), watch.Pin("b", "X", "1.1")]
         with self.assertRaises(ValueError):
@@ -142,6 +157,7 @@ class Planning(unittest.TestCase):
         actions = watch.plan([result(newest="6.18.70")], [issue(9, "linux"), issue(4, "linux")])
         self.assertEqual([(action.kind, action.number) for action in actions], [("close", 9), ("update", 4)])
         self.assertIn("#4", actions[0].comment)
+        self.assertEqual(actions[0].reason, "not_planned")
 
     def test_closes_issues_of_components_no_longer_checked(self):
         actions = watch.plan([], [issue(5, "gone")], {"linux"})
@@ -160,10 +176,12 @@ class Planning(unittest.TestCase):
         self.assertEqual((results, [key for key, _ in errors]), ([], ["linux"]))
         self.assertEqual(watch.plan(results, [issue(5, "linux")], {"linux"}), [])
 
-    def test_marker_only_counts_at_the_end_of_the_body(self):
+    def test_the_last_marker_counts(self):
         spoofed = watch.MARKER.format("rust") + "\n- note\n" + watch.MARKER.format("linux")
         self.assertEqual(watch.issue_key({"body": spoofed}), "linux")
-        self.assertIsNone(watch.issue_key({"body": watch.MARKER.format("linux") + "\ntrailing text"}))
+        self.assertEqual(watch.issue_key({"body": watch.MARKER.format("linux") + "\nadded by hand"}), "linux")
+        self.assertIsNone(watch.issue_key({"body": "no marker"}))
+        self.assertIsNone(watch.issue_key({"body": None}))
 
     def test_notify_only_text(self):
         body = watch.render(result(key="u-boot", notify_only="boot loader"))
@@ -191,6 +209,99 @@ class IssueListing(unittest.TestCase):
         self.assertEqual(numbers, list(range(99)) + [101])
         self.assertEqual(len(requested), 2)
         self.assertIn("creator=github-actions%5Bbot%5D", requested[0])
+
+
+class IssueWrites(unittest.TestCase):
+    def recorded(self):
+        issues = watch.Issues("owner/repo", "token")
+        calls = []
+
+        def request(method, path, payload=None):
+            calls.append((method, path, payload))
+            return {"number": 7}
+
+        issues.request = request
+        return issues, calls
+
+    def test_close_closes_before_it_comments(self):
+        issues, calls = self.recorded()
+        issues.apply(watch.Action("close", "linux", 5, comment="done", reason="not_planned"))
+        self.assertEqual(calls, [
+            ("PATCH", "issues/5", {"state": "closed", "state_reason": "not_planned"}),
+            ("POST", "issues/5/comments", {"body": "done"}),
+        ])
+
+    def test_create_and_update(self):
+        issues, calls = self.recorded()
+        self.assertEqual(issues.apply(watch.Action("create", "linux", title="t", body="b")), 7)
+        issues.apply(watch.Action("update", "linux", 5, "t2", "b2", ""))
+        issues.apply(watch.Action("update", "linux", 5, "t3", "b3", "moved"))
+        self.assertEqual([call[:2] for call in calls], [
+            ("POST", "issues"),
+            ("PATCH", "issues/5"),
+            ("PATCH", "issues/5"),
+            ("POST", "issues/5/comments"),
+        ])
+
+
+class Fetching(unittest.TestCase):
+    def setUp(self):
+        self.saved = watch.OPENER, watch.time.sleep
+        watch.time.sleep = lambda seconds: None
+
+    def tearDown(self):
+        watch.OPENER, watch.time.sleep = self.saved
+
+    def failing_opener(self, error):
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return b"ok"
+
+        class Opener:
+            calls = 0
+
+            def open(self, request, timeout):
+                Opener.calls += 1
+                if Opener.calls < 3:
+                    raise error
+                return Response()
+
+        watch.OPENER = Opener()
+        return Opener
+
+    def test_retries_server_errors_and_dropped_connections(self):
+        for error in (urllib.error.HTTPError("u", 502, "bad", {}, None), ConnectionResetError(), watch.http.client.RemoteDisconnected()):
+            with self.subTest(error=type(error).__name__):
+                opener = self.failing_opener(error)
+                self.assertEqual(watch.fetch(urllib.request.Request("https://x"), attempts=3), b"ok")
+                self.assertEqual(opener.calls, 3)
+
+    def test_a_single_attempt_does_not_retry(self):
+        opener = self.failing_opener(urllib.error.HTTPError("u", 502, "bad", {}, None))
+        with self.assertRaises(urllib.error.HTTPError):
+            watch.fetch(urllib.request.Request("https://x"), attempts=1)
+        self.assertEqual(opener.calls, 1)
+
+    def test_client_errors_are_not_retried(self):
+        opener = self.failing_opener(urllib.error.HTTPError("u", 404, "missing", {}, None))
+        with self.assertRaises(urllib.error.HTTPError):
+            watch.fetch(urllib.request.Request("https://x"), attempts=3)
+        self.assertEqual(opener.calls, 1)
+
+    def test_token_stays_on_its_host(self):
+        handler = watch.SameHostAuthorization()
+        request = urllib.request.Request("https://api.github.com/a", headers={"Authorization": "Bearer t"})
+        same = handler.redirect_request(request, None, 302, "Found", {}, "https://api.github.com/b")
+        other = handler.redirect_request(request, None, 302, "Found", {}, "https://elsewhere.example/b")
+        self.assertEqual(same.get_header("Authorization"), "Bearer t")
+        self.assertIsNone(other.get_header("Authorization"))
 
 
 class Rkbin(unittest.TestCase):
