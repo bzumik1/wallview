@@ -75,7 +75,7 @@ fn an_unfinished_flash_never_counts_as_ready() {
     let ncp = Running::Ezsp(super::ezsp::Info { protocol: 19, stack_version: "9.1.1.2".into() });
     let mut state = super::State { running: Some(ncp), ..Default::default() };
     assert!(super::ready_for(&state, super::Mode::ZigbeeCoordinator));
-    state.marker = true;
+    state.marker = Some(super::Mode::ZigbeeCoordinator);
     assert!(!super::ready_for(&state, super::Mode::ZigbeeCoordinator));
     assert!(super::ready_for(&state, super::Mode::Off));
     state.running = None;

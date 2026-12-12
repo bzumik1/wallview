@@ -112,7 +112,7 @@ struct State {
     step: String,
     progress: Option<u8>,
     last_error: String,
-    marker: bool,
+    marker: Option<Mode>,
 }
 
 pub struct UpdateReport {
@@ -134,7 +134,7 @@ fn fits(mode: Mode, running: Option<&Running>) -> bool {
 }
 
 fn ready_for(state: &State, mode: Mode) -> bool {
-    !(state.marker && mode.needs().is_some()) && fits(mode, state.running.as_ref())
+    !(state.marker.is_some() && mode.needs().is_some()) && fits(mode, state.running.as_ref())
 }
 
 fn file_name(image: &Image) -> String {
@@ -244,7 +244,7 @@ impl Radio {
         if state.busy || state.job.is_some() {
             return;
         }
-        let target = state.pending.map(|(mode, _)| mode).unwrap_or_else(|| self.mode());
+        let target = state.pending.map(|(mode, _)| mode).or(state.marker).unwrap_or_else(|| self.mode());
         let in_bootloader = matches!(state.running, Some(Running::Bootloader(_)));
         if target.needs().is_none() || (ready_for(&state, target) && !in_bootloader) {
             state.pending = None;
@@ -260,7 +260,7 @@ impl Radio {
 
     fn update_image(&self, state: &State) -> Option<&Image> {
         let running = state.running.as_ref()?;
-        let firmware = running.firmware().filter(|firmware| *firmware != Firmware::ZigbeeRouter)?;
+        let firmware = running.firmware().filter(|firmware| *firmware != Firmware::ZigbeeRouter && self.mode().needs() == Some(*firmware))?;
         self.image(firmware).filter(|image| images::is_newer(&image.version, &running.version()))
     }
 
@@ -313,8 +313,9 @@ impl Radio {
                 mode.label()
             );
         }
-        if state.marker {
-            return "A radio flash did not finish: press Apply radio mode to install the firmware again.".into();
+        if let Some(mode) = state.marker {
+            let firmware = mode.needs().map(Firmware::title).unwrap_or("the radio firmware");
+            return format!("A radio flash did not finish: press Apply radio mode to install {firmware} again.");
         }
         match &state.running {
             Some(Running::Bootloader(_)) => "The radio waits in its bootloader: choose a mode and press Apply radio mode.".into(),
@@ -355,7 +356,7 @@ impl Radio {
         self.mode() == Mode::ZigbeeCoordinator
             && !state.busy
             && state.job.is_none()
-            && !state.marker
+            && state.marker.is_none()
             && !matches!(state.running, Some(Running::Bootloader(_)))
     }
 
@@ -376,7 +377,7 @@ impl Radio {
     fn clear_marker(&self) {
         match storage::remove_durably(FLASH_FILE) {
             Ok(()) => {
-                self.state().marker = false;
+                self.state().marker = None;
                 self.changed();
             }
             Err(error) => crate::log_warning!("radio: cannot remove {FLASH_FILE}: {error}"),
@@ -412,7 +413,7 @@ impl Radio {
             let mut words = text.split_whitespace();
             Some((words.next()?.to_string(), Mode::from_id(words.next()?)?))
         });
-        self.state().marker = marker.is_some();
+        self.state().marker = marker.as_ref().map(|(_, mode)| *mode);
         let mut serial = match Serial::open() {
             Ok(serial) => serial,
             Err(error) => {
@@ -530,7 +531,7 @@ impl Radio {
             .and_then(|fallback| Radio::payload(fallback).ok());
         storage::write_durably(FLASH_FILE, format!("{} {}\n", image.firmware.id(), mode.id()).as_bytes())
             .map_err(|error| format!("cannot record the flash in {FLASH_FILE}: {error}"))?;
-        self.state().marker = true;
+        self.state().marker = Some(mode);
         self.changed();
         crate::log_notice!("radio: installing {} ({}) over {}", target.name, image.sha256, running.describe());
         let outcome = flasher::install(serial, &target, fallback.as_ref(), running, &mut |step| self.report(step));
