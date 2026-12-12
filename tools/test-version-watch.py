@@ -1,5 +1,6 @@
 import importlib.util
 import unittest
+import urllib.error
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("version_watch", Path(__file__).with_name("version-watch.py"))
@@ -13,7 +14,15 @@ def result(key="linux", pinned="6.18.63", newest="6.18.67", behind=True, notify_
 
 
 def issue(number, key, title="Linux kernel: 6.18.63 → 6.18.67", body=None):
-    return {"number": number, "title": title, "body": body if body is not None else watch.MARKER.format(key)}
+    return {"number": number, "title": title, "body": body if body is not None else watch.MARKER.format(key) + "\n"}
+
+
+class FakeUpstream:
+    def __init__(self, responses):
+        self.responses = responses
+
+    def github(self, path):
+        return self.responses[path]
 
 
 class Versions(unittest.TestCase):
@@ -69,7 +78,9 @@ class Pins(unittest.TestCase):
             lambda: watch.workflow_env(".github/workflows/bootloader.yml", "RKBIN_COMMIT"),
             lambda: watch.workflow_env(".github/workflows/agent.yml", "RUST_TOOLCHAIN"),
             lambda: watch.workflow_env(".github/workflows/panel-ui.yml", "INTER_VERSION"),
-            lambda: watch.make_var("buildroot/package/wallview-wake-words/wallview-wake-words.mk", "WALLVIEW_WAKE_WORDS_VERSION"),
+            watch.sdk_pins,
+            watch.rust_pins,
+            watch.wake_word_pins,
         ]
         for reader in readers:
             pins = reader()
@@ -77,6 +88,13 @@ class Pins(unittest.TestCase):
             for pin in pins:
                 self.assertRegex(pin.value, r"^[\w.~+-]+$")
         self.assertEqual(len(watch.buildroot_pins()), len(watch.BUILDROOT_WORKFLOWS))
+        self.assertEqual(len(watch.rust_pins()), 3)
+        self.assertEqual(len(watch.wake_word_pins()), 2)
+
+    def test_component_keys_match_results(self):
+        source = Path(watch.__file__).read_text()
+        for key in watch.COMPONENTS:
+            self.assertIn(f'Result("{key}"', source)
 
     def test_single_rejects_disagreeing_pins(self):
         pins = [watch.Pin("a", "X", "1.0"), watch.Pin("b", "X", "1.1")]
@@ -120,15 +138,85 @@ class Planning(unittest.TestCase):
         actions = watch.plan([result()], issues)
         self.assertEqual([action.kind for action in actions], ["create"])
 
-    def test_uses_the_oldest_issue_of_a_component(self):
+    def test_keeps_the_oldest_issue_and_closes_duplicates(self):
         actions = watch.plan([result(newest="6.18.70")], [issue(9, "linux"), issue(4, "linux")])
-        self.assertEqual(actions[0].number, 4)
+        self.assertEqual([(action.kind, action.number) for action in actions], [("close", 9), ("update", 4)])
+        self.assertIn("#4", actions[0].comment)
+
+    def test_closes_issues_of_components_no_longer_checked(self):
+        actions = watch.plan([], [issue(5, "gone")], {"linux"})
+        self.assertEqual([(action.kind, action.number) for action in actions], [("close", 5)])
+
+    def test_failed_component_never_closes_its_issue(self):
+        def failing(upstream):
+            raise urllib.error.URLError("down")
+
+        saved = watch.COMPONENTS
+        watch.COMPONENTS = {"linux": failing}
+        try:
+            results, errors = watch.check(None, set())
+        finally:
+            watch.COMPONENTS = saved
+        self.assertEqual((results, [key for key, _ in errors]), ([], ["linux"]))
+        self.assertEqual(watch.plan(results, [issue(5, "linux")], {"linux"}), [])
+
+    def test_marker_only_counts_at_the_end_of_the_body(self):
+        spoofed = watch.MARKER.format("rust") + "\n- note\n" + watch.MARKER.format("linux")
+        self.assertEqual(watch.issue_key({"body": spoofed}), "linux")
+        self.assertIsNone(watch.issue_key({"body": watch.MARKER.format("linux") + "\ntrailing text"}))
 
     def test_notify_only_text(self):
         body = watch.render(result(key="u-boot", notify_only="boot loader"))
         self.assertIn("Notify only", body)
         self.assertIn("proven on the development panel", body)
         self.assertNotIn("Notify only", watch.render(result()))
+
+
+class IssueListing(unittest.TestCase):
+    def test_pages_and_keeps_only_bot_issues(self):
+        bot = {"login": watch.BOT}
+        pages = {
+            1: [{"number": n, "user": bot} for n in range(99)] + [{"number": 99, "user": bot, "pull_request": {}}],
+            2: [{"number": 100, "user": {"login": "someone"}}, {"number": 101, "user": bot}],
+        }
+        issues = watch.Issues("owner/repo", "token")
+        requested = []
+
+        def request(method, path, payload=None):
+            requested.append(path)
+            return pages[int(path.rsplit("=", 1)[1])]
+
+        issues.request = request
+        numbers = [item["number"] for item in issues.open_watch_issues()]
+        self.assertEqual(numbers, list(range(99)) + [101])
+        self.assertEqual(len(requested), 2)
+        self.assertIn("creator=github-actions%5Bbot%5D", requested[0])
+
+
+class Rkbin(unittest.TestCase):
+    def listing(self, ddr_sha):
+        return {
+            "repos/r/contents/bin/rk33?ref=x": [
+                {"name": "px30_ddr_333MHz_v2.12.bin", "path": "bin/rk33/px30_ddr_333MHz_v2.12.bin", "sha": ddr_sha},
+                {"name": "rk3399_ddr.bin", "path": "bin/rk33/rk3399_ddr.bin", "sha": "z"},
+            ],
+            "repos/r/contents/RKBOOT?ref=x": [{"name": "PX30MINIALL.ini", "path": "RKBOOT/PX30MINIALL.ini", "sha": "i"}],
+            "repos/r/contents/tools?ref=x": [{"name": "boot_merger", "path": "tools/boot_merger", "sha": "m"}],
+        }
+
+    def test_only_px30_files_count(self):
+        old = watch.rkbin_blobs(FakeUpstream(self.listing("a")), "r", "x")
+        self.assertEqual(sorted(old), ["RKBOOT/PX30MINIALL.ini", "bin/rk33/px30_ddr_333MHz_v2.12.bin", "tools/boot_merger"])
+        new = watch.rkbin_blobs(FakeUpstream(self.listing("b")), "r", "x")
+        self.assertEqual(watch.changed_files(old, new), ["bin/rk33/px30_ddr_333MHz_v2.12.bin"])
+        self.assertEqual(watch.changed_files(old, old), [])
+        self.assertEqual(watch.changed_files(old, {}), sorted(old))
+
+    def test_a_cut_listing_is_an_error(self):
+        responses = self.listing("a")
+        responses["repos/r/contents/bin/rk33?ref=x"] = [{"name": f"f{n}", "path": f"f{n}", "sha": "s"} for n in range(1000)]
+        with self.assertRaises(LookupError):
+            watch.rkbin_blobs(FakeUpstream(responses), "r", "x")
 
 
 if __name__ == "__main__":

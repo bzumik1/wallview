@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Only print what would change in the issues
+        description: Only print what would change in the issues (always on outside main)
         type: boolean
         default: true
   pull_request:
@@ -16,7 +16,7 @@ on:
       - ".github/workflows/version-watch.yml"
 
 concurrency:
-  group: version-watch-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('version-watch-{0}', github.ref) || 'version-watch' }}
   cancel-in-progress: false
 
 permissions:
@@ -38,7 +38,7 @@ jobs:
       - name: Compare the pins with upstream
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DRY_RUN: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+          DRY_RUN: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         run: |
           if [ "$DRY_RUN" = true ]; then
             set -- --dry-run --show-bodies

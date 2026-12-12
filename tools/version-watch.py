@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 USER_AGENT = "wallview-version-watch"
 BOT = "github-actions[bot]"
 MARKER = "<!-- version-watch: {} -->"
-MARKER_PATTERN = re.compile(r"<!-- version-watch: ([a-z0-9-]+) -->")
+MARKER_PATTERN = re.compile(r"<!-- version-watch: ([a-z0-9-]+) -->\s*\Z")
 NOTIFY_ONLY = "**Notify only.** A new {} is used only after it is proven on the development panel."
 FOOTER = "Nothing is upgraded automatically. Update the pin in a pull request and build and test it like any other change."
 
@@ -28,7 +29,7 @@ UBOOT_GIT = "https://source.denx.de/u-boot/u-boot.git"
 TFA_GIT = "https://github.com/TrustedFirmware-A/trusted-firmware-a.git"
 CONAN = "https://conan.silabs.net/v2/conans"
 SDK_NOTES = "https://docs.silabs.com/sisdk-release-notes/{}/sisdk-release-notes-overview/"
-RKBIN_PATHS = ("bin/rk33/px30_", "RKBOOT/PX30MINIALL.ini", "tools/boot_merger")
+RKBIN_FILES = (("bin/rk33", r"px30_.*"), ("RKBOOT", r"PX30MINIALL\.ini"), ("tools", r"boot_merger"))
 
 
 @dataclass
@@ -185,23 +186,37 @@ def mismatch_note(pins):
     return []
 
 
+class SameHostAuthorization(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(request, fp, code, msg, headers, newurl)
+        if redirected is not None and urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(request.full_url).hostname:
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+OPENER = urllib.request.build_opener(SameHostAuthorization)
+
+
+def fetch(request, attempts=3):
+    for attempt in range(attempts):
+        try:
+            with OPENER.open(request, timeout=120) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if (error.code < 500 and error.code != 429) or attempt == attempts - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == attempts - 1:
+                raise
+        time.sleep(5 * (attempt + 1))
+
+
 class Upstream:
     def __init__(self, token=""):
         self.token = token
 
-    def get(self, url, headers=None, attempts=3):
-        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-        for attempt in range(attempts):
-            try:
-                with urllib.request.urlopen(request, timeout=120) as response:
-                    return response.read()
-            except urllib.error.HTTPError as error:
-                if error.code < 500 or attempt == attempts - 1:
-                    raise
-            except (urllib.error.URLError, TimeoutError):
-                if attempt == attempts - 1:
-                    raise
-            time.sleep(5 * (attempt + 1))
+    def get(self, url, headers=None):
+        return fetch(urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})}))
 
     def text(self, url):
         return self.get(url).decode()
@@ -286,12 +301,14 @@ def linux_firmware(upstream):
     behind = numeric(newest) > numeric(pinned)
     notes = []
     if behind:
-        blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
-        changed = hashlib.sha256(blob).hexdigest() != expected
-        notes.append(
-            "The image takes only `rtw88/rtw8723d_fw.bin` from linux-firmware; "
-            + ("it **changed** in the newest tag (update `RTW8723D_FW_SHA256` too)." if changed else "it is unchanged in the newest tag.")
-        )
+        try:
+            blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
+        except (urllib.error.URLError, TimeoutError) as error:
+            state = f"whether it changed in the newest tag could not be checked ({error})."
+        else:
+            changed = hashlib.sha256(blob).hexdigest() != expected
+            state = "it **changed** in the newest tag (update `RTW8723D_FW_SHA256` too)." if changed else "it is unchanged in the newest tag."
+        notes.append("The image takes only `rtw88/rtw8723d_fw.bin` from linux-firmware; " + state)
     links = [
         f"Changes: {LINUX_FIRMWARE_GIT}/log/?h={newest}",
         f"Wi-Fi firmware history: {LINUX_FIRMWARE_GIT}/log/rtw88/rtw8723d_fw.bin",
@@ -376,13 +393,19 @@ def stack_versions(upstream, sdk):
     return versions
 
 
-def simplicity_sdk(upstream):
+def sdk_pins():
     manifests = sorted((ROOT / "radio-firmware/manifests").glob("*.yaml"))
-    pins = [
+    if not manifests:
+        raise LookupError("no radio manifests")
+    return [
         pin
         for manifest in manifests
         for pin in pin_values(str(manifest.relative_to(ROOT)), r'^sdk:\s*"simplicity_sdk:([^"]+)"', "sdk")
     ]
+
+
+def simplicity_sdk(upstream):
+    pins = sdk_pins()
     pinned = oldest(pins)
     results = upstream.json(f"{CONAN}/search?q=simplicity-sdk*")["results"]
     available = [entry.split("/")[1].split("@")[0] for entry in results if entry.startswith("simplicity-sdk/")]
@@ -441,28 +464,48 @@ def tfa(upstream):
     return Result("tf-a", "TF-A", pinned, newest, numeric(newest) > numeric(pinned), pins, links, [], "boot loader")
 
 
+def rkbin_blobs(upstream, repo, ref):
+    blobs = {}
+    for directory, pattern in RKBIN_FILES:
+        entries = upstream.github(f"repos/{repo}/contents/{directory}?ref={ref}")
+        if len(entries) >= 1000:
+            raise LookupError(f"{directory} lists 1000 entries or more; the contents API may have cut it")
+        blobs.update({entry["path"]: entry["sha"] for entry in entries if re.fullmatch(pattern, entry["name"])})
+    if not blobs:
+        raise LookupError(f"no PX30 files in {repo} at {ref}")
+    return blobs
+
+
+def changed_files(old, new):
+    return sorted(path for path in old.keys() | new.keys() if old.get(path) != new.get(path))
+
+
 def rkbin(upstream):
     repo = "rockchip-linux/rkbin"
     pins = workflow_env(".github/workflows/bootloader.yml", "RKBIN_COMMIT")
     pinned = single(pins)
     branch, head = upstream.github_head(repo)
     result = compare(upstream, repo, pinned, head)
-    changed = sorted(item["filename"] for item in result.get("files", []) if item["filename"].startswith(RKBIN_PATHS))
+    changed = changed_files(rkbin_blobs(upstream, repo, pinned), rkbin_blobs(upstream, repo, head))
     notes = [f"`{branch}` is {result['ahead_by']} commits ahead of the pin (compare status: {result['status']})."]
     if changed:
-        notes.append("PX30 files changed: " + ", ".join(f"`{name}`" for name in changed) + ".")
+        notes.append("Files the bootloader build takes that differ: " + ", ".join(f"`{name}`" for name in changed) + ".")
     elif result["ahead_by"]:
         notes.append("None of the files the bootloader build takes (PX30 blobs, `PX30MINIALL.ini`, `boot_merger`) changed.")
     links = [f"Changes: https://github.com/{repo}/compare/{pinned[:12]}...{head[:12]}"]
     return Result("rkbin", "rkbin", pinned[:12], head[:12], bool(changed), pins, links, notes, "boot loader")
 
 
-def rust(upstream):
-    pins = (
+def rust_pins():
+    return (
         pin_values(".github/workflows/rootfs.yml", r"--default-toolchain\s+(\S+)", "--default-toolchain")
         + pin_values(".github/workflows/rauc.yml", r"--default-toolchain\s+(\S+)", "--default-toolchain")
         + workflow_env(".github/workflows/agent.yml", "RUST_TOOLCHAIN")
     )
+
+
+def rust(upstream):
+    pins = rust_pins()
     pinned = oldest(pins)
     manifest = upstream.text("https://static.rust-lang.org/dist/channel-rust-stable.toml")
     match = re.search(r'^\[pkg\.rust\]\nversion = "(\d+\.\d+\.\d+)', manifest, re.M)
@@ -485,9 +528,13 @@ def inter(upstream):
     return Result("inter", "Inter font", pinned, newest, numeric(newest) > numeric(pinned), pins, links, notes)
 
 
-def wake_words(upstream):
+def wake_word_pins():
     pins = make_var("buildroot/package/wallview-wake-words/wallview-wake-words.mk", "WALLVIEW_WAKE_WORDS_VERSION")
-    pins += pin_values("tools/voice/fetch-wake-words.sh", r"^release=https://github\.com/kahrendt/microWakeWord/releases/download/(\S+)$", "release")
+    return pins + pin_values("tools/voice/fetch-wake-words.sh", r"^release=https://github\.com/kahrendt/microWakeWord/releases/download/(\S+)$", "release")
+
+
+def wake_words(upstream):
+    pins = wake_word_pins()
     pinned = min((pin.value for pin in pins), key=wake_word_key)
     prefix = re.match(r"([a-z_]+?_)\d{8}", pinned).group(1)
     releases = upstream.github("repos/kahrendt/microWakeWord/releases?per_page=100")
@@ -499,22 +546,22 @@ def wake_words(upstream):
     return Result("wake-words", "Wake word model okay_nabu", pinned, newest, wake_word_key(newest) > wake_word_key(pinned), pins, links, mismatch_note(pins))
 
 
-COMPONENTS = (
-    linux_kernel,
-    linux_lts,
-    linux_firmware,
-    buildroot,
-    buildroot_lts,
-    chromium,
-    simplicity_sdk,
-    silabs_firmware_builder,
-    uboot,
-    tfa,
-    rkbin,
-    rust,
-    inter,
-    wake_words,
-)
+COMPONENTS = {
+    "linux": linux_kernel,
+    "linux-lts": linux_lts,
+    "linux-firmware": linux_firmware,
+    "buildroot": buildroot,
+    "buildroot-lts": buildroot_lts,
+    "chromium": chromium,
+    "simplicity-sdk": simplicity_sdk,
+    "silabs-firmware-builder": silabs_firmware_builder,
+    "u-boot": uboot,
+    "tf-a": tfa,
+    "rkbin": rkbin,
+    "rust": rust,
+    "inter": inter,
+    "wake-words": wake_words,
+}
 
 
 def render(result):
@@ -530,13 +577,25 @@ def render(result):
     return "\n".join(lines) + "\n"
 
 
-def plan(results, issues):
+def issue_key(issue):
+    match = MARKER_PATTERN.search(issue.get("body") or "")
+    return match.group(1) if match else None
+
+
+def plan(results, issues, known=()):
     by_key = {}
-    for issue in sorted(issues, key=lambda issue: issue["number"]):
-        match = MARKER_PATTERN.search(issue.get("body") or "")
-        if match and match.group(1) not in by_key:
-            by_key[match.group(1)] = issue
     actions = []
+    for issue in sorted(issues, key=lambda issue: issue["number"]):
+        key = issue_key(issue)
+        if key is None:
+            continue
+        if key in by_key:
+            comment = f"Duplicate of #{by_key[key]['number']}. Closing."
+            actions.append(Action("close", key, issue["number"], comment=comment))
+        elif known and key not in known:
+            actions.append(Action("close", key, issue["number"], comment="The version watch no longer checks this component. Closing."))
+        else:
+            by_key[key] = issue
     for result in results:
         issue = by_key.get(result.key)
         if result.behind:
@@ -549,7 +608,7 @@ def plan(results, issues):
                     comment = f"Now `{result.pinned}` → `{result.newest}`."
                 actions.append(Action("update", result.key, issue["number"], result.title, body, comment))
         elif issue is not None:
-            comment = f"The pin `{result.pinned}` has caught up with the newest upstream release `{result.newest}`. Closing."
+            comment = f"The pin `{result.pinned}` is no longer behind upstream (newest `{result.newest}`). Closing."
             actions.append(Action("close", result.key, issue["number"], comment=comment))
     return actions
 
@@ -572,14 +631,13 @@ class Issues:
                 "User-Agent": USER_AGENT,
             },
         )
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return json.loads(response.read() or b"null")
+        return json.loads(fetch(request, attempts=1 if method == "POST" else 3) or b"null")
 
     def open_watch_issues(self):
         issues = []
         page = 1
         while True:
-            batch = self.request("GET", f"issues?state=open&creator={urllib.request.quote(BOT)}&per_page=100&page={page}")
+            batch = self.request("GET", f"issues?state=open&creator={urllib.parse.quote(BOT)}&per_page=100&page={page}")
             issues += [issue for issue in batch if "pull_request" not in issue and issue["user"]["login"] == BOT]
             if len(batch) < 100:
                 return issues
@@ -587,43 +645,53 @@ class Issues:
 
     def apply(self, action):
         if action.kind == "create":
-            issue = self.request("POST", "issues", {"title": action.title, "body": action.body})
-            return issue["number"]
+            return self.request("POST", "issues", {"title": action.title, "body": action.body})["number"]
         if action.kind == "update":
             self.request("PATCH", f"issues/{action.number}", {"title": action.title, "body": action.body})
             if action.comment:
                 self.request("POST", f"issues/{action.number}/comments", {"body": action.comment})
             return action.number
-        self.request("POST", f"issues/{action.number}/comments", {"body": action.comment})
         self.request("PATCH", f"issues/{action.number}", {"state": "closed", "state_reason": "completed"})
+        self.request("POST", f"issues/{action.number}/comments", {"body": action.comment})
         return action.number
 
 
-def check(upstream, names):
+def check(upstream, keys):
     results = []
     errors = []
-    for component in COMPONENTS:
-        if names and component.__name__ not in names:
+    for key, component in COMPONENTS.items():
+        if keys and key not in keys:
             continue
         try:
             results.append(component(upstream))
         except Exception as error:
-            errors.append((component.__name__, f"{type(error).__name__}: {error}"))
+            errors.append((key, f"{type(error).__name__}: {error}"))
     return results, errors
 
 
-def report(results, errors):
+def link_chromium_bump(results, issues):
+    bump = [issue for issue in issues if issue["title"].startswith("Chromium root: newer Debian packages than pin")]
+    for result in results:
+        if result.key == "chromium" and bump:
+            result.notes.append(f"The bump job's issue: #{bump[0]['number']}.")
+
+
+def cell(text):
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def report(results, errors, lines):
     rows = [(result.name, result.pinned, result.newest, "behind" if result.behind else "current") for result in results]
-    rows += [(name, "", "", f"error: {message}") for name, message in errors]
-    widths = [max(len(row[column]) for row in rows + [("component", "pinned", "newest", "state")]) for column in range(3)]
-    lines = [f"{'component':<{widths[0]}}  {'pinned':<{widths[1]}}  {'newest':<{widths[2]}}  state"]
-    lines += [f"{name:<{widths[0]}}  {pinned:<{widths[1]}}  {newest:<{widths[2]}}  {state}" for name, pinned, newest, state in rows]
-    print("\n".join(lines))
+    rows += [(key, "", "", f"error: {message}") for key, message in errors]
+    header = ("component", "pinned", "newest", "state")
+    widths = [max(len(row[column]) for row in rows + [header]) for column in range(3)]
+    print("\n".join(f"{a:<{widths[0]}}  {b:<{widths[1]}}  {c:<{widths[2]}}  {d}" for a, b, c, d in [header] + rows))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as handle:
             handle.write("| Component | Pinned | Newest | State |\n|---|---|---|---|\n")
-            handle.writelines(f"| {name} | `{pinned}` | `{newest}` | {state} |\n" for name, pinned, newest, state in rows)
+            handle.writelines(f"| {cell(a)} | `{cell(b)}` | `{cell(c)}` | {cell(d)} |\n" for a, b, c, d in rows)
+            handle.write("\n" + "".join(f"- {line}\n" for line in lines))
 
 
 def main():
@@ -631,38 +699,41 @@ def main():
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="owner/name whose issues to keep in step")
     parser.add_argument("--dry-run", action="store_true", help="print the issue changes instead of making them")
     parser.add_argument("--show-bodies", action="store_true", help="print the issue bodies in a dry run")
-    parser.add_argument("components", nargs="*", help="check only these components (function names)")
+    parser.add_argument("components", nargs="*", help=f"check only these components: {', '.join(COMPONENTS)}")
     args = parser.parse_args()
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
-    known = {component.__name__ for component in COMPONENTS}
-    unknown = set(args.components) - known
+    unknown = set(args.components) - COMPONENTS.keys()
     if unknown:
-        parser.error(f"unknown components: {', '.join(sorted(unknown))}; known: {', '.join(sorted(known))}")
+        parser.error(f"unknown components: {', '.join(sorted(unknown))}")
     if not args.dry_run and not (args.repo and token):
         parser.error("keeping issues in step needs --repo and GITHUB_TOKEN; use --dry-run to only print")
     results, errors = check(Upstream(token), set(args.components))
-    report(results, errors)
     issues = []
     if args.repo and token:
         issues = Issues(args.repo, token).open_watch_issues()
-    elif args.dry_run:
-        print("\nno --repo or token: planning as if no watch issue were open")
-    actions = plan(results, issues)
-    print()
+    link_chromium_bump(results, issues)
+    actions = plan(results, issues, COMPONENTS.keys())
+    lines = [] if args.repo and token else ["no --repo or token: planned as if no watch issue were open"]
     if not actions:
-        print("issues: nothing to change")
+        lines.append("issues: nothing to change")
     for action in actions:
         target = f"#{action.number}" if action.number else "new issue"
         label = action.title or action.comment
         if args.dry_run:
-            print(f"would {action.kind} {target}: {label}")
+            lines.append(f"would {action.kind} {target}: {label}")
             if args.show_bodies and action.body:
-                print("    " + action.body.replace("\n", "\n    "))
-        else:
+                lines[-1] += "\n    " + action.body.rstrip().replace("\n", "\n    ")
+            continue
+        try:
             number = Issues(args.repo, token).apply(action)
-            print(f"{action.kind}d #{number}: {label}")
-    for name, message in errors:
-        print(f"error: {name}: {message}", file=sys.stderr)
+        except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as error:
+            errors.append((action.key, f"could not {action.kind} {target}: {error}"))
+        else:
+            lines.append(f"{action.kind}d #{number}: {label}")
+    report(results, errors, [line.split("\n", 1)[0] for line in lines])
+    print("\n" + "\n".join(lines))
+    for key, message in errors:
+        print(f"error: {key}: {message}", file=sys.stderr)
     return 1 if errors else 0
 
 
