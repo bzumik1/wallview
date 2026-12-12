@@ -819,7 +819,8 @@ C init routines are gone from the start-up. `app_init` is naked asm: `rom_timer_
 the app region `0x20000000-0x2000006f` as four `stmia` of seven registers, then `rom_nvic_init` and the vendor's
 post-NVIC stores. Nothing runs before `rom_timer_load` that the vendor does not run there. `tests/test_asm.py` checks
 the ROM call order and argument, the app region against the image modelled from touch-firmware.md 12.2 and the cfg,
-nothing else written, the INT port writes and the 91 cycles from `rom_clock_afe_init` to `rom_nvic_init`.
+nothing else written, the INT port writes and the 99 cycles from `rom_clock_afe_init` to `rom_nvic_init` (91 plus the
+8-cycle constant load of V-t4).
 `accept.py` (`STEP0_STARTUP_CHECK`) runs ours and the vendor from power-on and through a reset line, watchdog and
 `SYSRESETREQ` reset under the RAM policies `zero`, `kept`, `random` 1 and 2 and requires every lead <= 0, one lead set
 for all 16 start-ups, and no write to the I²C pins or pads before `rom_i2c_init`. The MMIO trace records a store's value
@@ -1144,19 +1145,28 @@ at most 10) branches past the store for asleep and the unread mask, the second (
 it for every PC outside the loop; the rewind falls through to the store. The store writes only the low byte, because
 the high bytes are 0x0000C2 on every rewound PC; Thumb-1 has no SP-relative `strb`, so it is `add r1, sp, #24; strb r0,
 [r1]` (r1 is dead after the acknowledge). V-t2 had r8 = 0x40001084 and needed a third instruction, `movs r2, #0x50`,
-which cost 1 + ws cycles of start on the rewind path. `reset_handler` loads the constants after the vendor's post-NVIC
-stores, immediately before `bl mode_loop` (`adr r0`, `ldm r0, {r0-r2}`, three `mov`, from a 3-word table after the
-start-up tables), so everything up to `rom_nvic_init` is the start-up of V-s instruction for instruction: the reset
-takes 30 cycles to `rom_timer_load` again (V-t2 loaded them right after the first MMIO write, +7 cycles there, which
-broke G-BOOT-4's "nothing runs before `rom_timer_load` that the vendor does not run there"). This is safe because IRQ3
-needs a conversion, and the first conversion starts in the ROM scan code of frame 1, after `rom_frame_start`;
-`test_accept.BootOrder` checks it in every scenario of `wait_scenarios` and `quiet_scenarios` at `word` N = 0, N = 2 b1
-p1 and `uniform` ws 1.0 over 150 ms: `mode_loop` is entered before the first exception 19 entry, and r8-r10 hold the
-constants at every exception 19 entry (`idle`, N = 0: loaded at 28.04 ms, first entry at 28.94 ms, 21677 cycles later).
-Open [I] for the ROM reviewer: between `rom_nvic_init` enabling IRQ 3 and the load (about 15 cycles at N = 0) r8-r10
-are not yet set (Cortex-M0 high registers are UNKNOWN after reset), so the order is safe only if no AFE interrupt can be
-pending there, also after a warm or watchdog reset; the simulator shows none, but its AFE model starts no conversion
-before the scan. V-t2 had no such window; loading before `rom_nvic_init` would delay it and break the G-BOOT-4 gate.
+which cost 1 + ws cycles of start on the rewind path. `reset_handler` loads the constants after the fourth `stmia` of
+the app region, immediately before `bl rom_nvic_init` (`adr r0`, `ldm r0, {r0-r2}`, three `mov`, from a 3-word table
+after the start-up tables; r0-r2 are dead there and `rom_nvic_init` takes no arguments), so r8-r10 are valid before
+`rom_nvic_init` enables IRQ 3 (V-t4). Everything up to `rom_clock_afe_init` is still the start-up of V-s instruction for
+instruction: the reset takes 30 cycles to `rom_timer_load` (V-t2 loaded them right after the first MMIO write, +7
+cycles there, which broke G-BOOT-4's "nothing runs before `rom_timer_load` that the vendor does not run there"). The load
+costs 8 cycles at N = 0 (8 / 10 / 12 / 16 at ws 0 / 0.25 / 0.5 / 1.0): `rom_nvic_init` and `frame_start` 1 come that much
+later than A, every other start-up event is equal, and against the vendor `rom_nvic_init` stays earlier at every ws
+(-40 before the load, so -32 / -30 / -28 / -24). `test_asm` pins 99 cycles from `rom_clock_afe_init` to `rom_nvic_init`
+(91 before the load). V-t3 loaded the constants after the post-NVIC stores, immediately before `bl mode_loop`, which
+left about 15 cycles at N = 0 with IRQ 3 enabled and r8-r10 not yet set (Cortex-M0 high registers are UNKNOWN after
+reset); a line-done left pending by a warm or watchdog reset would then have run the handler on garbage constants.
+With the V-t4 order such an interrupt takes the vendor's path: the handler acknowledges, the stacked PC is outside
+0xC24E-0xC272, so there is no rewind, and it enters `irq3_line_done`. No ROM function writes r8-r10, so the values
+survive `rom_nvic_init` and everything after it. `test_accept.StaleIrq3` sets the AFE line-done flag and IRQ 3 pending
+at the `rom_nvic_init` entry of a boot (`idle`, at `word` N = 0, N = 2 b1 p1 and `uniform` ws 1.0, 150 ms): no finding,
+exactly one exception 19 entry before `frame_start` 1, with the stacked PC outside the rewind window and the constants
+in r8-r10, one `irq3_line_done` entry, then as many frames and one more exception 19 entry than the same boot without
+the injection. On V-t3's order the same test fails with a code write through the unset r8. `test_accept.BootOrder`
+checks in every scenario of `wait_scenarios` and `quiet_scenarios` at the same corners over 150 ms that r8-r10 hold
+the constants at the `rom_nvic_init` entry and at every exception 19 entry, and that `mode_loop` is entered before the
+first exception 19 entry.
 N = 0: asleep 20, rewind 24, elsewhere 23 cycles in `test_irq3_afe` (V-s 24, 27, 27; V-t2 rewind 25). The exposure
 of exception 19 has two values, one per path (`driver`, 500 ms): 5/7 at N = 0, 9/13 at `word` N = 1 b1 p1 and 13/19 at
 N = 2 (V-s 8/9, 13/15, 18/21); the lower value equals the vendor's 5/9/13, the higher one is above it. Jakub's grant

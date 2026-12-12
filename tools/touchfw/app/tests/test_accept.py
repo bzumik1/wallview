@@ -1326,18 +1326,100 @@ class BootOrder(unittest.TestCase):
                         def on_entry(self, c):
                             seen.setdefault("loaded", c.now())
 
+                    class Enabling:
+                        def on_entry(self, c):
+                            seen.setdefault("nvic_init", [c.mu.reg_read(r) for r in
+                                                          (UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10)])
+
                     def on_event(event, t, data):
                         if event == "exception" and data["exc"] == 19:
                             seen.setdefault("irq3", []).append(
                                 (t, [chip.mu.reg_read(r) for r in (UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10)]))
                     chip.add_call_watch(loaded_at, Loaded())
+                    chip.add_call_watch(rom.BY_SYMBOL["rom_nvic_init"].target, Enabling())
                     chip.listen(on_event)
                     if driver:
                         sim.host.start("driver", mainline_driver)
                     sim.run_ms(self.HORIZON_MS)
                     self.assertIn("irq3", seen, (corner, name))
+                    self.assertEqual(seen["nvic_init"], constants, (corner, name))
                     self.assertLess(seen["loaded"], seen["irq3"][0][0], (corner, name))
                     self.assertEqual({tuple(values) for _, values in seen["irq3"]}, {tuple(constants)}, (corner, name))
+
+
+class StaleIrq3(unittest.TestCase):
+    CORNERS = BootOrder.CORNERS
+    HORIZON_MS = 150
+    REWIND_WINDOW = (0xC24E, 0xC272)
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        from pathlib import Path
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.image = Path(support.build.build("vendor", cls.tmp.name)[0]["image"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def boot(self, corner, stale):
+        import struct
+        import rom
+        from unicorn.arm_const import UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_SP
+        _, _, _, system = accept.sim_imports()
+        from periph import AFE_STATUS
+        name, fingers, _, _ = accept.quiet_scenarios()[0]
+        sim = system.vendor_system(str(self.image), panel=accept.replay_panel(fingers, {}), take_point="instr",
+                                   **accept.corner_options(corner))
+        chip, seen = sim.chip, {"irq3": [], "frames": [], "line_done": []}
+
+        class Inject:
+            def on_entry(self, c):
+                if stale and "injected" not in seen:
+                    seen["injected"] = c.now()
+                    sim.afe.put(AFE_STATUS, 2, sim.afe.get(AFE_STATUS, 2) | 0x80)
+                    c.pend_irq(3)
+
+        class Mark:
+            def __init__(self, key):
+                self.key = key
+
+            def on_entry(self, c):
+                seen[self.key].append(c.now())
+
+        def on_event(event, t, data):
+            if event == "exception" and data["exc"] == 19:
+                sp = chip.mu.reg_read(UC_ARM_REG_SP)
+                stacked = struct.unpack("<I", bytes(chip.read_ram(sp + 24, 4)))[0]
+                seen["irq3"].append((t, [chip.mu.reg_read(r) for r in (UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10)],
+                                     stacked))
+        chip.add_call_watch(rom.BY_SYMBOL["rom_nvic_init"].target, Inject())
+        chip.add_call_watch(rom.BY_SYMBOL["rom_frame_start"].target, Mark("frames"))
+        chip.add_call_watch(rom.BY_SYMBOL["rom_irq3_line_done"].target, Mark("line_done"))
+        chip.listen(on_event)
+        sim.run_ms(self.HORIZON_MS)
+        return seen, list(chip.findings)
+
+    def test_a_line_done_left_pending_before_nvic_init_takes_the_elsewhere_path_once_and_the_scan_runs_on(self):
+        import rom
+        constants = [0x40001050, rom.BY_SYMBOL["rom_irq3_line_done"].target | 1, -0xC250 & 0xFFFFFFFF]
+        for corner in self.CORNERS:
+            clean, clean_findings = self.boot(corner, False)
+            stale, stale_findings = self.boot(corner, True)
+            self.assertEqual((clean_findings, stale_findings), ([], []), corner)
+            first = stale["frames"][0]
+            early = [entry for entry in stale["irq3"] if entry[0] < first]
+            self.assertEqual([entry for entry in clean["irq3"] if entry[0] < clean["frames"][0]], [], corner)
+            self.assertEqual(len(early), 1, corner)
+            t, values, stacked = early[0]
+            self.assertGreaterEqual(t, stale["injected"], corner)
+            self.assertFalse(self.REWIND_WINDOW[0] <= stacked <= self.REWIND_WINDOW[1], (corner, hex(stacked)))
+            self.assertEqual(values, constants, corner)
+            self.assertEqual(len([d for d in stale["line_done"] if t <= d < first]), 1, corner)
+            self.assertEqual({tuple(v) for _, v, _ in stale["irq3"]}, {tuple(constants)}, corner)
+            self.assertEqual(len(stale["frames"]), len(clean["frames"]), corner)
+            self.assertEqual(len(stale["irq3"]) - 1, len(clean["irq3"]), corner)
 
 
 if __name__ == "__main__":
