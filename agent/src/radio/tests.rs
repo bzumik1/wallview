@@ -64,11 +64,21 @@ fn a_rejected_upload_is_retried_from_the_menu() {
 }
 
 #[test]
-fn lost_xmodem_replies_resend_the_block() {
+fn refused_xmodem_blocks_are_sent_again() {
     let mut chip = Chip::running(Firmware::ZigbeeNcp);
-    chip.faults.lose_block_replies = vec![2, 5];
+    chip.faults.refuse_blocks = vec![2, 5, 5];
     assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::Installed(_)));
     assert_eq!(chip.uploads, 1);
+}
+
+#[test]
+fn a_lost_xmodem_reply_restarts_the_upload_instead_of_sending_the_block_again() {
+    let mut chip = Chip::running(Firmware::ZigbeeNcp);
+    chip.faults.lose_block_replies = vec![2];
+    assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::Installed(_)));
+    assert_eq!(chip.uploads, 2);
+    assert!(!chip.partial_started);
+    assert!(!chip.menu_input.contains(&0x01));
 }
 
 #[test]
@@ -212,6 +222,8 @@ fn the_bridge_opens_for_a_hand_flash_only_when_the_agent_cannot_recover_the_radi
         assert_eq!(bare.bridge_kind(&busy), None, "{mode:?}");
         let queued = State { job: Some(super::Job::Update), ..state(&bootloader, None) };
         assert_eq!(bare.bridge_kind(&queued), None, "{mode:?}");
+        let failed = State { last_error: "block 3 of 9 was not acknowledged".into(), ..state(&bootloader, Some(Mode::ZigbeeCoordinator)) };
+        assert_eq!(carrying.bridge_kind(&failed), Some(BridgeKind::Recovery), "{mode:?}");
     }
     let coordinator = radio(Mode::ZigbeeCoordinator, &[]);
     assert_eq!(coordinator.bridge_kind(&state(&ncp, None)), Some(BridgeKind::Coordinator));
@@ -229,7 +241,7 @@ fn a_flash_and_an_os_update_never_run_together() {
     let mut bridge = radio(Mode::ZigbeeCoordinator, &[]);
     bridge.update = update.clone();
     let mut hold = None;
-    assert!(!guard_upload(&bridge, &[UploadEvent::Began], &mut hold));
+    assert!(!guard_upload(&bridge, &[UploadEvent::Began], &mut hold, &super::Gate::default()));
     assert!(hold.is_none());
     assert!(!flashing());
     update.set_changing(false);
@@ -239,6 +251,14 @@ fn a_flash_and_an_os_update_never_run_together() {
     FLASHING.store(false, Ordering::SeqCst);
     assert!(outcome.as_ref().is_some_and(|outcome| outcome.reason.contains("radio is being flashed")), "{:?}", outcome.map(|outcome| outcome.reason));
     assert!(!update.changing_os());
+    assert!(super::begin_restart());
+    let refusal = RebootHold::take(&update).err().unwrap_or_default();
+    assert!(refusal.contains("restarting"), "{refusal}");
+    assert!(!flashing());
+    super::restart_issued(false);
+    FLASHING.store(true, Ordering::SeqCst);
+    assert!(!super::begin_restart());
+    FLASHING.store(false, Ordering::SeqCst);
 }
 
 #[test]
@@ -248,7 +268,7 @@ fn the_recovery_bridge_sees_when_a_host_upload_runs() {
     assert!(watch.feed(b"\r\nbegin up").is_empty());
     assert_eq!(watch.feed(b"load\r\nC"), vec![UploadEvent::Began]);
     assert!(watch.feed(&[0x06, 0x15, 0x06, b'C', b'B', b'L']).is_empty());
-    assert_eq!(watch.feed(b"\r\nSerial upload complete\r\nBL > "), vec![UploadEvent::Ended]);
+    assert_eq!(watch.feed(b"\r\nSerial upload complete\r\nBL > "), vec![UploadEvent::Completed, UploadEvent::Ended]);
     assert_eq!(watch.feed(b"\r\nbegin upload\r\nC\x18\x18\r\nSerial upload aborted\r\ntimeout\r\nBL > "), vec![UploadEvent::Began, UploadEvent::Ended]);
 }
 

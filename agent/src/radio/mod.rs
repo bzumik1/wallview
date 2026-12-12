@@ -38,6 +38,8 @@ const BOOT_TOOL: &str = "wallview-boot";
 const NO_REBOOT_FILE: &str = "/run/wallview/no-reboot";
 const REBOOT_HOLD_SECONDS: &str = "600";
 const TOOL_LIMIT: Duration = Duration::from_secs(10);
+const RESTART_GRACE: Duration = Duration::from_secs(120);
+const HOLD_RENEWAL: Duration = Duration::from_secs(120);
 const ROUTER_PROVEN: bool = false;
 const THREAD_READY: bool = false;
 const MARKER_PROBES: usize = 3;
@@ -58,6 +60,7 @@ const USER_TIMEOUT_MS: i32 = 25_000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DO_NOT_POWER_OFF: &str = "Do not restart or power off the panel.";
 const CHECKING: &str = "Checking the radio";
+const RUN_KEY: u8 = b'2';
 const HOST_CONNECTED: &str =
     "A Zigbee host is connected to the radio. Back up ZHA and disable it (or stop Zigbee2MQTT) before the radio firmware changes.";
 
@@ -110,8 +113,30 @@ impl Mode {
 
 static FLASHING: AtomicBool = AtomicBool::new(false);
 
+static RESTARTING: AtomicBool = AtomicBool::new(false);
+
 pub fn flashing() -> bool {
     FLASHING.load(Ordering::SeqCst)
+}
+
+pub fn begin_restart() -> bool {
+    RESTARTING.store(true, Ordering::SeqCst);
+    if flashing() {
+        RESTARTING.store(false, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+pub fn restart_issued(succeeded: bool) {
+    if !succeeded {
+        RESTARTING.store(false, Ordering::SeqCst);
+        return;
+    }
+    thread::spawn(|| {
+        thread::sleep(RESTART_GRACE);
+        RESTARTING.store(false, Ordering::SeqCst);
+    });
 }
 
 fn uptime_seconds() -> Option<u64> {
@@ -126,19 +151,24 @@ fn reboots_held() -> bool {
     };
     match (text.trim().parse::<u64>(), uptime_seconds()) {
         (Ok(deadline), Some(now)) => deadline > now,
-        _ => true,
+        (Err(_), _) => false,
+        (Ok(_), None) => true,
     }
 }
 
 struct RebootHold {
     held: bool,
     deadline: Option<String>,
+    renewed: Instant,
 }
 
 impl RebootHold {
     fn take(update: &Update) -> Result<RebootHold, String> {
         FLASHING.store(true, Ordering::SeqCst);
-        let mut hold = RebootHold { held: false, deadline: None };
+        let mut hold = RebootHold { held: false, deadline: None, renewed: Instant::now() };
+        if RESTARTING.load(Ordering::SeqCst) {
+            return Err("The panel is restarting: apply the radio mode when it is back.".into());
+        }
         if update.changing_os() {
             return Err("A WallView OS update is running: apply the radio mode when it has finished.".into());
         }
@@ -151,6 +181,21 @@ impl RebootHold {
         hold.held = true;
         hold.deadline = fs::read_to_string(NO_REBOOT_FILE).ok();
         Ok(hold)
+    }
+
+    fn renew(&mut self) {
+        if !self.held || self.renewed.elapsed() < HOLD_RENEWAL {
+            return;
+        }
+        self.renewed = Instant::now();
+        if self.deadline.as_ref().is_some_and(|deadline| fs::read_to_string(NO_REBOOT_FILE).ok().as_ref() != Some(deadline)) {
+            return;
+        }
+        if command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
+            self.deadline = fs::read_to_string(NO_REBOOT_FILE).ok();
+        } else {
+            crate::log_warning!("radio: cannot renew the restart hold of the health supervisor");
+        }
     }
 }
 
@@ -446,7 +491,8 @@ impl Radio {
             return None;
         }
         if matches!(state.running, Some(Running::Bootloader(_))) {
-            return (!self.can_recover(state.marker)).then_some(BridgeKind::Recovery);
+            let agent_flashes = self.can_recover(state.marker) && state.last_error.is_empty();
+            return (!agent_flashes).then_some(BridgeKind::Recovery);
         }
         (self.mode() == Mode::ZigbeeCoordinator && state.marker.is_none()).then_some(BridgeKind::Coordinator)
     }
@@ -656,7 +702,7 @@ impl Radio {
     }
 
     fn flash(&self, serial: &mut Serial, mode: Mode, image: &Image, running: &Running) -> Result<(), String> {
-        let _hold = RebootHold::take(&self.update)?;
+        let mut hold = RebootHold::take(&self.update)?;
         let target = Radio::payload(image)?;
         let fallback = running
             .firmware()
@@ -668,7 +714,10 @@ impl Radio {
         self.state().marker = Some(mode);
         self.changed();
         crate::log_notice!("radio: installing {} ({}) over {}", target.name, image.sha256, running.describe());
-        let outcome = flasher::install(serial, &target, fallback.as_ref(), running, &mut |step| self.report(step));
+        let outcome = flasher::install(serial, &target, fallback.as_ref(), running, &mut |step| {
+            hold.renew();
+            self.report(step);
+        });
         let (now, result) = match outcome {
             Err(error) => {
                 self.set_running(None);
@@ -837,10 +886,12 @@ fn bridge(radio: &Radio, kind: BridgeKind, node_name: &str, friendly_name: &str,
     let mut refused_logged: Vec<std::net::IpAddr> = Vec::new();
     let reap = |session: &mut Option<Session>, refused_logged: &mut Vec<std::net::IpAddr>| {
         if session.as_ref().is_some_and(Session::finished) {
-            session.take().unwrap().stop(&serial);
+            let finished = session.take().unwrap();
+            let probe = kind == BridgeKind::Recovery || finished.saw_upload();
+            finished.stop(&serial);
             refused_logged.clear();
             crate::log_info!("radio: Zigbee host disconnected");
-            if kind == BridgeKind::Recovery {
+            if probe {
                 radio.request_probe();
             }
         }
@@ -862,7 +913,7 @@ fn bridge(radio: &Radio, kind: BridgeKind, node_name: &str, friendly_name: &str,
                     let _ = stream.shutdown(Shutdown::Both);
                     continue;
                 }
-                match Session::start(stream, &serial, radio.clone()) {
+                match Session::start(stream, &serial, radio.clone(), kind == BridgeKind::Recovery) {
                     Ok(started) => {
                         crate::log_info!("radio: Zigbee host {peer} connected");
                         session = Some(started);
@@ -896,13 +947,29 @@ fn probe_after_hand_flash(serial: &mut dyn link::Link, hint: Option<Firmware>, w
     Ok(running)
 }
 
-fn guard_upload(radio: &Radio, events: &[UploadEvent], hold: &mut Option<RebootHold>) -> bool {
+#[derive(Default)]
+struct Gate {
+    uploading: AtomicBool,
+    complete: AtomicBool,
+    uploaded: AtomicBool,
+}
+
+impl Gate {
+    fn may_run(&self) -> bool {
+        self.uploading.load(Ordering::SeqCst) || self.complete.load(Ordering::SeqCst)
+    }
+}
+
+fn guard_upload(radio: &Radio, events: &[UploadEvent], hold: &mut Option<RebootHold>, gate: &Gate) -> bool {
     for event in events {
         match event {
             UploadEvent::Began => match RebootHold::take(&radio.update) {
                 Ok(taken) => {
                     crate::log_notice!("radio: a host uploads firmware to the radio's bootloader");
                     *hold = Some(taken);
+                    gate.complete.store(false, Ordering::SeqCst);
+                    gate.uploading.store(true, Ordering::SeqCst);
+                    gate.uploaded.store(true, Ordering::SeqCst);
                 }
                 Err(error) => {
                     crate::log_notice!("radio: closing the bridge: {error}");
@@ -910,8 +977,10 @@ fn guard_upload(radio: &Radio, events: &[UploadEvent], hold: &mut Option<RebootH
                     return false;
                 }
             },
+            UploadEvent::Completed => gate.complete.store(true, Ordering::SeqCst),
             UploadEvent::Ended => {
                 crate::log_info!("radio: the bootloader upload by hand ended");
+                gate.uploading.store(false, Ordering::SeqCst);
                 *hold = None;
             }
         }
@@ -920,15 +989,20 @@ fn guard_upload(radio: &Radio, events: &[UploadEvent], hold: &mut Option<RebootH
     true
 }
 
+fn without_run_key(data: &[u8]) -> Vec<u8> {
+    data.iter().copied().filter(|&byte| byte != RUN_KEY).collect()
+}
+
 struct Session {
     stream: TcpStream,
     stop: Arc<AtomicBool>,
     workers: Vec<thread::JoinHandle<()>>,
     radio: Radio,
+    gate: Arc<Gate>,
 }
 
 impl Session {
-    fn start(stream: TcpStream, serial: &File, radio: Radio) -> io::Result<Self> {
+    fn start(stream: TcpStream, serial: &File, radio: Radio, recovery: bool) -> io::Result<Self> {
         stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -940,19 +1014,24 @@ impl Session {
         let mut from_client = stream.try_clone()?;
         flush_serial(serial);
         let stop = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(Gate::default());
 
         let uplink_stop = stop.clone();
         let uplink_radio = radio.clone();
+        let uplink_gate = gate.clone();
         let uplink = thread::spawn(move || {
             let mut buffer = [0u8; BUFFER];
             let mut watch = UploadWatch::default();
             let mut hold: Option<RebootHold> = None;
             while !uplink_stop.load(Ordering::SeqCst) {
+                if let Some(hold) = hold.as_mut() {
+                    hold.renew();
+                }
                 match from_serial.read(&mut buffer) {
                     Ok(0) => {}
                     Ok(count) => {
                         let events = watch.feed(&buffer[..count]);
-                        if !guard_upload(&uplink_radio, &events, &mut hold) {
+                        if !guard_upload(&uplink_radio, &events, &mut hold, &uplink_gate) {
                             break;
                         }
                         if to_client.write_all(&buffer[..count]).is_err() {
@@ -973,13 +1052,23 @@ impl Session {
         });
 
         let downlink_stop = stop.clone();
+        let guarded = recovery.then(|| gate.clone());
         let downlink = thread::spawn(move || {
             let mut buffer = [0u8; BUFFER];
+            let mut dropped_logged = false;
             while !downlink_stop.load(Ordering::SeqCst) {
                 match from_client.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(count) => {
-                        if let Err(error) = to_serial.write_all(&buffer[..count]) {
+                        let mut data = buffer[..count].to_vec();
+                        if guarded.as_ref().is_some_and(|gate| !gate.may_run()) && data.contains(&RUN_KEY) {
+                            data = without_run_key(&data);
+                            if !dropped_logged {
+                                crate::log_notice!("radio: dropped run (2) from the host: no upload in this connection has completed");
+                                dropped_logged = true;
+                            }
+                        }
+                        if let Err(error) = to_serial.write_all(&data) {
                             crate::log_notice!("radio: serial write: {error}");
                             break;
                         }
@@ -996,11 +1085,15 @@ impl Session {
         });
 
         radio.set_client(true);
-        Ok(Session { stream, stop, workers: vec![uplink, downlink], radio })
+        Ok(Session { stream, stop, workers: vec![uplink, downlink], radio, gate })
     }
 
     fn finished(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    fn saw_upload(&self) -> bool {
+        self.gate.uploaded.load(Ordering::SeqCst)
     }
 
     fn stop(self, serial: &File) {

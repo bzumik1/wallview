@@ -19,6 +19,7 @@ const POLL: Duration = Duration::from_millis(100);
 const BLOCK_RETRIES: usize = 3;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const RUN_TIMEOUT: Duration = Duration::from_secs(2);
+const MENU_RETURN: Duration = Duration::from_secs(15);
 const MENU_PROMPT: &[u8] = b"BL > ";
 const UPLOAD_BEGINS: &[u8] = b"begin upload";
 const VERSION_START: &[u8] = b"Bootloader v";
@@ -77,7 +78,8 @@ pub fn padded(image: &[u8]) -> Vec<u8> {
 
 enum Reply {
     Ack,
-    Retry,
+    Refused,
+    Silent,
     Left(Vec<u8>),
 }
 
@@ -108,26 +110,18 @@ fn drain(link: &mut dyn Link, mut received: Vec<u8>) -> io::Result<Vec<u8>> {
     Ok(received)
 }
 
-fn listen(link: &mut dyn Link, window: Duration) -> io::Result<Reply> {
-    let mut deadline = Instant::now() + window;
-    loop {
-        match next_byte(link, deadline)? {
-            None => return Ok(Reply::Retry),
-            Some(ACK) => return Ok(Reply::Ack),
-            Some(NAK) => deadline = Instant::now() + QUIET,
-            Some(READY) => {}
-            Some(other) => return Ok(Reply::Left(drain(link, vec![other])?)),
-        }
-    }
-}
-
 fn reply(link: &mut dyn Link) -> io::Result<Reply> {
-    let deadline = Instant::now() + BLOCK_TIMEOUT;
+    let mut deadline = Instant::now() + BLOCK_TIMEOUT + SETTLE;
+    let mut refused = false;
     loop {
         match next_byte(link, deadline)? {
-            None => return listen(link, SETTLE),
+            None if refused => return Ok(Reply::Refused),
+            None => return Ok(Reply::Silent),
             Some(ACK) => return Ok(Reply::Ack),
-            Some(NAK) => return listen(link, QUIET),
+            Some(NAK) => {
+                refused = true;
+                deadline = Instant::now() + QUIET;
+            }
             Some(READY) => {}
             Some(other) => return Ok(Reply::Left(drain(link, vec![other])?)),
         }
@@ -151,11 +145,11 @@ fn send_until_acknowledged(link: &mut dyn Link, data: &[u8]) -> io::Result<Reply
         }
         link.send(data)?;
         match reply(link)? {
-            Reply::Retry => continue,
+            Reply::Refused => continue,
             done => return Ok(done),
         }
     }
-    Ok(Reply::Retry)
+    Ok(Reply::Refused)
 }
 
 fn status_message(text: &[u8]) -> Option<Result<(), String>> {
@@ -170,18 +164,10 @@ fn status_message(text: &[u8]) -> Option<Result<(), String>> {
     Some(Err(if message.is_empty() { "the bootloader aborted the upload".into() } else { format!("the bootloader aborted the upload: {message}") }))
 }
 
-fn finish_status(link: &mut dyn Link) -> io::Result<Option<Result<(), String>>> {
-    let mut received = Vec::new();
-    wait_for(link, &mut received, STATUS_TIMEOUT, |text| status_message(text).is_some())?;
-    let status = status_message(&received);
-    wait_for(link, &mut received, MENU_TIMEOUT, |text| find(text, MENU_PROMPT).is_some())?;
-    Ok(status)
-}
-
 fn left_xmodem(link: &mut dyn Link, mut received: Vec<u8>, block: usize) -> io::Result<String> {
     if find(&received, MENU_PROMPT).is_none() {
         link.send(&[CAN, CAN, CAN])?;
-        wait_for(link, &mut received, STATUS_TIMEOUT, |text| find(text, MENU_PROMPT).is_some())?;
+        wait_for(link, &mut received, MENU_RETURN, |text| find(text, MENU_PROMPT).is_some())?;
     }
     Ok(match status_message(&received) {
         Some(Err(message)) => message,
@@ -206,9 +192,10 @@ pub fn upload(link: &mut dyn Link, image: &[u8], progress: &mut dyn FnMut(u8)) -
         match send_until_acknowledged(link, &packet(number, block))? {
             Reply::Ack => progress(((index + 1) * 100 / blocks) as u8),
             Reply::Left(received) => return Ok(Upload::Failed(left_xmodem(link, received, index + 1)?)),
-            Reply::Retry => {
+            Reply::Refused | Reply::Silent => {
                 link.send(&[CAN, CAN, CAN])?;
-                finish_status(link)?;
+                let mut received = Vec::new();
+                wait_for(link, &mut received, MENU_RETURN, |text| find(text, MENU_PROMPT).is_some())?;
                 return Ok(Upload::Failed(format!("block {} of {blocks} was not acknowledged", index + 1)));
             }
         }
@@ -291,6 +278,7 @@ pub fn cancel(link: &mut dyn Link) -> io::Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UploadEvent {
     Began,
+    Completed,
     Ended,
 }
 
@@ -305,12 +293,15 @@ impl UploadWatch {
         let mut events = Vec::new();
         for &byte in bytes {
             self.tail.push(byte);
+            if self.uploading && self.tail.ends_with(COMPLETE) {
+                events.push(UploadEvent::Completed);
+            }
             let marker = if self.uploading { MENU_PROMPT } else { UPLOAD_BEGINS };
             if self.tail.ends_with(marker) {
                 self.uploading = !self.uploading;
                 self.tail.clear();
                 events.push(if self.uploading { UploadEvent::Began } else { UploadEvent::Ended });
-            } else if self.tail.len() > UPLOAD_BEGINS.len() {
+            } else if self.tail.len() > COMPLETE.len() {
                 self.tail.remove(0);
             }
         }

@@ -272,12 +272,13 @@ impl Device {
     }
 
     pub fn reboot(&self) {
-        if crate::radio::flashing() {
+        if !crate::radio::begin_restart() {
             crate::log_warning!("Restart button ignored: the radio is being flashed");
             return;
         }
         command::run("wallview-log", &["shutdown", "--by", "home-assistant", "Restart button"], SHUTDOWN_LIMIT);
-        let _ = Command::new("reboot").status();
+        let restarted = Command::new("reboot").status().is_ok_and(|status| status.success());
+        crate::radio::restart_issued(restarted);
     }
 
     pub fn max_brightness(&self) -> u32 {

@@ -521,6 +521,12 @@ async def recover(chip, log_start):
     check("the bootloader menu answers through the bridge", MENU in read_until(connection, MENU, 5))
     await asyncio.sleep(1)
     holds = lines(BOOT_LOG).count("hold 600")
+    connection.sendall(b"2\r\n2")
+    await asyncio.sleep(1)
+    with open(AGENT_LOG) as file:
+        file.seek(log_start)
+        dropped_log = file.read()
+    check("a run key from the host never reaches the bootloader menu before a complete upload", chip.state == "bootloader" and not chip.partial_started and "dropped run (2)" in dropped_log, (chip.state, chip.partial_started))
     check("an idle host on the bootloader holds no restarts", not os.path.exists(NO_REBOOT) and DO_NOT_POWER_OFF not in (home_assistant.value("radio_status") or ""), (lines(BOOT_LOG), home_assistant.value("radio_status")))
 
     connection.sendall(b"1")

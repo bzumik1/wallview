@@ -31,6 +31,7 @@ enum State {
 #[derive(Default)]
 pub struct Faults {
     pub lose_block_replies: Vec<usize>,
+    pub refuse_blocks: Vec<usize>,
     pub lose_end_reply: bool,
     pub reject_uploads: usize,
     pub cut_uploads: usize,
@@ -206,6 +207,12 @@ impl Chip {
         if received.is_empty() && self.faults.reject_uploads > 0 {
             self.faults.reject_uploads -= 1;
             self.abort(b"GBL parse error");
+            return;
+        }
+        if let Some(index) = self.faults.refuse_blocks.iter().position(|&block| block == self.blocks + 1) {
+            self.faults.refuse_blocks.remove(index);
+            self.emit(&[0x15]);
+            self.receiving = Some(std::mem::take(received));
             return;
         }
         received.extend_from_slice(payload);

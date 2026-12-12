@@ -130,12 +130,13 @@ fn handle_command(client: &Client, device: &Device, topics: &Topics, topic: &str
         }
         publish_backlight(client, device, topics);
     } else if topic == topics.restart_press {
-        if crate::radio::flashing() {
+        if !crate::radio::begin_restart() {
             crate::log_warning!("mqtt: restart ignored: the radio is being flashed");
             return;
         }
         publish(client, &topics.availability, "offline".into(), true);
-        let _ = Command::new("reboot").status();
+        let restarted = Command::new("reboot").status().is_ok_and(|status| status.success());
+        crate::radio::restart_issued(restarted);
     } else if topic == topics.url_set {
         device.set_url(payload.trim());
         publish(client, &topics.url_state, device.url(), true);
