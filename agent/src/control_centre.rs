@@ -391,10 +391,6 @@ fn act(device: &Device, slow: &Sender<Act>, act: Act, seen: u64) {
         Act::Apply(Command { setting: Setting::Brightness(_), .. }) if !device.display_awake() => None,
         Act::Apply(Command { setting: setting @ (Setting::MicrophoneMute(_) | Setting::VoiceMode(_) | Setting::RememberedWakeWordMode), .. }) => act_on_voice(&device.voice, setting, seen),
         Act::Apply(Command { setting: Setting::AutoBrightness(auto), .. }) => device.brightness_control.choose_auto(auto).then_some(Act::StoreBrightness),
-        Act::Apply(Command { setting: Setting::Display(false), .. }) => {
-            device.screensaver.display_off(device);
-            None
-        }
         Act::Apply(command @ Command { setting: Setting::Brightness(_) | Setting::Display(_), .. }) => {
             settings::apply(device, command.setting, command.phase);
             None
@@ -484,7 +480,7 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
                     centre.screen(client, name, now)
                 }
                 Some("wake") => {
-                    device.screensaver.touch_down(&device);
+                    device.screensaver.ui_wake(&device);
                     Vec::new()
                 }
                 Some("set") => {

@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::brightness::Phase;
 use crate::clock;
 use crate::device::Device;
+use crate::settings::{self, LightCommand, Setting};
 use crate::storage;
 
 const SETTINGS_FILE: &str = "/data/wallview/screensaver";
@@ -26,6 +28,7 @@ const INPUT_CLASS: &str = "/sys/class/input";
 const INPUT_DEVICES: &str = "/dev/input";
 const RESCAN: Duration = Duration::from_secs(5);
 const REOPEN: Duration = Duration::from_secs(1);
+const REPLACED_CHECK: Duration = Duration::from_secs(1);
 const EVENTS_PER_READ: usize = 64;
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
@@ -197,6 +200,7 @@ pub struct Saver {
     presence_ignored: bool,
     not_near_since: Option<Instant>,
     black_next: bool,
+    dark: Option<bool>,
 }
 
 fn asleep(mode: Mode, clock: bool) -> Sleep {
@@ -209,7 +213,7 @@ fn asleep(mode: Mode, clock: bool) -> Sleep {
 
 impl Saver {
     pub fn new(sleep: Sleep, now: Instant) -> Saver {
-        Saver { sleep, idle_since: now, near: None, presence_ignored: false, not_near_since: None, black_next: false }
+        Saver { sleep, idle_since: now, near: None, presence_ignored: false, not_near_since: None, black_next: false, dark: None }
     }
 
     pub fn sleep(&self) -> Sleep {
@@ -223,7 +227,7 @@ impl Saver {
     }
 
     pub fn wake(&mut self, now: Instant) {
-        self.black_next |= self.sleep == Sleep::Off;
+        self.black_next |= self.sleep == Sleep::Off && self.dark != Some(false);
         self.sleep = Sleep::None;
         self.idle_since = now;
         self.presence_ignored = false;
@@ -242,6 +246,13 @@ impl Saver {
 
     pub fn forget_black_next(&mut self) {
         self.black_next = false;
+    }
+
+    pub fn dark_room(&mut self, dark: Option<bool>) {
+        if self.dark == Some(true) && dark == Some(false) {
+            self.black_next = false;
+        }
+        self.dark = dark;
     }
 
     pub fn black_after_a_restart(&mut self) {
@@ -380,9 +391,7 @@ impl Core {
 
     fn tick(&mut self, near: Option<bool>, clock_known: bool, dark: Option<bool>, now: Instant) {
         let settings = self.settings;
-        if dark == Some(false) {
-            self.saver.forget_black_next();
-        }
+        self.saver.dark_room(dark);
         self.saver.presence(near, &settings, self.screens.connected(), now);
         let situation = Situation { ui: self.screens.connected(), held: self.screens.held(), clock: clock_known && self.screens.present(now) };
         self.saver.tick(&settings, situation, now);
@@ -420,7 +429,7 @@ fn read_settings() -> Settings {
 
 fn transition(device: &Device, before: Sleep, after: Sleep) {
     let brightness = &device.brightness_control;
-    if before == Sleep::None {
+    if before == Sleep::None || after == Sleep::Off {
         brightness.clear_adjustment();
     }
     if !after.lit() {
@@ -483,8 +492,12 @@ impl Screensaver {
 
     fn change_and_enforce(&self, device: &Device, change: impl FnOnce(&mut Core, Instant), enforce: bool) {
         let mut core = self.lock();
+        self.change_locked(&mut core, device, change, enforce);
+    }
+
+    fn change_locked(&self, core: &mut Core, device: &Device, change: impl FnOnce(&mut Core, Instant), enforce: bool) {
         let before = core.saver.sleep();
-        change(&mut core, Instant::now());
+        change(core, Instant::now());
         let after = core.saver.sleep();
         if before != after {
             transition(device, before, after);
@@ -500,7 +513,10 @@ impl Screensaver {
         let Some(duty) = device.brightness_control.take_wake_duty() else {
             return;
         };
-        crate::log_info!("screensaver: the agent restarted during the clock, black until a wake to brightness {duty}");
+        match duty {
+            Some(duty) => crate::log_info!("screensaver: the agent restarted during the clock, black until a wake to brightness {duty}"),
+            None => crate::log_warning!("screensaver: the agent restarted during the clock, black until a wake; the brightness to wake to was unreadable, it is left alone"),
+        }
         let mut core = self.lock();
         let before = core.saver.sleep();
         core.saver.black_after_a_restart();
@@ -508,7 +524,9 @@ impl Screensaver {
         if before != after {
             transition(device, before, after);
         }
-        device.write_brightness(duty);
+        if let Some(duty) = duty {
+            device.write_brightness(duty);
+        }
         device.brightness_control.backlight_changed();
         self.changed();
     }
@@ -560,6 +578,10 @@ impl Screensaver {
         });
     }
 
+    pub fn ui_wake(&self, device: &Device) {
+        self.change(device, |core, now| core.saver.touch_down(true, now));
+    }
+
     pub fn identify(&self, device: &Device) {
         self.change(device, |core, now| core.saver.wake(now));
     }
@@ -579,6 +601,17 @@ impl Screensaver {
 
     pub fn display_off(&self, device: &Device) {
         self.change_and_enforce(device, |core, now| core.saver.display_off(now), true);
+    }
+
+    pub fn apply_light(&self, device: &Device, command: &LightCommand) {
+        let mut core = self.lock();
+        for setting in command.settings(core.saver.sleep().lit()) {
+            match setting {
+                Setting::Display(true) => self.change_locked(&mut core, device, |core, now| core.saver.turn_on(now), true),
+                Setting::Display(false) => self.change_locked(&mut core, device, |core, now| core.saver.display_off(now), true),
+                setting => settings::apply(device, setting, Phase::Set),
+            }
+        }
     }
 
     pub fn ui_left(&self, client: u64) {
@@ -640,11 +673,16 @@ fn readable(file: &impl AsRawFd, timeout: Duration) -> io::Result<bool> {
 fn read_touches(file: &mut (impl Read + AsRawFd), timeout: Duration, replaced: impl Fn() -> bool, mut touched: impl FnMut(bool)) -> io::Result<()> {
     let size = std::mem::size_of::<libc::input_event>();
     let mut buffer = vec![0u8; size * EVENTS_PER_READ];
+    let mut checked = Instant::now();
     loop {
-        if !readable(file, timeout)? {
+        let ready = readable(file, timeout)?;
+        if checked.elapsed() >= timeout {
             if replaced() {
                 return Ok(());
             }
+            checked = Instant::now();
+        }
+        if !ready {
             continue;
         }
         let count = match file.read(&mut buffer) {
@@ -682,7 +720,7 @@ fn watch_touches(device: Device) {
                 crate::log_info!("screensaver: reading touches from {}", path.display());
                 let replaced = || raw && find_input(Path::new(INPUT_CLASS), TOUCHSCREEN).is_some();
                 let touched = |down| if down { device.screensaver.touch_down(&device) } else { device.screensaver.activity() };
-                if let Err(error) = read_touches(&mut file, RESCAN, replaced, touched) {
+                if let Err(error) = read_touches(&mut file, REPLACED_CHECK, replaced, touched) {
                     crate::log_notice!("screensaver: {}: {error}", path.display());
                 }
             }
@@ -984,16 +1022,37 @@ mod tests {
     }
 
     #[test]
-    fn a_room_no_longer_dark_or_a_new_mode_forgets_the_black_after_off() {
+    fn only_a_room_seen_turning_from_dark_to_light_forgets_the_black_after_off() {
         let start = Instant::now();
-        for (dark, mode, sleep) in [(Some(true), Mode::Clock, Sleep::Black), (None, Mode::Clock, Sleep::Black), (Some(false), Mode::Clock, Sleep::Clock)] {
-            let mut core = Core { settings: settings(mode), saver: Saver::new(Sleep::None, start), screens: Screens::default() };
+        for (at_wake, later, sleep) in [
+            (Some(true), Some(true), Sleep::Black),
+            (Some(true), None, Sleep::Black),
+            (None, Some(false), Sleep::Black),
+            (Some(true), Some(false), Sleep::Clock),
+            (Some(false), Some(false), Sleep::Clock),
+            (Some(false), Some(true), Sleep::Clock),
+        ] {
+            let mut core = Core { settings: settings(Mode::Clock), saver: Saver::new(Sleep::None, start), screens: Screens::default() };
             core.screens.shown(1, "dashboard");
+            core.tick(Some(false), true, at_wake, start);
             core.saver.display_off(start);
             core.saver.touch_down(true, start);
-            core.tick(Some(false), true, dark, seconds(start, 121));
-            assert_eq!(core.saver.sleep(), sleep, "{dark:?}");
+            core.tick(Some(false), true, later, seconds(start, 1));
+            core.tick(Some(false), true, later, seconds(start, 121));
+            assert_eq!(core.saver.sleep(), sleep, "{at_wake:?} then {later:?}");
         }
+    }
+
+    #[test]
+    fn a_new_mode_forgets_the_black_after_off() {
+        let start = Instant::now();
+        let mut core = Core { settings: settings(Mode::Clock), saver: Saver::new(Sleep::None, start), screens: Screens::default() };
+        core.screens.shown(1, "dashboard");
+        core.saver.display_off(start);
+        core.saver.touch_down(true, start);
+        core.saver.forget_black_next();
+        core.tick(Some(false), true, Some(true), seconds(start, 120));
+        assert_eq!(core.saver.sleep(), Sleep::Clock);
     }
 
     #[test]
@@ -1268,6 +1327,29 @@ mod tests {
         };
         assert!(read_touches(&mut reader, Duration::from_millis(10), replaced, |_| panic!("no touches")).is_ok());
         assert_eq!(checks.get(), 3);
+    }
+
+    #[test]
+    fn the_raw_touch_reader_notices_the_touchscreen_of_the_ui_during_steady_traffic() {
+        use std::io::Write;
+        let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let writing_stop = Arc::clone(&stop);
+        let writing = thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(2);
+            while !writing_stop.load(Ordering::SeqCst) && Instant::now() < until {
+                writer.write_all(&[event(EV_ABS, 0x35, 100), event(0, 0, 0)].concat()).unwrap();
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let started = Instant::now();
+        let mut batches = 0;
+        let ended = read_touches(&mut reader, Duration::from_millis(100), || started.elapsed() >= Duration::from_millis(300), |_| batches += 1);
+        stop.store(true, Ordering::SeqCst);
+        writing.join().unwrap();
+        assert!(ended.is_ok(), "{ended:?}");
+        assert!(batches > 10, "{batches}");
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     }
 
     #[test]

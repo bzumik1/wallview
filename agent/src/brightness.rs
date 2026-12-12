@@ -1,5 +1,7 @@
 use std::fs;
+use std::io;
 use std::ops::RangeInclusive;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -465,11 +467,7 @@ impl State {
     }
 
     fn remember_wake_duty(&self) {
-        let result = match self.dimmed {
-            Some(dimmed) => fs::write(WAKE_DUTY_FILE, format!("{}\n", dimmed.duty)),
-            None => fs::remove_file(WAKE_DUTY_FILE).or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) }),
-        };
-        if let Err(error) = result {
+        if let Err(error) = write_wake_duty(Path::new(WAKE_DUTY_FILE), self.dimmed.map(|dimmed| dimmed.duty)) {
             crate::log_notice!("brightness: cannot keep the brightness to wake to in {WAKE_DUTY_FILE}: {error}");
         }
     }
@@ -649,14 +647,29 @@ impl Brightness {
         self.lock().wake_duty().unwrap_or(backlight.duty)
     }
 
-    pub fn take_wake_duty(&self) -> Option<u32> {
-        let text = fs::read_to_string(WAKE_DUTY_FILE).ok()?;
+    pub fn take_wake_duty(&self) -> Option<Option<u32>> {
+        let duty = read_wake_duty(Path::new(WAKE_DUTY_FILE))?;
         let state = self.lock();
         if state.dimmed.is_some() {
             return None;
         }
         state.remember_wake_duty();
-        text.trim().parse::<u32>().ok()
+        Some(duty)
+    }
+}
+
+fn write_wake_duty(path: &Path, duty: Option<u32>) -> io::Result<()> {
+    match duty {
+        Some(duty) => storage::write_durably(path, format!("{duty}\n").as_bytes()),
+        None => fs::remove_file(path).or_else(|error| if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }),
+    }
+}
+
+fn read_wake_duty(path: &Path) -> Option<Option<u32>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Some(text.trim().parse::<u32>().ok()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(None),
     }
 }
 
@@ -1533,5 +1546,29 @@ mod tests {
             brightness.clear_adjustment();
             assert_eq!((brightness.changes(), brightness.effect()), (1, "Auto"));
         }
+    }
+
+    #[test]
+    fn the_brightness_to_wake_to_is_replaced_whole_and_an_unreadable_file_still_counts() {
+        let directory = std::env::temp_dir().join(format!("wallview-wake-duty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("screensaver-wake-duty");
+        assert_eq!(read_wake_duty(&path), None);
+        write_wake_duty(&path, Some(666)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "666\n");
+        assert_eq!(read_wake_duty(&path), Some(Some(666)));
+        write_wake_duty(&path, Some(83)).unwrap();
+        assert_eq!(read_wake_duty(&path), Some(Some(83)));
+        let names: Vec<_> = fs::read_dir(&directory).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert_eq!(names, ["screensaver-wake-duty"]);
+        for unreadable in [&b""[..], b"\n", b"garbage\n", b"-5\n", b"66 6\n", b"\xff\xfe\x00"] {
+            fs::write(&path, unreadable).unwrap();
+            assert_eq!(read_wake_duty(&path), Some(None), "{unreadable:?}");
+        }
+        write_wake_duty(&path, None).unwrap();
+        assert_eq!(read_wake_duty(&path), None);
+        write_wake_duty(&path, None).unwrap();
+        fs::remove_dir_all(&directory).unwrap();
     }
 }

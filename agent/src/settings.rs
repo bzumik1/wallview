@@ -59,9 +59,7 @@ pub fn apply(device: &Device, setting: Setting, phase: Phase) {
 }
 
 pub fn apply_light(device: &Device, command: &LightCommand) {
-    for setting in command.settings(device.backlight_on()) {
-        apply(device, setting, Phase::Set);
-    }
+    device.screensaver.apply_light(device, command);
 }
 
 fn set_volume(device: &Device, volume: u32, phase: Phase) {
