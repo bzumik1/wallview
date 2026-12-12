@@ -314,13 +314,13 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             "screensaver-morning-long-date",
             Kind::Clock { night: false },
             facts.clone(),
-            Some(LocalTime { hour: 10, minute: 8, weekday: 2, day: 30, month: 8 }),
+            Some(LocalTime { hour: 10, minute: 8, weekday: 3, day: 30, month: 10 }),
         ),
         (
             "screensaver-night-long-date",
             Kind::Clock { night: true },
             facts.clone(),
-            Some(LocalTime { hour: 0, minute: 0, weekday: 3, day: 30, month: 10 }),
+            Some(LocalTime { hour: 0, minute: 0, weekday: 2, day: 30, month: 8 }),
         ),
     ]
 }

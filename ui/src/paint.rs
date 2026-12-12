@@ -289,6 +289,10 @@ impl<'a> Canvas<'a> {
     pub fn measure(&self, spans: &[Span], style: &Style) -> f32 {
         self.fonts.layout(spans, style, f32::MAX, 1).width()
     }
+
+    pub fn ink(&self, text: &str, style: &Style) -> (f32, f32) {
+        self.fonts.ink(text, style).unwrap_or((0.0, 0.0))
+    }
 }
 
 fn hairline(mut start: Point, mut end: Point) -> (Point, Point) {

@@ -304,6 +304,17 @@ impl Fonts {
         let content = (face.ascender() - face.descender()) as f32 * scale;
         (style.line_height - content) / 2.0 + ascender
     }
+
+    pub fn ink(&self, text: &str, style: &Style) -> Option<(f32, f32)> {
+        let face = self.face(style.weight);
+        let scale = style.size / face.units_per_em() as f32;
+        let (glyphs, _) = self.shape(text, style);
+        let edges = |glyph: &Glyph| {
+            face.glyph_bounding_box(GlyphId(glyph.id))
+                .map(|bounds| (glyph.x + bounds.x_min as f32 * scale, glyph.x + bounds.x_max as f32 * scale))
+        };
+        Some((glyphs.iter().find_map(edges)?.0, glyphs.iter().rev().find_map(edges)?.1))
+    }
 }
 
 fn readable_cut(text: &str, ends: &[usize], kept: usize) -> bool {
