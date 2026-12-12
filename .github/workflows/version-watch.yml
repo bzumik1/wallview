@@ -39,6 +39,7 @@ permissions:
 
 jobs:
   watch:
+    if: github.repository == 'bzumik1/wallview'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -46,13 +47,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test the script
+      - name: Test the script and read every pin
         run: python3 -I tools/test-version-watch.py
 
       - name: Compare the pins with upstream
+        if: github.event_name != 'pull_request'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DRY_RUN: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+          DRY_RUN: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         run: |
           if [ "$DRY_RUN" = true ]; then
             set -- --dry-run --show-bodies

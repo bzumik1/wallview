@@ -20,10 +20,11 @@ USER_AGENT = "wallview-version-watch"
 BOT = "github-actions[bot]"
 MARKER = "<!-- version-watch: {} -->"
 MARKER_PATTERN = re.compile(r"<!-- version-watch: ([a-z0-9-]+) -->")
-SAFE_VERSION = re.compile(r"[\w.+~:-]+")
+SAFE_VERSION = re.compile(r"[\w.+~:-]+", re.ASCII)
 NETWORK_ERRORS = (OSError, http.client.HTTPException)
 NOTIFY_ONLY = "**Notify only.** A new {} is used only after it is proven on the development panel."
 FOOTER = "Nothing is upgraded automatically. Update the pin in a pull request and build and test it like any other change."
+NOTIFY_ONLY_FOOTER = "Nothing is upgraded automatically. Do not move this pin until the new {} is proven on the development panel."
 
 KERNEL_ORG = "https://cdn.kernel.org/pub/linux/kernel"
 LINUX_FIRMWARE_GIT = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
@@ -53,6 +54,7 @@ class Result:
     links: list
     notes: list = field(default_factory=list)
     notify_only: str = ""
+    tracks_head: bool = False
 
     @property
     def title(self):
@@ -209,6 +211,7 @@ def fetch(request, attempts=3):
         except urllib.error.HTTPError as error:
             if (error.code < 500 and error.code != 429) or attempt == attempts - 1:
                 raise
+            error.close()
         except NETWORK_ERRORS:
             if attempt == attempts - 1:
                 raise
@@ -241,7 +244,7 @@ class Upstream:
         branch = self.github(f"repos/{repo}")["default_branch"]
         sha = self.github(f"repos/{repo}/commits/{branch}")["sha"]
         if not re.fullmatch(r"[\w./-]+", branch) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-            raise ValueError(f"unexpected head {branch!r} {sha!r}")
+            raise ValueError("unexpected default branch name or head")
         return branch, sha
 
     def tags(self, url, attempts=2):
@@ -307,7 +310,7 @@ def linux_lts(upstream):
         raise LookupError("no longterm branch listed on kernel.org")
     best = max(longterm, key=lambda entry: numeric(entry["version"]))
     if not SAFE_VERSION.fullmatch(best["version"]):
-        raise ValueError(f"unexpected version text {best['version']!r}")
+        raise ValueError("unexpected version text")
     newest = ".".join(best["version"].split(".")[:2])
     notes = [f"Newest release on that branch: {best['version']}. Moving to a new LTS branch means rebasing the kernel patches in `kernel/patches/`."]
     links = ["Releases: https://www.kernel.org/category/releases.html"]
@@ -320,17 +323,15 @@ def linux_firmware(upstream):
     pinned = single(pins)
     expected = single(workflow_env(workflow, "RTW8723D_FW_SHA256"))
     newest = newest_matching(upstream.tags(LINUX_FIRMWARE_GIT), r"\d{8}")
-    behind = numeric(newest) > numeric(pinned)
-    notes = []
-    if behind:
-        try:
-            blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
-        except NETWORK_ERRORS:
-            state = "whether it changed in the newest tag could not be checked this time."
-        else:
-            changed = hashlib.sha256(blob).hexdigest() != expected
-            state = "it **changed** in the newest tag (update `RTW8723D_FW_SHA256` too)." if changed else "it is unchanged in the newest tag."
-        notes.append("The image takes only `rtw88/rtw8723d_fw.bin` from linux-firmware; " + state)
+    behind = False
+    notes = ["The image takes only `rtw88/rtw8723d_fw.bin` from linux-firmware, so this counts as behind only when that file differs in the newest tag."]
+    if numeric(newest) > numeric(pinned):
+        blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
+        if len(blob) < 1024 or blob.lstrip()[:1] == b"<":
+            raise ValueError("the firmware download is not a firmware file")
+        behind = hashlib.sha256(blob).hexdigest() != expected
+        if behind:
+            notes.append("It differs in the newest tag; update `RTW8723D_FW_SHA256` with the tag.")
     links = [
         f"Changes: {LINUX_FIRMWARE_GIT}/log/?h={newest}",
         f"Wi-Fi firmware history: {LINUX_FIRMWARE_GIT}/log/rtw88/rtw8723d_fw.bin",
@@ -399,7 +400,7 @@ def chromium(upstream):
 def builder_sdks(upstream, ref):
     dockerfile = upstream.text(f"https://raw.githubusercontent.com/NabuCasa/silabs-firmware-builder/{ref}/Dockerfile")
     match = re.search(r'^ARG SDK_VERSIONS="([^"]+)"', dockerfile, re.M)
-    return match.group(1).split() if match else []
+    return [version for version in match.group(1).split() if SAFE_VERSION.fullmatch(version)] if match else []
 
 
 def stack_versions(upstream, sdk):
@@ -469,7 +470,7 @@ def silabs_firmware_builder(upstream):
     behind = result["ahead_by"] > 0
     notes = ahead_notes(branch, result)
     links = [f"Changes: https://github.com/{repo}/compare/{pinned[:12]}...{head[:12]}"]
-    return Result("silabs-firmware-builder", "silabs-firmware-builder", pinned[:12], head[:12], behind, pins, links, notes, "radio image")
+    return Result("silabs-firmware-builder", "silabs-firmware-builder", pinned[:12], head[:12], behind, pins, links, notes, "radio image", True)
 
 
 def uboot(upstream):
@@ -523,7 +524,7 @@ def rkbin(upstream):
     elif result["ahead_by"]:
         notes.append("None of the files the bootloader build takes (PX30 blobs, `PX30MINIALL.ini`, `boot_merger`) changed.")
     links = [f"Changes: https://github.com/{repo}/compare/{pinned[:12]}...{head[:12]}"]
-    return Result("rkbin", "rkbin", pinned[:12], head[:12], bool(changed), pins, links, notes, "boot loader")
+    return Result("rkbin", "rkbin", pinned[:12], head[:12], bool(changed), pins, links, notes, "boot loader", True)
 
 
 def rust_pins():
@@ -603,7 +604,8 @@ def render(result):
     lines += ["", "Upstream:"] + [f"- {link}" for link in result.links]
     if result.notes:
         lines += ["", "Notes:"] + [f"- {note}" for note in result.notes]
-    lines += ["", FOOTER, "", MARKER.format(result.key)]
+    footer = NOTIFY_ONLY_FOOTER.format(result.notify_only) if result.notify_only else FOOTER
+    lines += ["", footer, "", MARKER.format(result.key)]
     return "\n".join(lines) + "\n"
 
 
@@ -616,7 +618,12 @@ def issue_key(issue):
     return keys[-1] if keys else None
 
 
-def plan(results, issues, known=()):
+def stored_pin(issue):
+    match = re.search(r"is pinned at `([^`]+)`", normalized(issue.get("body")).split("\n", 1)[0])
+    return match.group(1) if match else None
+
+
+def plan(results, issues, known=(), declined=()):
     by_key = {}
     actions = []
     for issue in sorted(issues, key=lambda issue: issue["number"]):
@@ -636,10 +643,12 @@ def plan(results, issues, known=()):
         if result.behind:
             body = render(result)
             if issue is None:
-                actions.append(Action("create", result.key, title=result.title, body=body))
+                if (result.key, result.title) not in declined:
+                    actions.append(Action("create", result.key, title=result.title, body=body))
             elif issue["title"] != result.title or normalized(issue.get("body")) != normalized(body):
                 comment = ""
-                if normalized(issue.get("body")).split("\n", 1)[0] != body.split("\n", 1)[0]:
+                moved = normalized(issue.get("body")).split("\n", 1)[0] != body.split("\n", 1)[0]
+                if moved and (not result.tracks_head or stored_pin(issue) != result.pinned):
                     comment = f"Now `{result.pinned}` → `{result.newest}`."
                 actions.append(Action("update", result.key, issue["number"], result.title, body, comment))
         elif issue is not None:
@@ -668,11 +677,11 @@ class Issues:
         )
         return json.loads(fetch(request, attempts=1 if method == "POST" else 3) or b"null")
 
-    def open_watch_issues(self):
+    def watch_issues(self, state="open"):
         issues = []
         page = 1
         while True:
-            batch = self.request("GET", f"issues?state=open&creator={urllib.parse.quote(BOT)}&per_page=100&page={page}")
+            batch = self.request("GET", f"issues?state={state}&creator={urllib.parse.quote(BOT)}&per_page=100&page={page}")
             issues += [issue for issue in batch if "pull_request" not in issue and issue["user"]["login"] == BOT]
             if len(batch) < 100:
                 return issues
@@ -703,11 +712,27 @@ def check(upstream, keys):
                 raise ValueError(f"returned the result of {result.key}")
             for value in (result.pinned, result.newest):
                 if not SAFE_VERSION.fullmatch(value):
-                    raise ValueError(f"unexpected version text {value!r}")
+                    raise ValueError("unexpected version text")
             results.append(result)
         except Exception as error:
             errors.append((key, f"{type(error).__name__}: {error}"))
     return results, errors
+
+
+def writes_allowed(environment):
+    return (
+        environment.get("GITHUB_ACTIONS") == "true"
+        and environment.get("GITHUB_REF") == "refs/heads/main"
+        and environment.get("GITHUB_EVENT_NAME") in ("schedule", "workflow_dispatch")
+    )
+
+
+def declined_titles(closed):
+    return {
+        (issue_key(issue), issue["title"])
+        for issue in closed
+        if issue.get("state_reason") == "not_planned" and issue_key(issue)
+    }
 
 
 def link_chromium_bump(results, issues):
@@ -746,18 +771,26 @@ def main():
     unknown = set(args.components) - COMPONENTS.keys()
     if unknown:
         parser.error(f"unknown components: {', '.join(sorted(unknown))}")
-    if not args.dry_run and os.environ.get("GITHUB_ACTIONS") != "true":
-        parser.error("only the workflow keeps the issues in step, as github-actions[bot]; use --dry-run here")
+    if not args.dry_run and not writes_allowed(os.environ):
+        parser.error("only the workflow on main keeps the issues in step, as github-actions[bot]; use --dry-run here")
     if not args.dry_run and not (args.repo and token):
         parser.error("keeping issues in step needs --repo and GITHUB_TOKEN; use --dry-run to only print")
     results, errors = check(Upstream(token), set(args.components))
     issues = []
-    if args.repo and token:
-        issues = Issues(args.repo, token).open_watch_issues()
-    link_chromium_bump(results, issues)
-    actions = plan(results, issues, COMPONENTS.keys())
+    declined = set()
     lines = [] if args.repo and token else ["no --repo or token: planned as if no watch issue were open"]
-    if not actions:
+    listed = True
+    if args.repo and token:
+        try:
+            issues = Issues(args.repo, token).watch_issues()
+            declined = declined_titles(Issues(args.repo, token).watch_issues("closed"))
+        except (*NETWORK_ERRORS, KeyError, ValueError) as error:
+            errors.append(("issues", f"could not list the issues: {error}"))
+            lines.append("issues: could not be listed; nothing changed")
+            listed = False
+    link_chromium_bump(results, issues)
+    actions = plan(results, issues, COMPONENTS.keys(), declined) if listed else []
+    if listed and not actions:
         lines.append("issues: nothing to change")
     for action in actions:
         target = f"#{action.number}" if action.number else "new issue"

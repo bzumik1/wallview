@@ -20,11 +20,22 @@ def issue(number, key, title="Linux kernel: 6.18.63 → 6.18.67", body=None):
 
 
 class FakeUpstream:
-    def __init__(self, responses):
+    def __init__(self, responses, tags=(), blobs=None):
         self.responses = responses
+        self.tag_list = list(tags)
+        self.blobs = blobs or {}
 
     def github(self, path):
         return self.responses[path]
+
+    def tags(self, url):
+        return self.tag_list
+
+    def get(self, url):
+        return self.blobs[url]
+
+    def text(self, url):
+        return self.blobs[url].decode()
 
 
 class Versions(unittest.TestCase):
@@ -205,6 +216,79 @@ class Planning(unittest.TestCase):
         self.assertIn("Notify only", body)
         self.assertIn("proven on the development panel", body)
         self.assertNotIn("Notify only", watch.render(result()))
+        self.assertNotIn("like any other change", body)
+        self.assertIn("Do not move this pin until the new boot loader is proven", body)
+        self.assertIn("like any other change", watch.render(result()))
+
+    def test_a_declined_title_stays_closed_until_it_changes(self):
+        declined = watch.declined_titles([
+            {"title": "Linux kernel: 6.18.63 → 6.18.67", "state_reason": "not_planned", "body": watch.MARKER.format("linux")},
+            {"title": "Rust toolchain: 1.100.0 → 1.100.1", "state_reason": "completed", "body": watch.MARKER.format("rust")},
+        ])
+        self.assertEqual(declined, {("linux", "Linux kernel: 6.18.63 → 6.18.67")})
+        self.assertEqual(watch.plan([result()], [], {"linux"}, declined), [])
+        self.assertEqual([action.kind for action in watch.plan([result(newest="6.18.70")], [], {"linux"}, declined)], ["create"])
+
+    def test_a_moving_head_updates_without_comment_until_the_pin_moves(self):
+        old = result(key="rkbin", pinned="aaaa", newest="bbbb")
+        old.tracks_head = True
+        stored = issue(5, "rkbin", old.title, watch.render(old))
+        moved_head = result(key="rkbin", pinned="aaaa", newest="cccc")
+        moved_head.tracks_head = True
+        actions = watch.plan([moved_head], [stored])
+        self.assertEqual((actions[0].kind, actions[0].comment), ("update", ""))
+        moved_pin = result(key="rkbin", pinned="bbbb", newest="cccc")
+        moved_pin.tracks_head = True
+        self.assertIn("bbbb", watch.plan([moved_pin], [stored])[0].comment)
+        self.assertEqual(watch.stored_pin(stored), "aaaa")
+
+
+class Writes(unittest.TestCase):
+    def test_only_the_workflow_on_main_writes(self):
+        good = {"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "schedule"}
+        self.assertTrue(watch.writes_allowed(good))
+        self.assertTrue(watch.writes_allowed({**good, "GITHUB_EVENT_NAME": "workflow_dispatch"}))
+        self.assertFalse(watch.writes_allowed({**good, "GITHUB_EVENT_NAME": "pull_request"}))
+        self.assertFalse(watch.writes_allowed({**good, "GITHUB_REF": "refs/heads/feature"}))
+        self.assertFalse(watch.writes_allowed({**good, "GITHUB_ACTIONS": "false"}))
+        self.assertFalse(watch.writes_allowed({}))
+
+
+class UpstreamText(unittest.TestCase):
+    def test_builder_sdk_versions_keep_only_version_text(self):
+        url = "https://raw.githubusercontent.com/NabuCasa/silabs-firmware-builder/abc/Dockerfile"
+        dockerfile = b'FROM x\nARG SDK_VERSIONS="2026.6.1 @org/team [x](https://e) 2026.6.2 \xc3\xa9"\n'
+        self.assertEqual(watch.builder_sdks(FakeUpstream({}, blobs={url: dockerfile}), "abc"), ["2026.6.1", "2026.6.2"])
+
+    def test_safe_version_is_ascii(self):
+        self.assertTrue(watch.SAFE_VERSION.fullmatch("1.0~rc1+b2:3"))
+        for text in ("1.0é", "@x", "`1`", "1 2", "<!--"):
+            self.assertIsNone(watch.SAFE_VERSION.fullmatch(text))
+
+
+class LinuxFirmware(unittest.TestCase):
+    def upstream(self, blob):
+        pinned = watch.single(watch.workflow_env(".github/workflows/boot-image.yml", "LINUX_FIRMWARE_TAG"))
+        url = f"{watch.LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h=29990101"
+        return FakeUpstream({}, tags=[pinned, "29990101"], blobs={url: blob})
+
+    def test_behind_only_when_the_file_differs(self):
+        changed = watch.linux_firmware(self.upstream(b"\x01" * 4096))
+        self.assertTrue(changed.behind)
+        self.assertEqual(changed.newest, "29990101")
+        expected = watch.single(watch.workflow_env(".github/workflows/boot-image.yml", "RTW8723D_FW_SHA256"))
+        original = watch.hashlib.sha256
+        try:
+            watch.hashlib.sha256 = lambda data: type("Digest", (), {"hexdigest": lambda self: expected})()
+            unchanged = watch.linux_firmware(self.upstream(b"\x01" * 4096))
+        finally:
+            watch.hashlib.sha256 = original
+        self.assertFalse(unchanged.behind)
+
+    def test_a_page_instead_of_firmware_is_an_error(self):
+        for blob in (b"<html>challenge</html>" * 100, b"short"):
+            with self.assertRaises(ValueError):
+                watch.linux_firmware(self.upstream(blob))
 
 
 class IssueListing(unittest.TestCase):
@@ -222,7 +306,7 @@ class IssueListing(unittest.TestCase):
             return pages[int(path.rsplit("=", 1)[1])]
 
         issues.request = request
-        numbers = [item["number"] for item in issues.open_watch_issues()]
+        numbers = [item["number"] for item in issues.watch_issues()]
         self.assertEqual(numbers, list(range(99)) + [101])
         self.assertEqual(len(requested), 2)
         self.assertIn("creator=github-actions%5Bbot%5D", requested[0])
