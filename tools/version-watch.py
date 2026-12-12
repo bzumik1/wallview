@@ -20,6 +20,8 @@ USER_AGENT = "wallview-version-watch"
 BOT = "github-actions[bot]"
 MARKER = "<!-- version-watch: {} -->"
 MARKER_PATTERN = re.compile(r"<!-- version-watch: ([a-z0-9-]+) -->")
+HOLD = "<!-- version-watch-hold: {} -->"
+HOLD_PATTERN = re.compile(r"<!-- version-watch-hold: ([0-9a-f]{16}) -->")
 SAFE_VERSION = re.compile(r"[\w.+~:-]+", re.ASCII)
 NETWORK_ERRORS = (OSError, http.client.HTTPException)
 NOTIFY_ONLY = "**Notify only.** A new {} is used only after it is proven on the development panel."
@@ -55,10 +57,16 @@ class Result:
     notes: list = field(default_factory=list)
     notify_only: str = ""
     tracks_head: bool = False
+    hold: str = ""
+    close_comment: str = ""
 
     @property
     def title(self):
         return f"{self.name}: {self.pinned} → {self.newest}"
+
+    @property
+    def hold_id(self):
+        return hashlib.sha256((self.hold or self.title).encode()).hexdigest()[:16]
 
 
 @dataclass
@@ -70,6 +78,10 @@ class Action:
     body: str = ""
     comment: str = ""
     reason: str = "completed"
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def numeric(version):
@@ -324,19 +336,25 @@ def linux_firmware(upstream):
     expected = single(workflow_env(workflow, "RTW8723D_FW_SHA256"))
     newest = newest_matching(upstream.tags(LINUX_FIRMWARE_GIT), r"\d{8}")
     behind = False
+    hold = ""
+    close_comment = ""
     notes = ["The image takes only `rtw88/rtw8723d_fw.bin` from linux-firmware, so this counts as behind only when that file differs in the newest tag."]
     if numeric(newest) > numeric(pinned):
         blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
         if len(blob) < 1024 or blob.lstrip()[:1] == b"<":
             raise ValueError("the firmware download is not a firmware file")
-        behind = hashlib.sha256(blob).hexdigest() != expected
+        newest_digest = digest(blob)
+        behind = newest_digest != expected
+        hold = f"{pinned} {newest_digest}"
         if behind:
             notes.append("It differs in the newest tag; update `RTW8723D_FW_SHA256` with the tag.")
+        else:
+            close_comment = f"`rtw88/rtw8723d_fw.bin` in `{newest}` is the same as at the pin `{pinned}`; nothing to update. Closing."
     links = [
         f"Changes: {LINUX_FIRMWARE_GIT}/log/?h={newest}",
         f"Wi-Fi firmware history: {LINUX_FIRMWARE_GIT}/log/rtw88/rtw8723d_fw.bin",
     ]
-    return Result("linux-firmware", "linux-firmware", pinned, newest, behind, pins, links, notes)
+    return Result("linux-firmware", "linux-firmware", pinned, newest, behind, pins, links, notes, hold=hold, close_comment=close_comment)
 
 
 BUILDROOT_WORKFLOWS = (
@@ -470,7 +488,7 @@ def silabs_firmware_builder(upstream):
     behind = result["ahead_by"] > 0
     notes = ahead_notes(branch, result)
     links = [f"Changes: https://github.com/{repo}/compare/{pinned[:12]}...{head[:12]}"]
-    return Result("silabs-firmware-builder", "silabs-firmware-builder", pinned[:12], head[:12], behind, pins, links, notes, "radio image", True)
+    return Result("silabs-firmware-builder", "silabs-firmware-builder", pinned[:12], head[:12], behind, pins, links, notes, "radio image", True, pinned)
 
 
 def uboot(upstream):
@@ -517,14 +535,16 @@ def rkbin(upstream):
     pinned = single(pins)
     branch, head = upstream.github_head(repo)
     result = compare(upstream, repo, pinned, head)
-    changed = changed_files(rkbin_blobs(upstream, repo, pinned), rkbin_blobs(upstream, repo, head))
+    head_blobs = rkbin_blobs(upstream, repo, head)
+    changed = changed_files(rkbin_blobs(upstream, repo, pinned), head_blobs)
+    hold = " ".join([pinned] + [f"{path}={head_blobs.get(path, '')}" for path in changed])
     notes = ahead_notes(branch, result)
     if changed:
         notes.append("Files the bootloader build takes that differ: " + ", ".join(f"`{name}`" for name in changed) + ".")
     elif result["ahead_by"]:
         notes.append("None of the files the bootloader build takes (PX30 blobs, `PX30MINIALL.ini`, `boot_merger`) changed.")
     links = [f"Changes: https://github.com/{repo}/compare/{pinned[:12]}...{head[:12]}"]
-    return Result("rkbin", "rkbin", pinned[:12], head[:12], bool(changed), pins, links, notes, "boot loader", True)
+    return Result("rkbin", "rkbin", pinned[:12], head[:12], bool(changed), pins, links, notes, "boot loader", True, hold)
 
 
 def rust_pins():
@@ -605,7 +625,7 @@ def render(result):
     if result.notes:
         lines += ["", "Notes:"] + [f"- {note}" for note in result.notes]
     footer = NOTIFY_ONLY_FOOTER.format(result.notify_only) if result.notify_only else FOOTER
-    lines += ["", footer, "", MARKER.format(result.key)]
+    lines += ["", footer, "", HOLD.format(result.hold_id), MARKER.format(result.key)]
     return "\n".join(lines) + "\n"
 
 
@@ -632,10 +652,10 @@ def plan(results, issues, known=(), declined=()):
             continue
         if key in by_key:
             comment = f"Duplicate of #{by_key[key]['number']}. Closing."
-            actions.append(Action("close", key, issue["number"], comment=comment, reason="not_planned"))
+            actions.append(Action("close", key, issue["number"], comment=comment))
         elif known and key not in known:
             comment = "The version watch no longer checks this component. Closing."
-            actions.append(Action("close", key, issue["number"], comment=comment, reason="not_planned"))
+            actions.append(Action("close", key, issue["number"], comment=comment))
         else:
             by_key[key] = issue
     for result in results:
@@ -643,7 +663,7 @@ def plan(results, issues, known=(), declined=()):
         if result.behind:
             body = render(result)
             if issue is None:
-                if (result.key, result.title) not in declined:
+                if (result.key, result.hold_id) not in declined:
                     actions.append(Action("create", result.key, title=result.title, body=body))
             elif issue["title"] != result.title or normalized(issue.get("body")) != normalized(body):
                 comment = ""
@@ -652,7 +672,7 @@ def plan(results, issues, known=(), declined=()):
                     comment = f"Now `{result.pinned}` → `{result.newest}`."
                 actions.append(Action("update", result.key, issue["number"], result.title, body, comment))
         elif issue is not None:
-            comment = f"The pin `{result.pinned}` is no longer behind upstream (newest `{result.newest}`). Closing."
+            comment = result.close_comment or f"The pin `{result.pinned}` is no longer behind upstream (newest `{result.newest}`). Closing."
             actions.append(Action("close", result.key, issue["number"], comment=comment))
     return actions
 
@@ -727,12 +747,13 @@ def writes_allowed(environment):
     )
 
 
-def declined_titles(closed):
-    return {
-        (issue_key(issue), issue["title"])
-        for issue in closed
-        if issue.get("state_reason") == "not_planned" and issue_key(issue)
-    }
+def declined_holds(closed):
+    declined = set()
+    for issue in closed:
+        holds = HOLD_PATTERN.findall(issue.get("body") or "")
+        if issue.get("state_reason") == "not_planned" and issue_key(issue) and holds:
+            declined.add((issue_key(issue), holds[-1]))
+    return declined
 
 
 def link_chromium_bump(results, issues):
@@ -783,7 +804,7 @@ def main():
     if args.repo and token:
         try:
             issues = Issues(args.repo, token).watch_issues()
-            declined = declined_titles(Issues(args.repo, token).watch_issues("closed"))
+            declined = declined_holds(Issues(args.repo, token).watch_issues("closed"))
         except (*NETWORK_ERRORS, KeyError, ValueError) as error:
             errors.append(("issues", f"could not list the issues: {error}"))
             lines.append("issues: could not be listed; nothing changed")

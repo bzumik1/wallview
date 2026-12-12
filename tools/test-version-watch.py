@@ -78,11 +78,10 @@ class Versions(unittest.TestCase):
 
 class Pins(unittest.TestCase):
     def test_every_pin_is_found(self):
-        readers = [
+        single_valued = [
             lambda: watch.workflow_env(".github/workflows/boot-image.yml", "LINUX_VERSION"),
             lambda: watch.workflow_env(".github/workflows/boot-image.yml", "LINUX_FIRMWARE_TAG"),
             lambda: watch.workflow_env(".github/workflows/boot-image.yml", "RTW8723D_FW_SHA256"),
-            watch.buildroot_pins,
             lambda: watch.shell_var("buildroot/board/wallview/chromium/pin", "SNAPSHOT"),
             lambda: watch.shell_var("tools/build-chromium-root.sh", "SUITE"),
             lambda: watch.workflow_env(".github/workflows/radio-firmware.yml", "BUILDER_REF"),
@@ -91,15 +90,14 @@ class Pins(unittest.TestCase):
             lambda: watch.workflow_env(".github/workflows/bootloader.yml", "RKBIN_COMMIT"),
             lambda: watch.workflow_env(".github/workflows/agent.yml", "RUST_TOOLCHAIN"),
             lambda: watch.workflow_env(".github/workflows/panel-ui.yml", "INTER_VERSION"),
-            watch.sdk_pins,
-            watch.rust_pins,
-            watch.wake_word_pins,
         ]
-        for reader in readers:
+        for reader in single_valued:
+            watch.single(reader())
+        for reader in single_valued + [watch.buildroot_pins, watch.sdk_pins, watch.rust_pins, watch.wake_word_pins]:
             pins = reader()
             self.assertTrue(pins)
             for pin in pins:
-                self.assertRegex(pin.value, r"^[\w.~+-]+$")
+                self.assertTrue(watch.SAFE_VERSION.fullmatch(pin.value), pin)
         self.assertEqual(len(watch.buildroot_pins()), len(watch.BUILDROOT_WORKFLOWS))
         self.assertEqual(len(watch.rust_pins()), 3)
         self.assertEqual(len(watch.wake_word_pins()), 2)
@@ -185,7 +183,7 @@ class Planning(unittest.TestCase):
         actions = watch.plan([result(newest="6.18.70")], [issue(9, "linux"), issue(4, "linux")])
         self.assertEqual([(action.kind, action.number) for action in actions], [("close", 9), ("update", 4)])
         self.assertIn("#4", actions[0].comment)
-        self.assertEqual(actions[0].reason, "not_planned")
+        self.assertEqual(actions[0].reason, "completed")
 
     def test_closes_issues_of_components_no_longer_checked(self):
         actions = watch.plan([], [issue(5, "gone")], {"linux"})
@@ -220,14 +218,33 @@ class Planning(unittest.TestCase):
         self.assertIn("Do not move this pin until the new boot loader is proven", body)
         self.assertIn("like any other change", watch.render(result()))
 
-    def test_a_declined_title_stays_closed_until_it_changes(self):
-        declined = watch.declined_titles([
-            {"title": "Linux kernel: 6.18.63 → 6.18.67", "state_reason": "not_planned", "body": watch.MARKER.format("linux")},
-            {"title": "Rust toolchain: 1.100.0 → 1.100.1", "state_reason": "completed", "body": watch.MARKER.format("rust")},
+    def test_a_declined_issue_stays_closed_until_its_hold_changes(self):
+        declined_body = watch.render(result())
+        rust = result(key="rust", pinned="1.100.0", newest="1.100.1")
+        declined = watch.declined_holds([
+            {"title": "x", "state_reason": "not_planned", "body": declined_body},
+            {"title": "x", "state_reason": "completed", "body": watch.render(rust)},
+            {"title": "x", "state_reason": "not_planned", "body": watch.MARKER.format("tf-a")},
         ])
-        self.assertEqual(declined, {("linux", "Linux kernel: 6.18.63 → 6.18.67")})
+        self.assertEqual(declined, {("linux", result().hold_id)})
         self.assertEqual(watch.plan([result()], [], {"linux"}, declined), [])
         self.assertEqual([action.kind for action in watch.plan([result(newest="6.18.70")], [], {"linux"}, declined)], ["create"])
+        self.assertEqual([action.kind for action in watch.plan([rust], [], {"rust"}, declined)], ["create"])
+
+    def test_a_held_head_tracking_pin_ignores_new_heads(self):
+        held = result(key="silabs-firmware-builder", pinned="aaaa", newest="bbbb")
+        held.hold = "aaaa" * 10
+        declined = watch.declined_holds([{"title": held.title, "state_reason": "not_planned", "body": watch.render(held)}])
+        newer = result(key="silabs-firmware-builder", pinned="aaaa", newest="cccc")
+        newer.hold = held.hold
+        self.assertEqual(watch.plan([newer], [], {"silabs-firmware-builder"}, declined), [])
+        moved = result(key="silabs-firmware-builder", pinned="bbbb", newest="cccc")
+        moved.hold = "bbbb" * 10
+        self.assertEqual([action.kind for action in watch.plan([moved], [], {"silabs-firmware-builder"}, declined)], ["create"])
+
+    def test_the_hold_line_precedes_the_marker(self):
+        body = watch.render(result())
+        self.assertTrue(body.rstrip().endswith(watch.HOLD.format(result().hold_id) + "\n" + watch.MARKER.format("linux")))
 
     def test_a_moving_head_updates_without_comment_until_the_pin_moves(self):
         old = result(key="rkbin", pinned="aaaa", newest="bbbb")
@@ -277,13 +294,21 @@ class LinuxFirmware(unittest.TestCase):
         self.assertTrue(changed.behind)
         self.assertEqual(changed.newest, "29990101")
         expected = watch.single(watch.workflow_env(".github/workflows/boot-image.yml", "RTW8723D_FW_SHA256"))
-        original = watch.hashlib.sha256
+        original = watch.digest
         try:
-            watch.hashlib.sha256 = lambda data: type("Digest", (), {"hexdigest": lambda self: expected})()
+            watch.digest = lambda data: expected
             unchanged = watch.linux_firmware(self.upstream(b"\x01" * 4096))
         finally:
-            watch.hashlib.sha256 = original
+            watch.digest = original
         self.assertFalse(unchanged.behind)
+        self.assertIn("nothing to update", unchanged.close_comment)
+        self.assertNotEqual(changed.hold_id, unchanged.hold_id)
+        self.assertIn("nothing to update", watch.plan([unchanged], [issue(5, "linux-firmware")])[0].comment)
+
+    def test_no_download_when_the_pin_is_the_newest_tag(self):
+        pinned = watch.single(watch.workflow_env(".github/workflows/boot-image.yml", "LINUX_FIRMWARE_TAG"))
+        current = watch.linux_firmware(FakeUpstream({}, tags=[pinned], blobs={}))
+        self.assertEqual((current.behind, current.newest, current.close_comment), (False, pinned, ""))
 
     def test_a_page_instead_of_firmware_is_an_error(self):
         for blob in (b"<html>challenge</html>" * 100, b"short"):
