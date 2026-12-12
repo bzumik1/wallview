@@ -40,7 +40,7 @@ jobs:
   shell-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Log daemon
         run: TEST_SHELL=dash sh tests/logging/test-log.sh
       - name: Health supervisor

@@ -47,7 +47,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       variant: ${{ steps.version.outputs.variant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -105,7 +105,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       VARIANT: ${{ needs.version.outputs.variant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -204,7 +204,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
