@@ -1,0 +1,62 @@
+name: Version watch
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print what would change in the issues (always on outside main)
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - "tools/version-watch.py"
+      - "tools/test-version-watch.py"
+      - ".github/workflows/version-watch.yml"
+      - ".github/workflows/agent.yml"
+      - ".github/workflows/boot-image.yml"
+      - ".github/workflows/bootloader.yml"
+      - ".github/workflows/bundle.yml"
+      - ".github/workflows/panel-ui.yml"
+      - ".github/workflows/radio-firmware.yml"
+      - ".github/workflows/rauc.yml"
+      - ".github/workflows/rootfs.yml"
+      - "buildroot/board/wallview/chromium/pin"
+      - "buildroot/package/wallview-wake-words/**"
+      - "radio-firmware/manifests/**"
+      - "tools/build-bootloader.sh"
+      - "tools/build-chromium-root.sh"
+      - "tools/voice/fetch-wake-words.sh"
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) && 'version-watch' || format('version-watch-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    if: github.repository == 'bzumik1/wallview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Test the script and read every pin
+        run: python3 -I tools/test-version-watch.py
+
+      - name: Compare the pins with upstream
+        if: github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            set -- --dry-run --show-bodies
+          fi
+          python3 -I tools/version-watch.py --repo "$GITHUB_REPOSITORY" "$@"
