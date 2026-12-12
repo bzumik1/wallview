@@ -1,0 +1,943 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::clock;
+use crate::device::Device;
+use crate::storage;
+
+const SETTINGS_FILE: &str = "/data/wallview/screensaver";
+const TICK: Duration = Duration::from_millis(100);
+const CLOCK_CHECK: Duration = Duration::from_secs(1);
+const PRESENCE_REARM: Duration = Duration::from_secs(5);
+pub const MINIMUM_DELAY: u32 = 30;
+pub const MAXIMUM_DELAY: u32 = 3600;
+pub const DEFAULT_DELAY: u32 = 120;
+const TOUCHSCREEN: &str = "WallView touchscreen";
+const INPUT_CLASS: &str = "/sys/class/input";
+const INPUT_DEVICES: &str = "/dev/input";
+const RESCAN: Duration = Duration::from_secs(5);
+const REOPEN: Duration = Duration::from_secs(1);
+const EVENTS_PER_READ: usize = 64;
+const EV_KEY: u16 = 0x01;
+const EV_ABS: u16 = 0x03;
+const BTN_TOUCH: u16 = 0x14a;
+const ABS_MT_TRACKING_ID: u16 = 0x39;
+const HOLDING_SCREENS: [&str; 7] = ["prompt", "update", "restart", "identify", "info", "setup", "control-centre"];
+const SCREENS: [(&str, &str); 15] = [
+    ("boot", "boot"),
+    ("setup", "setup"),
+    ("offline", "offline"),
+    ("info", "info"),
+    ("signed-out", "signed out"),
+    ("dashboard-problem", "dashboard problem"),
+    ("dashboard", "dashboard"),
+    ("prompt", "prompt"),
+    ("update", "update"),
+    ("restart", "restart"),
+    ("identify", "identify"),
+    ("wifi-changed", "wi-fi changed"),
+    ("screensaver", "screensaver"),
+    ("display-off", "display off"),
+    ("control-centre", "control centre"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Off,
+    Black,
+    Clock,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Off, Mode::Black, Mode::Clock];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Off => "Off",
+            Mode::Black => "Black",
+            Mode::Clock => "Clock",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Mode> {
+        Mode::ALL.into_iter().find(|mode| mode.label() == label)
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Mode::Off => "off",
+            Mode::Black => "black",
+            Mode::Clock => "clock",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Mode> {
+        Mode::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Change {
+    Mode(Mode),
+    Delay(u32),
+    WakeOnPresence(bool),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Settings {
+    pub mode: Mode,
+    pub delay: u32,
+    pub wake_on_presence: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { mode: Mode::Clock, delay: DEFAULT_DELAY, wake_on_presence: true }
+    }
+}
+
+impl Settings {
+    fn parse(text: &str) -> (Settings, Vec<&'static str>) {
+        let mut settings = Settings::default();
+        let mut problems = Vec::new();
+        for line in text.lines() {
+            let Some((name, value)) = line.split_once('=') else { continue };
+            match (name.trim(), value.trim()) {
+                ("mode", value) => match Mode::from_key(value) {
+                    Some(mode) => settings.mode = mode,
+                    None => problems.push("an unknown mode"),
+                },
+                ("delay", value) => match value.parse::<u32>().ok().filter(|delay| (MINIMUM_DELAY..=MAXIMUM_DELAY).contains(delay)) {
+                    Some(delay) => settings.delay = delay,
+                    None => problems.push("a delay that is not 30 to 3600 s"),
+                },
+                ("wake_on_presence", "on") => settings.wake_on_presence = true,
+                ("wake_on_presence", "off") => settings.wake_on_presence = false,
+                ("wake_on_presence", _) => problems.push("a wake on presence that is not on or off"),
+                _ => {}
+            }
+        }
+        (settings, problems)
+    }
+
+    fn render(&self) -> String {
+        let wake = if self.wake_on_presence { "on" } else { "off" };
+        format!("mode={}\ndelay={}\nwake_on_presence={wake}\n", self.mode.key(), self.delay)
+    }
+
+    fn with(self, change: Change) -> Settings {
+        match change {
+            Change::Mode(mode) => Settings { mode, ..self },
+            Change::Delay(delay) => Settings { delay: delay.clamp(MINIMUM_DELAY, MAXIMUM_DELAY), ..self },
+            Change::WakeOnPresence(wake_on_presence) => Settings { wake_on_presence, ..self },
+        }
+    }
+
+    fn delay(&self) -> Duration {
+        Duration::from_secs(u64::from(self.delay))
+    }
+}
+
+pub fn delay_from(value: f32) -> Result<u32, &'static str> {
+    if !value.is_finite() {
+        return Err("a delay that is not a number");
+    }
+    let delay = value.round();
+    if delay < MINIMUM_DELAY as f32 || delay > MAXIMUM_DELAY as f32 {
+        return Err("a delay that is not 30 to 3600 s");
+    }
+    Ok(delay as u32)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sleep {
+    None,
+    Clock,
+    Black,
+    Off,
+}
+
+impl Sleep {
+    pub fn key(self) -> &'static str {
+        match self {
+            Sleep::None => "none",
+            Sleep::Clock => "clock",
+            Sleep::Black => "black",
+            Sleep::Off => "off",
+        }
+    }
+
+    fn lit(self) -> bool {
+        matches!(self, Sleep::None | Sleep::Clock)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    Panel,
+    HomeAssistant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Situation {
+    pub held: bool,
+    pub clock: bool,
+}
+
+#[derive(Debug)]
+pub struct Saver {
+    sleep: Sleep,
+    idle_since: Instant,
+    near: Option<bool>,
+    presence_ignored: bool,
+    not_near_since: Option<Instant>,
+}
+
+fn asleep(mode: Mode, clock: bool) -> Sleep {
+    match mode {
+        Mode::Off => Sleep::None,
+        Mode::Clock if clock => Sleep::Clock,
+        Mode::Clock | Mode::Black => Sleep::Black,
+    }
+}
+
+impl Saver {
+    pub fn new(sleep: Sleep, now: Instant) -> Saver {
+        Saver { sleep, idle_since: now, near: None, presence_ignored: false, not_near_since: None }
+    }
+
+    pub fn sleep(&self) -> Sleep {
+        self.sleep
+    }
+
+    pub fn activity(&mut self, now: Instant) {
+        if self.sleep == Sleep::None {
+            self.idle_since = now;
+        }
+    }
+
+    pub fn wake(&mut self, now: Instant) {
+        self.sleep = Sleep::None;
+        self.idle_since = now;
+        self.presence_ignored = false;
+    }
+
+    pub fn display_off(&mut self, origin: Origin, now: Instant) {
+        self.sleep = Sleep::Off;
+        self.presence_ignored = origin == Origin::Panel;
+        self.not_near_since = (self.near == Some(false)).then_some(now);
+    }
+
+    pub fn presence(&mut self, near: Option<bool>, settings: &Settings, now: Instant) {
+        let rising = near == Some(true) && self.near != Some(true);
+        self.near = near;
+        if near == Some(false) {
+            let since = *self.not_near_since.get_or_insert(now);
+            if now.duration_since(since) >= PRESENCE_REARM {
+                self.presence_ignored = false;
+            }
+        } else {
+            self.not_near_since = None;
+        }
+        if !settings.wake_on_presence {
+            return;
+        }
+        if rising && self.sleep != Sleep::None && !self.presence_ignored {
+            self.wake(now);
+        }
+        if near == Some(true) {
+            self.activity(now);
+        }
+    }
+
+    pub fn tick(&mut self, settings: &Settings, situation: Situation, now: Instant) {
+        match self.sleep {
+            Sleep::None => {
+                let resting = settings.mode == Mode::Off || situation.held || (settings.wake_on_presence && self.near == Some(true));
+                if resting {
+                    self.idle_since = now;
+                } else if now.duration_since(self.idle_since) >= settings.delay() {
+                    self.sleep = asleep(settings.mode, situation.clock);
+                }
+            }
+            Sleep::Clock | Sleep::Black => match asleep(settings.mode, situation.clock) {
+                Sleep::None => self.wake(now),
+                sleep => self.sleep = sleep,
+            },
+            Sleep::Off => {}
+        }
+    }
+}
+
+fn known_screen(name: &str) -> Option<&'static str> {
+    SCREENS.iter().map(|(slug, _)| *slug).find(|slug| *slug == name)
+}
+
+pub fn screen_words(slug: &str) -> Option<&'static str> {
+    SCREENS.iter().find(|(known, _)| *known == slug).map(|(_, words)| *words)
+}
+
+#[derive(Default, Debug)]
+pub struct Screens {
+    clients: BTreeMap<u64, Option<&'static str>>,
+}
+
+impl Screens {
+    pub fn joined(&mut self, client: u64) {
+        self.clients.entry(client).or_insert(None);
+    }
+
+    pub fn left(&mut self, client: u64) {
+        self.clients.remove(&client);
+    }
+
+    pub fn shown(&mut self, client: u64, name: &str) {
+        self.clients.insert(client, known_screen(name));
+    }
+
+    pub fn connected(&self) -> bool {
+        !self.clients.is_empty()
+    }
+
+    pub fn current(&self) -> Option<&'static str> {
+        self.clients.values().next_back().copied().flatten()
+    }
+
+    pub fn held(&self) -> bool {
+        self.current().is_some_and(|screen| HOLDING_SCREENS.contains(&screen))
+    }
+}
+
+pub fn touch_down(kind: u16, code: u16, value: i32) -> bool {
+    match (kind, code) {
+        (EV_KEY, BTN_TOUCH) => value == 1,
+        (EV_ABS, ABS_MT_TRACKING_ID) => value >= 0,
+        _ => false,
+    }
+}
+
+struct Core {
+    settings: Settings,
+    saver: Saver,
+    screens: Screens,
+}
+
+struct Shared {
+    core: Mutex<Core>,
+    store: Mutex<()>,
+    changes: AtomicU64,
+}
+
+#[derive(Clone)]
+pub struct Screensaver {
+    shared: Arc<Shared>,
+}
+
+fn read_settings() -> Settings {
+    match fs::read_to_string(SETTINGS_FILE) {
+        Ok(text) => {
+            let (settings, problems) = Settings::parse(&text);
+            for problem in problems {
+                crate::log_warning!("screensaver: {SETTINGS_FILE} holds {problem}, the default is used for it");
+            }
+            settings
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Settings::default(),
+        Err(error) => {
+            crate::log_warning!("screensaver: cannot read {SETTINGS_FILE}, using the defaults: {error}");
+            Settings::default()
+        }
+    }
+}
+
+fn transition(device: &Device, before: Sleep, after: Sleep) {
+    let brightness = &device.brightness_control;
+    if before == Sleep::None {
+        brightness.clear_adjustment();
+    }
+    if !after.lit() {
+        device.set_backlight(false);
+    }
+    if before == Sleep::Clock || after == Sleep::None {
+        brightness.restore(device);
+    }
+    if after == Sleep::Clock {
+        brightness.dim(device);
+    }
+    if after.lit() {
+        device.set_backlight(true);
+    }
+    brightness.backlight_changed();
+    crate::log_info!("screensaver: sleep {}", after.key());
+}
+
+impl Screensaver {
+    pub fn load(backlight_on: bool) -> Self {
+        let sleep = if backlight_on { Sleep::None } else { Sleep::Off };
+        let core = Core { settings: read_settings(), saver: Saver::new(sleep, Instant::now()), screens: Screens::default() };
+        Screensaver { shared: Arc::new(Shared { core: Mutex::new(core), store: Mutex::new(()), changes: AtomicU64::new(0) }) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Core> {
+        self.shared.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.lock().settings
+    }
+
+    pub fn sleep(&self) -> Sleep {
+        self.lock().saver.sleep()
+    }
+
+    pub fn screen(&self) -> Option<&'static str> {
+        self.lock().screens.current()
+    }
+
+    pub fn changes(&self) -> u64 {
+        self.shared.changes.load(Ordering::SeqCst)
+    }
+
+    fn changed(&self) {
+        self.shared.changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn change(&self, device: &Device, change: impl FnOnce(&mut Core, Instant)) {
+        let mut core = self.lock();
+        let before = core.saver.sleep();
+        change(&mut core, Instant::now());
+        let after = core.saver.sleep();
+        if before != after {
+            transition(device, before, after);
+        }
+    }
+
+    pub fn set(&self, change: Change) {
+        let mut core = self.lock();
+        let settings = core.settings.with(change);
+        if settings == core.settings {
+            return;
+        }
+        core.settings = settings;
+        drop(core);
+        self.changed();
+        let _store = self.shared.store.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(error) = storage::write_durably(SETTINGS_FILE, self.settings().render().as_bytes()) {
+            crate::log_warning!("screensaver: cannot store the settings: {error}");
+        }
+    }
+
+    pub fn activity(&self) {
+        self.lock().saver.activity(Instant::now());
+    }
+
+    pub fn touch_down(&self, device: &Device) {
+        self.change(device, |core, now| core.saver.wake(now));
+    }
+
+    pub fn identify(&self, device: &Device) {
+        self.touch_down(device);
+    }
+
+    pub fn display_on(&self, device: &Device) {
+        self.change(device, |core, now| core.saver.wake(now));
+        device.set_backlight(true);
+    }
+
+    pub fn display_off(&self, device: &Device, origin: Origin) {
+        self.change(device, |core, now| core.saver.display_off(origin, now));
+        device.turn_display_off();
+    }
+
+    pub fn ui_joined(&self, client: u64) {
+        self.lock().screens.joined(client);
+        self.changed();
+    }
+
+    pub fn ui_left(&self, client: u64) {
+        self.lock().screens.left(client);
+        self.changed();
+    }
+
+    pub fn ui_screen(&self, client: u64, name: &str) {
+        let mut core = self.lock();
+        let before = core.screens.current();
+        core.screens.shown(client, name);
+        let after = core.screens.current();
+        drop(core);
+        if before != after {
+            self.changed();
+        }
+    }
+
+    fn tick(&self, device: &Device, near: Option<bool>, clock_known: bool) {
+        self.change(device, |core, now| {
+            let settings = core.settings;
+            core.saver.presence(near, &settings, now);
+            let situation = Situation { held: core.screens.held(), clock: clock_known && core.screens.connected() };
+            core.saver.tick(&settings, situation, now);
+        });
+    }
+}
+
+fn find_touchscreen(class: &Path) -> Option<PathBuf> {
+    fs::read_dir(class)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("event"))
+        .find(|entry| fs::read_to_string(entry.path().join("device/name")).is_ok_and(|name| name.trim() == TOUCHSCREEN))
+        .map(|entry| Path::new(INPUT_DEVICES).join(entry.file_name()))
+}
+
+fn decode(bytes: &[u8]) -> (u16, u16, i32) {
+    let event: libc::input_event = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast()) };
+    (event.type_, event.code, event.value)
+}
+
+fn read_touches(mut file: File, device: &Device) -> io::Result<()> {
+    let size = std::mem::size_of::<libc::input_event>();
+    let mut buffer = vec![0u8; size * EVENTS_PER_READ];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count < size {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the touchscreen went away"));
+        }
+        let touched = buffer[..count].chunks_exact(size).map(decode).any(|(kind, code, value)| touch_down(kind, code, value));
+        if touched {
+            device.screensaver.touch_down(device);
+        } else {
+            device.screensaver.activity();
+        }
+    }
+}
+
+fn watch_touches(device: Device) {
+    let mut missing_reported = false;
+    loop {
+        let Some(path) = find_touchscreen(Path::new(INPUT_CLASS)) else {
+            if !missing_reported {
+                crate::log_notice!("screensaver: no \"{TOUCHSCREEN}\" input device, looking again every {} s", RESCAN.as_secs());
+                missing_reported = true;
+            }
+            thread::sleep(RESCAN);
+            continue;
+        };
+        missing_reported = false;
+        match File::open(&path) {
+            Ok(file) => {
+                crate::log_info!("screensaver: reading touches from {}", path.display());
+                if let Err(error) = read_touches(file, &device) {
+                    crate::log_notice!("screensaver: {}: {error}", path.display());
+                }
+            }
+            Err(error) => crate::log_notice!("screensaver: cannot open {}: {error}", path.display()),
+        }
+        thread::sleep(REOPEN);
+    }
+}
+
+pub fn run(device: Device) {
+    let touch_device = device.clone();
+    if let Err(error) = thread::Builder::new().name("touch-activity".into()).spawn(move || watch_touches(touch_device)) {
+        crate::log_warning!("screensaver: cannot start a thread: {error}");
+    }
+    let mut clock_known: Option<(Instant, bool)> = None;
+    loop {
+        let now = Instant::now();
+        if clock_known.is_none_or(|(checked_at, _)| now.duration_since(checked_at) >= CLOCK_CHECK) {
+            clock_known = Some((now, clock::source().is_some() && clock::zone().is_some()));
+        }
+        let known = clock_known.is_some_and(|(_, known)| known);
+        device.screensaver.tick(&device, device.presence.near(), known);
+        thread::sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AWAKE: Situation = Situation { held: false, clock: true };
+
+    fn seconds(start: Instant, seconds: u64) -> Instant {
+        start + Duration::from_secs(seconds)
+    }
+
+    fn settings(mode: Mode) -> Settings {
+        Settings { mode, ..Settings::default() }
+    }
+
+    fn sleeping(mode: Mode) -> (Saver, Instant) {
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.presence(Some(false), &settings(mode), start);
+        saver.tick(&settings(mode), AWAKE, seconds(start, 120));
+        (saver, seconds(start, 120))
+    }
+
+    #[test]
+    fn the_defaults_are_the_clock_after_two_minutes_with_wake_on_presence() {
+        assert_eq!(Settings::default(), Settings { mode: Mode::Clock, delay: 120, wake_on_presence: true });
+        assert_eq!(Settings::parse(""), (Settings::default(), Vec::new()));
+    }
+
+    #[test]
+    fn settings_round_trip_through_their_file() {
+        for settings in [
+            Settings::default(),
+            Settings { mode: Mode::Off, delay: 30, wake_on_presence: false },
+            Settings { mode: Mode::Black, delay: 3600, wake_on_presence: true },
+        ] {
+            assert_eq!(Settings::parse(&settings.render()), (settings, Vec::new()));
+        }
+        assert_eq!(Settings::default().render(), "mode=clock\ndelay=120\nwake_on_presence=on\n");
+    }
+
+    #[test]
+    fn an_invalid_field_falls_back_alone_and_is_reported() {
+        let (settings, problems) = Settings::parse("mode=photos\ndelay=45\nwake_on_presence=off\n");
+        assert_eq!(settings, Settings { mode: Mode::Clock, delay: 45, wake_on_presence: false });
+        assert_eq!(problems.len(), 1);
+        for delay in ["29", "3601", "-5", "abc", "120.5", ""] {
+            let (settings, problems) = Settings::parse(&format!("mode=black\ndelay={delay}\n"));
+            assert_eq!((settings.mode, settings.delay, problems.len()), (Mode::Black, DEFAULT_DELAY, 1), "{delay}");
+        }
+        let (settings, problems) = Settings::parse("wake_on_presence=yes\nmode=off\nunknown=1\nnoise\n");
+        assert_eq!(settings, Settings { mode: Mode::Off, ..Settings::default() });
+        assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn the_delay_from_home_assistant_must_lie_within_its_limits() {
+        assert_eq!(delay_from(30.0), Ok(30));
+        assert_eq!(delay_from(3600.0), Ok(3600));
+        assert_eq!(delay_from(119.6), Ok(120));
+        assert_eq!(delay_from(29.4), Err("a delay that is not 30 to 3600 s"));
+        assert_eq!(delay_from(3600.6), Err("a delay that is not 30 to 3600 s"));
+        assert_eq!(delay_from(-120.0), Err("a delay that is not 30 to 3600 s"));
+        assert_eq!(delay_from(f32::NAN), Err("a delay that is not a number"));
+        assert_eq!(delay_from(f32::INFINITY), Err("a delay that is not a number"));
+    }
+
+    #[test]
+    fn modes_have_the_labels_of_the_select_and_refuse_others() {
+        for mode in Mode::ALL {
+            assert_eq!(Mode::from_label(mode.label()), Some(mode));
+        }
+        assert_eq!(Mode::ALL.map(Mode::label), ["Off", "Black", "Clock"]);
+        for unknown in ["clock", "Photos", "", "Clock "] {
+            assert_eq!(Mode::from_label(unknown), None);
+        }
+    }
+
+    #[test]
+    fn the_timer_puts_the_panel_to_sleep_after_the_delay() {
+        for (mode, sleep) in [(Mode::Clock, Sleep::Clock), (Mode::Black, Sleep::Black)] {
+            let start = Instant::now();
+            let mut saver = Saver::new(Sleep::None, start);
+            saver.tick(&settings(mode), AWAKE, seconds(start, 119));
+            assert_eq!(saver.sleep(), Sleep::None);
+            saver.tick(&settings(mode), AWAKE, seconds(start, 120));
+            assert_eq!(saver.sleep(), sleep);
+        }
+    }
+
+    #[test]
+    fn the_timer_does_not_run_with_the_mode_off_and_starts_from_full_when_it_is_turned_on() {
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.tick(&settings(Mode::Off), AWAKE, seconds(start, 500));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&settings(Mode::Black), AWAKE, seconds(start, 619));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&settings(Mode::Black), AWAKE, seconds(start, 620));
+        assert_eq!(saver.sleep(), Sleep::Black);
+    }
+
+    #[test]
+    fn activity_restarts_the_timer() {
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.activity(seconds(start, 100));
+        saver.tick(&settings(Mode::Clock), AWAKE, seconds(start, 219));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&settings(Mode::Clock), AWAKE, seconds(start, 220));
+        assert_eq!(saver.sleep(), Sleep::Clock);
+    }
+
+    #[test]
+    fn a_new_delay_applies_to_the_running_timer() {
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        let short = Settings { delay: 30, ..settings(Mode::Black) };
+        saver.tick(&Settings::default(), AWAKE, seconds(start, 29));
+        saver.tick(&short, AWAKE, seconds(start, 30));
+        assert_eq!(saver.sleep(), Sleep::Black);
+    }
+
+    #[test]
+    fn holding_screens_keep_the_panel_awake_and_restart_the_timer_from_full() {
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        let held = Situation { held: true, clock: true };
+        saver.tick(&settings(Mode::Clock), held, seconds(start, 1000));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&settings(Mode::Clock), AWAKE, seconds(start, 1119));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&settings(Mode::Clock), AWAKE, seconds(start, 1120));
+        assert_eq!(saver.sleep(), Sleep::Clock);
+    }
+
+    #[test]
+    fn the_holding_screens_are_those_of_priority_one_to_six_and_the_control_centre() {
+        let mut screens = Screens::default();
+        assert!(!screens.connected() && !screens.held() && screens.current().is_none());
+        screens.joined(1);
+        assert!(screens.connected() && !screens.held() && screens.current().is_none());
+        for (slug, _) in SCREENS {
+            screens.shown(1, slug);
+            assert_eq!(screens.held(), HOLDING_SCREENS.contains(&slug), "{slug}");
+            assert_eq!(screens.current(), Some(slug));
+        }
+        screens.shown(1, "something-new");
+        assert!(!screens.held() && screens.current().is_none());
+    }
+
+    #[test]
+    fn the_newest_connection_tells_the_screen() {
+        let mut screens = Screens::default();
+        screens.joined(1);
+        screens.shown(1, "prompt");
+        screens.joined(2);
+        assert_eq!(screens.current(), None);
+        assert!(!screens.held());
+        screens.shown(2, "dashboard");
+        screens.shown(1, "info");
+        assert_eq!(screens.current(), Some("dashboard"));
+        screens.left(2);
+        assert_eq!(screens.current(), Some("info"));
+        assert!(screens.held());
+        screens.left(1);
+        assert!(!screens.connected() && screens.current().is_none());
+    }
+
+    #[test]
+    fn the_screen_sensor_uses_the_words_of_the_design() {
+        assert_eq!(screen_words("signed-out"), Some("signed out"));
+        assert_eq!(screen_words("dashboard-problem"), Some("dashboard problem"));
+        assert_eq!(screen_words("wifi-changed"), Some("wi-fi changed"));
+        assert_eq!(screen_words("display-off"), Some("display off"));
+        assert_eq!(screen_words("control-centre"), Some("control centre"));
+        assert_eq!(screen_words("dashboard"), Some("dashboard"));
+        assert_eq!(screen_words("Dashboard"), None);
+    }
+
+    #[test]
+    fn the_clock_falls_back_to_black_and_back_while_asleep() {
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        let no_clock = Situation { held: false, clock: false };
+        saver.tick(&settings(Mode::Clock), no_clock, seconds(start, 120));
+        assert_eq!(saver.sleep(), Sleep::Black);
+        saver.tick(&settings(Mode::Clock), AWAKE, seconds(start, 121));
+        assert_eq!(saver.sleep(), Sleep::Clock);
+        saver.tick(&settings(Mode::Clock), no_clock, seconds(start, 122));
+        assert_eq!(saver.sleep(), Sleep::Black);
+        saver.tick(&settings(Mode::Black), AWAKE, seconds(start, 123));
+        assert_eq!(saver.sleep(), Sleep::Black);
+    }
+
+    #[test]
+    fn a_new_mode_applies_while_asleep_and_off_wakes() {
+        let (mut saver, now) = sleeping(Mode::Clock);
+        saver.tick(&settings(Mode::Black), AWAKE, now);
+        assert_eq!(saver.sleep(), Sleep::Black);
+        saver.tick(&settings(Mode::Clock), AWAKE, now);
+        assert_eq!(saver.sleep(), Sleep::Clock);
+        saver.tick(&settings(Mode::Off), AWAKE, now);
+        assert_eq!(saver.sleep(), Sleep::None);
+    }
+
+    #[test]
+    fn a_touch_down_wakes_from_every_sleep_and_restarts_the_timer() {
+        for mode in [Mode::Clock, Mode::Black] {
+            let (mut saver, now) = sleeping(mode);
+            saver.wake(now);
+            assert_eq!(saver.sleep(), Sleep::None);
+            saver.tick(&settings(mode), AWAKE, now + Duration::from_secs(119));
+            assert_eq!(saver.sleep(), Sleep::None);
+        }
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.display_off(Origin::Panel, start);
+        saver.wake(start);
+        assert_eq!(saver.sleep(), Sleep::None);
+    }
+
+    #[test]
+    fn only_a_touch_down_counts_as_one() {
+        assert!(touch_down(EV_KEY, BTN_TOUCH, 1));
+        assert!(touch_down(EV_ABS, ABS_MT_TRACKING_ID, 0));
+        assert!(touch_down(EV_ABS, ABS_MT_TRACKING_ID, 4711));
+        assert!(!touch_down(EV_KEY, BTN_TOUCH, 0));
+        assert!(!touch_down(EV_ABS, ABS_MT_TRACKING_ID, -1));
+        assert!(!touch_down(EV_ABS, 0x35, 200));
+        assert!(!touch_down(EV_ABS, 0x2f, 1));
+        assert!(!touch_down(0, 0, 0));
+    }
+
+    #[test]
+    fn the_timer_never_ends_a_sleep_and_activity_while_asleep_does_not_wake() {
+        let (mut saver, now) = sleeping(Mode::Black);
+        saver.activity(now);
+        saver.tick(&settings(Mode::Black), AWAKE, now + Duration::from_secs(1000));
+        assert_eq!(saver.sleep(), Sleep::Black);
+        let start = Instant::now();
+        let mut off = Saver::new(Sleep::None, start);
+        off.display_off(Origin::HomeAssistant, start);
+        off.tick(&settings(Mode::Off), AWAKE, seconds(start, 1000));
+        assert_eq!(off.sleep(), Sleep::Off);
+    }
+
+    #[test]
+    fn presence_near_wakes_on_its_rising_edge_and_holds_the_timer() {
+        let (mut saver, now) = sleeping(Mode::Clock);
+        let wake = Settings::default();
+        saver.presence(Some(false), &wake, now);
+        assert_eq!(saver.sleep(), Sleep::Clock);
+        saver.presence(Some(true), &wake, now);
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&wake, AWAKE, now + Duration::from_secs(1000));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.presence(Some(false), &wake, now + Duration::from_secs(1000));
+        saver.tick(&wake, AWAKE, now + Duration::from_secs(1119));
+        assert_eq!(saver.sleep(), Sleep::None);
+        saver.tick(&wake, AWAKE, now + Duration::from_secs(1120));
+        assert_eq!(saver.sleep(), Sleep::Clock);
+    }
+
+    #[test]
+    fn presence_that_stays_near_does_not_wake_and_unknown_is_not_near() {
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        let wake = Settings::default();
+        saver.presence(Some(true), &wake, start);
+        saver.display_off(Origin::HomeAssistant, start);
+        saver.presence(Some(true), &wake, seconds(start, 10));
+        assert_eq!(saver.sleep(), Sleep::Off);
+        saver.presence(None, &wake, seconds(start, 11));
+        saver.tick(&wake, AWAKE, seconds(start, 200));
+        assert_eq!(saver.sleep(), Sleep::Off);
+        saver.presence(Some(true), &wake, seconds(start, 201));
+        assert_eq!(saver.sleep(), Sleep::None);
+    }
+
+    #[test]
+    fn without_wake_on_presence_presence_neither_wakes_nor_holds() {
+        let quiet = Settings { wake_on_presence: false, ..Settings::default() };
+        let (mut saver, now) = sleeping(Mode::Clock);
+        saver.presence(Some(true), &quiet, now);
+        assert_eq!(saver.sleep(), Sleep::Clock);
+        let start = Instant::now();
+        let mut awake = Saver::new(Sleep::None, start);
+        awake.presence(Some(true), &quiet, start);
+        awake.tick(&quiet, AWAKE, seconds(start, 120));
+        assert_eq!(awake.sleep(), Sleep::Clock);
+    }
+
+    #[test]
+    fn display_off_from_the_panel_ignores_presence_until_five_seconds_not_near() {
+        let wake = Settings::default();
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.presence(Some(true), &wake, start);
+        saver.display_off(Origin::Panel, start);
+        saver.presence(Some(false), &wake, seconds(start, 1));
+        saver.presence(Some(true), &wake, seconds(start, 3));
+        assert_eq!(saver.sleep(), Sleep::Off);
+        saver.presence(Some(false), &wake, seconds(start, 4));
+        saver.presence(Some(false), &wake, start + Duration::from_millis(8_900));
+        saver.presence(Some(true), &wake, seconds(start, 9));
+        assert_eq!(saver.sleep(), Sleep::Off);
+        saver.presence(Some(false), &wake, seconds(start, 10));
+        saver.presence(Some(false), &wake, seconds(start, 15));
+        assert_eq!(saver.sleep(), Sleep::Off);
+        saver.presence(Some(true), &wake, seconds(start, 16));
+        assert_eq!(saver.sleep(), Sleep::None);
+    }
+
+    #[test]
+    fn display_off_from_the_panel_counts_not_near_only_from_the_command() {
+        let wake = Settings::default();
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.presence(Some(false), &wake, start);
+        saver.display_off(Origin::Panel, seconds(start, 60));
+        saver.presence(Some(false), &wake, seconds(start, 64));
+        saver.presence(Some(true), &wake, seconds(start, 64));
+        assert_eq!(saver.sleep(), Sleep::Off);
+        saver.presence(Some(false), &wake, seconds(start, 65));
+        saver.presence(Some(false), &wake, seconds(start, 70));
+        saver.presence(Some(true), &wake, seconds(start, 70));
+        assert_eq!(saver.sleep(), Sleep::None);
+    }
+
+    #[test]
+    fn a_gap_in_presence_restarts_the_five_seconds() {
+        let wake = Settings::default();
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.display_off(Origin::Panel, start);
+        saver.presence(Some(false), &wake, seconds(start, 1));
+        saver.presence(None, &wake, seconds(start, 4));
+        saver.presence(Some(false), &wake, seconds(start, 5));
+        saver.presence(Some(true), &wake, seconds(start, 7));
+        assert_eq!(saver.sleep(), Sleep::Off);
+    }
+
+    #[test]
+    fn display_off_from_home_assistant_wakes_on_presence_at_once() {
+        let wake = Settings::default();
+        let start = Instant::now();
+        let mut saver = Saver::new(Sleep::None, start);
+        saver.presence(Some(false), &wake, start);
+        saver.display_off(Origin::HomeAssistant, start);
+        saver.presence(Some(true), &wake, start + Duration::from_millis(100));
+        assert_eq!(saver.sleep(), Sleep::None);
+    }
+
+    #[test]
+    fn only_clock_and_none_keep_the_backlight_lit() {
+        assert!(Sleep::None.lit() && Sleep::Clock.lit());
+        assert!(!Sleep::Black.lit() && !Sleep::Off.lit());
+        assert_eq!([Sleep::None, Sleep::Clock, Sleep::Black, Sleep::Off].map(Sleep::key), ["none", "clock", "black", "off"]);
+    }
+
+    #[test]
+    fn finds_the_touchscreen_by_its_name() {
+        let class = std::env::temp_dir().join(format!("wallview-input-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&class);
+        for (event, name) in [("event0", "gpio-keys\n"), ("event1", "WallView touchscreen\n"), ("mouse0", "WallView touchscreen\n")] {
+            fs::create_dir_all(class.join(event).join("device")).unwrap();
+            fs::write(class.join(event).join("device/name"), name).unwrap();
+        }
+        assert_eq!(find_touchscreen(&class), Some(PathBuf::from("/dev/input/event1")));
+        fs::write(class.join("event1/device/name"), "cst226se\n").unwrap();
+        assert_eq!(find_touchscreen(&class), None);
+        fs::remove_dir_all(&class).unwrap();
+        assert_eq!(find_touchscreen(&class), None);
+    }
+
+    #[test]
+    fn decodes_input_events_of_the_kernel_layout() {
+        let event = libc::input_event { time: libc::timeval { tv_sec: 1, tv_usec: 2 }, type_: EV_KEY, code: BTN_TOUCH, value: 1 };
+        let bytes = unsafe { std::slice::from_raw_parts((&event as *const libc::input_event).cast::<u8>(), std::mem::size_of::<libc::input_event>()) };
+        assert_eq!(decode(bytes), (EV_KEY, BTN_TOUCH, 1));
+    }
+}

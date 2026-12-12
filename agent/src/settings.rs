@@ -1,5 +1,6 @@
 use crate::brightness::{self, Level, Phase};
 use crate::device::Device;
+use crate::screensaver::Origin;
 use crate::voice::{self, Mode};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,8 +48,8 @@ pub fn apply(device: &Device, setting: Setting, phase: Phase) {
             None => crate::log_notice!("voice: no wake word mode to choose, none is set up"),
         },
         Setting::MicrophoneMute(muted) => device.voice.set_muted(muted),
-        Setting::Display(true) => device.set_backlight(true),
-        Setting::Display(false) => device.turn_display_off(),
+        Setting::Display(true) => device.screensaver.display_on(device),
+        Setting::Display(false) => device.screensaver.display_off(device, Origin::HomeAssistant),
     }
 }
 

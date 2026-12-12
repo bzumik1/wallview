@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::brightness::{Level, Phase};
 use crate::device::Device;
 use crate::esphome::KeyStore;
+use crate::screensaver::Origin;
 use crate::settings::{self, Setting};
 use crate::voice::{Mode, Voice, MAXIMUM_VOLUME};
 
@@ -329,6 +330,7 @@ fn check(screens: &HashMap<u64, Screen>, client: u64, command: &Command, gate: G
 }
 
 pub enum Event {
+    Joined(u64),
     Message(u64, Value),
     Left(u64),
 }
@@ -388,9 +390,13 @@ fn choose_voice(voice: &Voice, setting: Setting) -> Option<Act> {
 
 fn act(device: &Device, slow: &Sender<Act>, act: Act, seen: u64) {
     let later = match act {
-        Act::Apply(Command { setting: Setting::Brightness(_), .. }) if !device.backlight_on() => None,
+        Act::Apply(Command { setting: Setting::Brightness(_), .. }) if !device.display_awake() => None,
         Act::Apply(Command { setting: setting @ (Setting::MicrophoneMute(_) | Setting::VoiceMode(_) | Setting::RememberedWakeWordMode), .. }) => act_on_voice(&device.voice, setting, seen),
         Act::Apply(Command { setting: Setting::AutoBrightness(auto), .. }) => device.brightness_control.choose_auto(auto).then_some(Act::StoreBrightness),
+        Act::Apply(Command { setting: Setting::Display(false), .. }) => {
+            device.screensaver.display_off(device, Origin::Panel);
+            None
+        }
         Act::Apply(command @ Command { setting: Setting::Brightness(_) | Setting::Display(_), .. }) => {
             settings::apply(device, command.setting, command.phase);
             None
@@ -456,7 +462,7 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
     }
     let mut centre = ControlCentre::default();
     let mut throttle = Throttle::default();
-    let gate = || Gate { provisioned: keys.current().is_some(), enabled: enabled(), lit: device.backlight_on() };
+    let gate = || Gate { provisioned: keys.current().is_some(), enabled: enabled(), lit: device.display_awake() };
     loop {
         let timeout = centre.deadline().map_or(IDLE, |deadline| deadline.saturating_duration_since(Instant::now()));
         let event = match events.recv_timeout(timeout) {
@@ -469,16 +475,34 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
         centre.outside_voice_choices(seen);
         let acts = match event {
             None => Vec::new(),
-            Some(Event::Left(client)) => centre.left(client, now),
+            Some(Event::Joined(client)) => {
+                device.screensaver.ui_joined(client);
+                Vec::new()
+            }
+            Some(Event::Left(client)) => {
+                device.screensaver.ui_left(client);
+                centre.left(client, now)
+            }
             Some(Event::Message(client, message)) => match message.get("type").and_then(Value::as_str) {
-                Some("screen") => centre.screen(client, message.get("name").and_then(Value::as_str).unwrap_or_default(), now),
-                Some("set") => match parse(&message).and_then(|command| centre.set(client, command, gate(), now)) {
-                    Ok(acts) => acts,
-                    Err(reason) => {
-                        throttle.log(reason, now);
-                        Vec::new()
+                Some("screen") => {
+                    let name = message.get("name").and_then(Value::as_str).unwrap_or_default();
+                    device.screensaver.ui_screen(client, name);
+                    centre.screen(client, name, now)
+                }
+                Some("wake") => {
+                    device.screensaver.touch_down(&device);
+                    Vec::new()
+                }
+                Some("set") => {
+                    device.screensaver.activity();
+                    match parse(&message).and_then(|command| centre.set(client, command, gate(), now)) {
+                        Ok(acts) => acts,
+                        Err(reason) => {
+                            throttle.log(reason, now);
+                            Vec::new()
+                        }
                     }
-                },
+                }
                 _ => Vec::new(),
             },
         };

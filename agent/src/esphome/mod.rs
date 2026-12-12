@@ -411,6 +411,7 @@ fn serve_client(
     let mut brightness_changes = device.brightness_control.changes();
     let proxy_at_connect = device.bluetooth.proxy_enabled();
     let mut voice_changes = device.voice.changes();
+    let mut screensaver_changes = device.screensaver.changes();
     let mut media_changes = device.media.changes();
     let mut update_changes = device.update.changes();
     let mut sign_in_changes = device.tokens.changes();
@@ -513,6 +514,14 @@ fn serve_client(
             voice_changes = device.voice.changes();
             if subscriptions.states {
                 for (message_type, data) in entities::voice_states(device) {
+                    sender.send(message_type, &data)?;
+                }
+            }
+        }
+        if device.screensaver.changes() != screensaver_changes {
+            screensaver_changes = device.screensaver.changes();
+            if subscriptions.states {
+                for (message_type, data) in entities::screensaver_states(device) {
                     sender.send(message_type, &data)?;
                 }
             }
@@ -871,13 +880,13 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 sender.send(state_type, &state)?;
             }
         }
-        SELECT_COMMAND_REQUEST => entities::handle_select(device, data),
+        SELECT_COMMAND_REQUEST => entities::handle_select(device, data, key_session.key.is_some()),
         NUMBER_COMMAND_REQUEST => {
-            if let Some((state_type, state)) = entities::handle_number(device, data) {
+            if let Some((state_type, state)) = entities::handle_number(device, data, key_session.key.is_some()) {
                 sender.send(state_type, &state)?;
             }
         }
-        SWITCH_COMMAND_REQUEST => entities::handle_switch(device, data),
+        SWITCH_COMMAND_REQUEST => entities::handle_switch(device, data, key_session.key.is_some()),
         SUBSCRIBE_BLUETOOTH_LE_ADVERTISEMENTS_REQUEST => {
             if device.bluetooth.proxy_enabled() && subscriptions.advertisements.is_none() {
                 subscriptions.advertisements = Some(device.bluetooth.subscribe());

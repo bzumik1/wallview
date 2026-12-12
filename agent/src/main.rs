@@ -26,6 +26,7 @@ mod presence;
 mod push;
 mod radio;
 mod redact;
+mod screensaver;
 mod settings;
 mod storage;
 mod tokens;
@@ -95,6 +96,8 @@ fn main() {
     thread::spawn(move || presence::run(presence_device));
     let dark_room_device = device.clone();
     thread::spawn(move || dark_room::run(dark_room_device));
+    let screensaver_device = device.clone();
+    thread::spawn(move || screensaver::run(screensaver_device));
     start_improv_when_needed(device.clone());
     let update = device.update.clone();
     thread::spawn(move || update::run(update));

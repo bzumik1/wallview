@@ -259,6 +259,7 @@ struct State {
     requested: Option<Level>,
     adjustment: f64,
     drag: Option<Drag>,
+    dimmed: Option<u32>,
 }
 
 impl State {
@@ -344,6 +345,7 @@ impl State {
     }
 
     fn request(&mut self, level: Level, phase: Phase, backlight: &Backlight, now: Instant) -> Option<u32> {
+        let backlight = &self.dimmed.map_or(*backlight, |duty| Backlight { on: true, duty, ..*backlight });
         if phase != Phase::Set && !backlight.on {
             return None;
         }
@@ -421,9 +423,31 @@ impl State {
         }
     }
 
+    fn dim(&mut self, backlight: &Backlight) -> u32 {
+        self.drag = None;
+        self.dimmed.get_or_insert(backlight.duty);
+        duty_of_percent(self.settings.minimum.min(self.settings.maximum), backlight.max_brightness)
+    }
+
+    fn unless_dimmed(&mut self, duty: u32) -> Option<u32> {
+        match &mut self.dimmed {
+            Some(dimmed) => {
+                *dimmed = duty;
+                None
+            }
+            None => Some(duty),
+        }
+    }
+
+    fn restored(&mut self, backlight: &Backlight) -> Option<u32> {
+        let dimmed = self.dimmed.take();
+        let automatic = self.goal(self.followed, backlight).filter(|_| self.settings.auto).map(|goal| self.limited_duty(goal, backlight));
+        automatic.or(dimmed)
+    }
+
     fn ramp(&mut self, backlight: &Backlight, now: Instant) -> Option<u32> {
         self.end_silent_drag(now);
-        if !self.settings.auto || self.drag.is_some() {
+        if !self.settings.auto || self.drag.is_some() || self.dimmed.is_some() {
             return None;
         }
         let goal = self.limited(self.goal(self.followed, backlight)?, backlight.curve);
@@ -556,7 +580,26 @@ impl Brightness {
         let Some(duty) = state.request(level, phase, &device.backlight(), Instant::now()) else {
             return;
         };
+        if let Some(duty) = state.unless_dimmed(duty) {
+            device.write_brightness(duty);
+        }
+        drop(state);
+        self.changed();
+    }
+
+    pub fn dim(&self, device: &Device) {
+        let mut state = self.lock();
+        let duty = state.dim(&device.backlight());
         device.write_brightness(duty);
+        drop(state);
+        self.changed();
+    }
+
+    pub fn restore(&self, device: &Device) {
+        let mut state = self.lock();
+        if let Some(duty) = state.restored(&device.backlight()) {
+            device.write_brightness(duty);
+        }
         drop(state);
         self.changed();
     }
@@ -739,8 +782,22 @@ mod tests {
 
         fn request(&mut self, level: Level, phase: Phase) -> bool {
             let duty = self.state.request(level, phase, &self.backlight, self.now);
-            self.backlight.duty = duty.unwrap_or(self.backlight.duty);
+            if let Some(shown) = duty.and_then(|duty| self.state.unless_dimmed(duty)) {
+                self.backlight.duty = shown;
+            }
             duty.is_some()
+        }
+
+        fn dim(&mut self) -> u32 {
+            self.backlight.duty = self.state.dim(&self.backlight);
+            self.shown()
+        }
+
+        fn restore(&mut self) -> u32 {
+            if let Some(duty) = self.state.restored(&self.backlight) {
+                self.backlight.duty = duty;
+            }
+            self.shown()
         }
 
         fn set(&mut self, percent: u32) -> bool {
@@ -1064,6 +1121,63 @@ mod tests {
         panel.backlight.on = true;
         assert_eq!(panel.settle(), 60);
         assert_eq!(panel.reads(), (60, "Auto (adjusted)"));
+    }
+
+    #[test]
+    fn the_clock_shows_the_auto_minimum_held_against_the_room_and_wakes_at_plain_auto_at_once() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        assert_eq!(panel.dim(), 10);
+        panel.room(70);
+        assert!(!panel.step());
+        assert_eq!(panel.shown(), 10);
+        assert_eq!(panel.restore(), 70);
+        assert!(!panel.step());
+    }
+
+    #[test]
+    fn the_clock_dims_a_fixed_brightness_and_the_wake_brings_it_back() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.state.set_auto(false);
+        panel.set(60);
+        assert_eq!(panel.dim(), 10);
+        assert_eq!(panel.dim(), 10);
+        assert_eq!(panel.restore(), 60);
+        assert_eq!(panel.restore(), 60);
+    }
+
+    #[test]
+    fn a_brightness_set_while_the_clock_shows_waits_for_the_wake() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.state.set_auto(false);
+        panel.set(60);
+        panel.dim();
+        assert!(panel.set(40));
+        assert_eq!(panel.shown(), 10);
+        assert_eq!(panel.restore(), 40);
+        let mut automatic = Panel::new(10, 80, Curve::Linear, 50);
+        automatic.dim();
+        assert!(automatic.set(70));
+        assert_eq!(automatic.reads(), (10, "Auto (adjusted)"));
+        assert_eq!(automatic.restore(), 70);
+    }
+
+    #[test]
+    fn auto_turned_off_while_the_clock_shows_wakes_at_the_brightness_before_it() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 50);
+        panel.dim();
+        panel.state.set_auto(false);
+        assert_eq!(panel.restore(), 50);
+    }
+
+    #[test]
+    fn a_wake_from_black_jumps_to_plain_auto_without_a_ramp() {
+        let mut panel = Panel::new(10, 80, Curve::Linear, 30);
+        panel.backlight.on = false;
+        panel.room(70);
+        assert_eq!(panel.restore(), 70);
+        let mut fixed = Panel::new(10, 80, Curve::Linear, 30);
+        fixed.state.set_auto(false);
+        assert_eq!(fixed.restore(), 30);
     }
 
     #[test]
