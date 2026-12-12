@@ -262,6 +262,7 @@ struct Shared {
     store: Mutex<()>,
     changes: AtomicU64,
     changing: AtomicBool,
+    restarting: AtomicBool,
 }
 
 struct Job {
@@ -297,6 +298,7 @@ impl Update {
                 store: Mutex::new(()),
                 changes: AtomicU64::new(0),
                 changing: AtomicBool::new(false),
+                restarting: AtomicBool::new(false),
             }),
         }
     }
@@ -311,7 +313,9 @@ impl Update {
     }
 
     fn finish_change(&self) {
-        self.shared.changing.store(false, Ordering::SeqCst);
+        if !self.shared.restarting.load(Ordering::SeqCst) {
+            self.shared.changing.store(false, Ordering::SeqCst);
+        }
     }
 
     pub fn changes(&self) -> u64 {
@@ -588,7 +592,9 @@ impl Update {
         thread::sleep(RESTART_DELAY);
         command::run("wallview-log", &["shutdown", "--by", "update", reason], SHUTDOWN_LIMIT);
         let restarted = Command::new("reboot").status().is_ok_and(|status| status.success());
-        if !restarted {
+        if restarted {
+            self.shared.restarting.store(true, Ordering::SeqCst);
+        } else {
             crate::log_warning!("update: the restart failed");
         }
         let mut state = self.shared.state.lock().unwrap();

@@ -35,6 +35,7 @@ RCP_VERSION = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Oct 21 2024 14:40:
 NCP_VERSION = "9.1.1.2"
 BLOCK = 128
 BLOCK_WRITE = 0.09
+XMODEM_TIMEOUT = 2.5
 ASH_RESERVED = {0x7E, 0x7D, 0x11, 0x13, 0x18, 0x1A}
 HDLC_RESERVED = {0x7E, 0x7D, 0x11, 0x13, 0xF8}
 ASH_RESET = bytes([0x1A, 0xC0, 0x38, 0xBC, 0x7E])
@@ -159,6 +160,7 @@ class Chip:
         self.partial_started = False
         self.receiving = None
         self.packet = bytearray()
+        self.last_byte = time.monotonic()
         self.ash = Decoder(ash_valid)
         self.hdlc = Decoder(hdlc_valid)
         self.ncp_frame = 0
@@ -169,8 +171,9 @@ class Chip:
 
     def serve(self):
         while True:
-            ready, _, _ = select.select([self.master], [], [], 1)
+            ready, _, _ = select.select([self.master], [], [], 0.2)
             if not ready:
+                self.time_out()
                 continue
             try:
                 data = os.read(self.master, 4096)
@@ -179,7 +182,17 @@ class Chip:
                 continue
             self.feed(data)
 
+    def time_out(self):
+        if self.receiving is None or time.monotonic() - self.last_byte < XMODEM_TIMEOUT:
+            return
+        if self.receiving:
+            self.application = None
+        self.receiving = None
+        self.packet = bytearray()
+        self.emit(b"\r\nSerial upload aborted\r\ntimeout\r\n" + MENU)
+
     def feed(self, data):
+        self.last_byte = time.monotonic()
         while data:
             if self.state == "bootloader":
                 self.bootloader_byte(data[0])
@@ -450,19 +463,52 @@ async def run(chip, image):
     await api.disconnect()
 
 
+def read_until(connection, wanted, seconds):
+    received = b""
+    deadline = time.monotonic() + seconds
+    connection.settimeout(0.5)
+    while wanted not in received and time.monotonic() < deadline:
+        try:
+            chunk = connection.recv(4096)
+        except socket.timeout:
+            continue
+        if not chunk:
+            break
+        received += chunk
+    return received
+
+
+def xmodem_packet(number, payload):
+    payload = payload.ljust(BLOCK, b"\xff")
+    return bytes([0x01, number & 0xFF, 0xFF - (number & 0xFF)]) + payload + struct.pack(">H", crc_ccitt(payload, 0))
+
+
+def upload_by_hand(connection, image):
+    for index in range(0, len(image), BLOCK):
+        connection.sendall(xmodem_packet(index // BLOCK + 1, image[index : index + BLOCK]))
+        if b"\x06" not in read_until(connection, b"\x06", 5):
+            return b""
+    connection.sendall(b"\x04")
+    return read_until(connection, MENU, 10)
+
+
+async def recovery_connection():
+    for _ in range(150):
+        try:
+            return socket.create_connection(("127.0.0.1", 6638), timeout=5)
+        except OSError:
+            await asyncio.sleep(0.2)
+    return None
+
+
 async def recover(chip, log_start):
     api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
     await api.connect(login=True)
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
-    await home_assistant.until("the probe finds the radio in its bootloader", lambda: (home_assistant.value("radio_status") or "").startswith("The radio waits in its bootloader"), 20)
-    connection = None
-    for _ in range(50):
-        try:
-            connection = socket.create_connection(("127.0.0.1", 6638), timeout=5)
-            break
-        except OSError:
-            await asyncio.sleep(0.2)
+    in_bootloader = lambda: (home_assistant.value("radio_running_firmware") or "").startswith("Gecko Bootloader")
+    await home_assistant.until("the probe finds the radio in its bootloader", in_bootloader, 20)
+    connection = await recovery_connection()
     check("without an image the bridge stays open for a flash by hand", connection is not None)
     if connection is None:
         await api.disconnect()
@@ -472,25 +518,39 @@ async def recover(chip, log_start):
         bridge_log = file.read()
     check("the recovery bridge runs without hardware flow control", "flow control none" in bridge_log and "flow control hardware" not in bridge_log, bridge_log[-2000:])
     connection.sendall(b"3")
-    received = b""
-    deadline = time.monotonic() + 5
-    connection.settimeout(1)
-    while MENU not in received and time.monotonic() < deadline:
-        try:
-            received += connection.recv(256)
-        except socket.timeout:
-            pass
-    check("the bootloader menu answers through the bridge", MENU in received, received)
-    await home_assistant.until("the status warns while a host talks to the bootloader", lambda: DO_NOT_POWER_OFF in (home_assistant.value("radio_status") or ""))
-    check("restarts are held while a host talks to the bootloader", os.path.exists(NO_REBOOT) and lines(BOOT_LOG)[-1:] == ["hold 600"], lines(BOOT_LOG))
+    check("the bootloader menu answers through the bridge", MENU in read_until(connection, MENU, 5))
+    await asyncio.sleep(1)
+    holds = lines(BOOT_LOG).count("hold 600")
+    check("an idle host on the bootloader holds no restarts", not os.path.exists(NO_REBOOT) and DO_NOT_POWER_OFF not in (home_assistant.value("radio_status") or ""), (lines(BOOT_LOG), home_assistant.value("radio_status")))
+
+    connection.sendall(b"1")
+    check("the bootloader starts an upload by hand", read_until(connection, b"begin upload\r\nC", 5).endswith(b"C"))
+    await home_assistant.until("the status warns while a host uploads to the bootloader", lambda: DO_NOT_POWER_OFF in (home_assistant.value("radio_status") or ""))
+    check("restarts are held while a host uploads to the bootloader", os.path.exists(NO_REBOOT) and lines(BOOT_LOG).count("hold 600") == holds + 1, lines(BOOT_LOG))
     api.button_command(home_assistant.keys["restart"])
     await asyncio.sleep(1)
-    check("the Restart button is ignored while a host talks to the bootloader", lines(REBOOT_LOG) == [], lines(REBOOT_LOG))
+    check("the Restart button is ignored while a host uploads to the bootloader", lines(REBOOT_LOG) == [], lines(REBOOT_LOG))
+    connection.sendall(xmodem_packet(1, chip.image[:BLOCK]))
+    check("the bootloader takes the first block", b"\x06" in read_until(connection, b"\x06", 5))
+    connection.close()
+    await home_assistant.until("the hold is released when the host leaves during an upload", lambda: not os.path.exists(NO_REBOOT) and lines(BOOT_LOG)[-1:] == ["release"])
+    await home_assistant.until("after an interrupted upload the radio is found in its bootloader again", lambda: in_bootloader() and home_assistant.value("radio_client_connected") is False, 40)
+
+    connection = await recovery_connection()
+    check("the recovery bridge opens again after an interrupted upload", connection is not None)
+    if connection is None:
+        await api.disconnect()
+        return
+    connection.sendall(b"1")
+    read_until(connection, b"begin upload\r\nC", 5)
+    result = upload_by_hand(connection, chip.image)
+    check("a flash by hand completes through the bridge", b"Serial upload complete" in result and result.endswith(MENU), result[-200:])
+    await home_assistant.until("the hold is released when the upload ends, while the host stays", lambda: not os.path.exists(NO_REBOOT) and lines(BOOT_LOG)[-1:] == ["release"] and DO_NOT_POWER_OFF not in (home_assistant.value("radio_status") or ""))
     connection.sendall(b"2")
     await asyncio.sleep(0.5)
     connection.close()
-    await home_assistant.until("the hold is released when the host leaves", lambda: not os.path.exists(NO_REBOOT) and lines(BOOT_LOG)[-1:] == ["release"])
     await home_assistant.until("the radio is probed again after the host leaves", lambda: f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or "") and home_assistant.value("radio_status") == "Ready", 20)
+    check("the probe that finds the flashed firmware clears the marker and stores its mode", not os.path.exists(FLASH_FILE) and read(MODE_FILE) == "zigbee-coordinator", (os.path.exists(FLASH_FILE), read(MODE_FILE)))
     reopened = None
     for _ in range(50):
         try:
@@ -501,7 +561,7 @@ async def recover(chip, log_start):
     check("the Zigbee bridge is back for the started firmware", reopened is not None and b"\xc1\x02\x0b" in frames, reopened and frames)
     if reopened:
         reopened.close()
-    check("nothing was uploaded by the agent", chip.uploads == 1 and not chip.partial_started, (chip.uploads, chip.partial_started))
+    check("the agent uploaded nothing itself", chip.uploads == 3 and not chip.partial_started, (chip.uploads, chip.partial_started))
     await api.disconnect()
 
 
@@ -535,6 +595,10 @@ def main():
     chip.state = "bootloader"
     with open(FLOW_CONTROL_FILE, "w") as file:
         file.write("hardware\n")
+    with open(MODE_FILE, "w") as file:
+        file.write("off\n")
+    with open(FLASH_FILE, "w") as file:
+        file.write("zigbee_ncp zigbee-coordinator\n")
     log_start = os.path.getsize(AGENT_LOG)
     agent = start_agent(EMPTY_IMAGES)
     try:

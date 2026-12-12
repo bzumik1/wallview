@@ -10,6 +10,8 @@ use super::images::Firmware;
 use super::link::Link;
 use super::spinel;
 
+const PACKET_TIMEOUT: Duration = Duration::from_millis(2500);
+
 pub const MENU: &[u8] = b"\r\nGecko Bootloader v1.12.00\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > ";
 pub const RCP_VERSION: &str = "SL-OPENTHREAD/3.1.1.0_GitHub-abc; EFR32; Nov 30 2026 10:00:00";
 
@@ -49,6 +51,7 @@ pub struct Chip {
     output: VecDeque<u8>,
     delayed: Option<(Instant, Vec<u8>)>,
     input: Vec<u8>,
+    last_input: Instant,
     receiving: Option<Vec<u8>>,
     blocks: usize,
     ash: ezsp::Decoder,
@@ -84,6 +87,7 @@ impl Chip {
             output: VecDeque::new(),
             delayed: None,
             input: Vec::new(),
+            last_input: Instant::now(),
             receiving: None,
             blocks: 0,
             ash: ezsp::Decoder::default(),
@@ -311,7 +315,10 @@ impl Chip {
 impl Link for Chip {
     fn send(&mut self, data: &[u8]) -> io::Result<()> {
         match self.state {
-            State::Bootloader => data.iter().for_each(|&byte| self.bootloader_byte(byte)),
+            State::Bootloader => {
+                self.last_input = Instant::now();
+                data.iter().for_each(|&byte| self.bootloader_byte(byte));
+            }
             State::Application if self.partial_started || self.faults.silent_application => {}
             State::Application => match self.application() {
                 Some(Firmware::ZigbeeNcp) => self.ncp(data),
@@ -327,6 +334,12 @@ impl Link for Chip {
         if self.delayed.as_ref().is_some_and(|(due, _)| Instant::now() >= *due) {
             let (_, message) = self.delayed.take().unwrap();
             self.emit(&message);
+        }
+        if self.receiving.is_some() && !self.input.is_empty() && self.last_input.elapsed() >= PACKET_TIMEOUT {
+            self.receiving = None;
+            self.input.clear();
+            self.emit(b"\r\nSerial upload aborted\r\ntimeout\r\n");
+            self.emit(MENU);
         }
         if self.output.is_empty() {
             thread::sleep(timeout.min(Duration::from_millis(2)));

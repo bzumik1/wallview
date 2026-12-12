@@ -20,6 +20,7 @@ const BLOCK_RETRIES: usize = 3;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const RUN_TIMEOUT: Duration = Duration::from_secs(2);
 const MENU_PROMPT: &[u8] = b"BL > ";
+const UPLOAD_BEGINS: &[u8] = b"begin upload";
 const VERSION_START: &[u8] = b"Bootloader v";
 const COMPLETE: &[u8] = b"Serial upload complete";
 const ABORTED: &[u8] = b"Serial upload aborted";
@@ -280,5 +281,39 @@ mod tests {
             Some(Err("the bootloader aborted the upload: GBL parse error".into()))
         );
         assert_eq!(status_message(b"\r\nSerial upload"), None);
+    }
+}
+
+pub fn cancel(link: &mut dyn Link) -> io::Result<()> {
+    link.send(&[CAN, CAN, CAN])
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UploadEvent {
+    Began,
+    Ended,
+}
+
+#[derive(Default)]
+pub struct UploadWatch {
+    uploading: bool,
+    tail: Vec<u8>,
+}
+
+impl UploadWatch {
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<UploadEvent> {
+        let mut events = Vec::new();
+        for &byte in bytes {
+            self.tail.push(byte);
+            let marker = if self.uploading { MENU_PROMPT } else { UPLOAD_BEGINS };
+            if self.tail.ends_with(marker) {
+                self.uploading = !self.uploading;
+                self.tail.clear();
+                events.push(if self.uploading { UploadEvent::Began } else { UploadEvent::Ended });
+            } else if self.tail.len() > UPLOAD_BEGINS.len() {
+                self.tail.remove(0);
+            }
+        }
+        events
     }
 }

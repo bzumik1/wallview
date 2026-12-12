@@ -3,12 +3,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::bootloader::{upload, Upload, BLOCK};
+use super::bootloader::{upload, Upload, UploadEvent, UploadWatch, BLOCK};
 use super::flasher::{install, probe, Outcome, Payload, Running};
 use super::gbl::tests::image;
 use super::images::{Firmware, Image};
 use super::simulator::{Chip, Flash, RCP_VERSION};
-use super::{flashing, BridgeKind, Mode, Radio, RebootHold, State, FLASHING};
+use super::link::Link;
+use super::{flashing, guard_upload, probe_after_hand_flash, BridgeKind, Mode, Radio, RebootHold, State, FLASHING};
 use crate::update::Update;
 
 fn payload(firmware: Firmware) -> Payload {
@@ -225,6 +226,12 @@ fn a_flash_and_an_os_update_never_run_together() {
     let refusal = RebootHold::take(&update).err().unwrap_or_default();
     assert!(refusal.contains("WallView OS update"), "{refusal}");
     assert!(!flashing());
+    let mut bridge = radio(Mode::ZigbeeCoordinator, &[]);
+    bridge.update = update.clone();
+    let mut hold = None;
+    assert!(!guard_upload(&bridge, &[UploadEvent::Began], &mut hold));
+    assert!(hold.is_none());
+    assert!(!flashing());
     update.set_changing(false);
     FLASHING.store(true, Ordering::SeqCst);
     update.install();
@@ -232,4 +239,32 @@ fn a_flash_and_an_os_update_never_run_together() {
     FLASHING.store(false, Ordering::SeqCst);
     assert!(outcome.as_ref().is_some_and(|outcome| outcome.reason.contains("radio is being flashed")), "{:?}", outcome.map(|outcome| outcome.reason));
     assert!(!update.changing_os());
+}
+
+#[test]
+fn the_recovery_bridge_sees_when_a_host_upload_runs() {
+    let mut watch = UploadWatch::default();
+    assert!(watch.feed(b"\r\nGecko Bootloader v1.12.00\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > ").is_empty());
+    assert!(watch.feed(b"\r\nbegin up").is_empty());
+    assert_eq!(watch.feed(b"load\r\nC"), vec![UploadEvent::Began]);
+    assert!(watch.feed(&[0x06, 0x15, 0x06, b'C', b'B', b'L']).is_empty());
+    assert_eq!(watch.feed(b"\r\nSerial upload complete\r\nBL > "), vec![UploadEvent::Ended]);
+    assert_eq!(watch.feed(b"\r\nbegin upload\r\nC\x18\x18\r\nSerial upload aborted\r\ntimeout\r\nBL > "), vec![UploadEvent::Began, UploadEvent::Ended]);
+}
+
+#[test]
+fn a_reprobe_after_an_interrupted_hand_upload_finds_the_bootloader() {
+    let interrupted = || {
+        let mut chip = Chip::in_bootloader(Flash::Partial);
+        chip.send(b"1").unwrap();
+        chip.send(&[0x01, 0x01, 0xFE, 0x00]).unwrap();
+        chip.discard_input();
+        chip
+    };
+    let mut chip = interrupted();
+    assert_eq!(probe_after_hand_flash(&mut chip, Some(Firmware::ZigbeeNcp), false).unwrap(), Running::Silent);
+    let mut chip = interrupted();
+    let running = probe_after_hand_flash(&mut chip, Some(Firmware::ZigbeeNcp), true).unwrap();
+    assert!(matches!(running, Running::Bootloader(_)), "{running:?}");
+    assert!(!chip.partial_started);
 }
