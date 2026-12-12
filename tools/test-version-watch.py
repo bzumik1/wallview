@@ -269,6 +269,11 @@ class Fetching(unittest.TestCase):
     def tearDown(self):
         watch.OPENER, watch.time.sleep = self.saved
 
+    def http_error(self, code):
+        error = urllib.error.HTTPError("https://x", code, "error", {}, io.BytesIO())
+        self.addCleanup(error.close)
+        return error
+
     def failing_opener(self, error):
 
         class Response:
@@ -294,20 +299,20 @@ class Fetching(unittest.TestCase):
         return Opener
 
     def test_retries_server_errors_and_dropped_connections(self):
-        for error in (urllib.error.HTTPError("u", 502, "bad", {}, io.BytesIO()), ConnectionResetError(), watch.http.client.RemoteDisconnected()):
+        for error in (self.http_error(502), ConnectionResetError(), watch.http.client.RemoteDisconnected()):
             with self.subTest(error=type(error).__name__):
                 opener = self.failing_opener(error)
                 self.assertEqual(watch.fetch(urllib.request.Request("https://x"), attempts=3), b"ok")
                 self.assertEqual(opener.calls, 3)
 
     def test_a_single_attempt_does_not_retry(self):
-        opener = self.failing_opener(urllib.error.HTTPError("u", 502, "bad", {}, io.BytesIO()))
+        opener = self.failing_opener(self.http_error(502))
         with self.assertRaises(urllib.error.HTTPError):
             watch.fetch(urllib.request.Request("https://x"), attempts=1)
         self.assertEqual(opener.calls, 1)
 
     def test_client_errors_are_not_retried(self):
-        opener = self.failing_opener(urllib.error.HTTPError("u", 404, "missing", {}, io.BytesIO()))
+        opener = self.failing_opener(self.http_error(404))
         with self.assertRaises(urllib.error.HTTPError):
             watch.fetch(urllib.request.Request("https://x"), attempts=3)
         self.assertEqual(opener.calls, 1)
