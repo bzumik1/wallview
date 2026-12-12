@@ -28,6 +28,7 @@ NO_REBOOT = "/run/wallview/no-reboot"
 DO_NOT_POWER_OFF = "Do not restart or power off the panel."
 MODE_FILE = "/data/wallview/radio-mode"
 FLASH_FILE = "/data/wallview/radio-flash"
+FLOW_CONTROL_FILE = "/data/wallview/radio-flow-control"
 ZERO = base64.b64encode(bytes(32)).decode()
 MENU = b"\r\nGecko Bootloader v1.12.00\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > "
 RCP_VERSION = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Oct 21 2024 14:40:57"
@@ -449,7 +450,7 @@ async def run(chip, image):
     await api.disconnect()
 
 
-async def recover(chip):
+async def recover(chip, log_start):
     api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
     await api.connect(login=True)
     entities, _ = await api.list_entities_services()
@@ -463,20 +464,44 @@ async def recover(chip):
         except OSError:
             await asyncio.sleep(0.2)
     check("without an image the bridge stays open for a flash by hand", connection is not None)
-    if connection:
-        connection.sendall(b"3")
-        received = b""
-        deadline = time.monotonic() + 5
-        connection.settimeout(1)
-        while MENU not in received and time.monotonic() < deadline:
-            try:
-                received += connection.recv(256)
-            except socket.timeout:
-                pass
-        check("the bootloader menu answers through the bridge", MENU in received, received)
-        await home_assistant.until("the bridge reports the connected host", lambda: home_assistant.value("radio_client_connected") is True)
-        connection.close()
-    check("nothing was uploaded or started by the agent", chip.uploads == 1 and chip.state == "bootloader" and not chip.partial_started, (chip.uploads, chip.state))
+    if connection is None:
+        await api.disconnect()
+        return
+    with open(AGENT_LOG) as file:
+        file.seek(log_start)
+        bridge_log = file.read()
+    check("the recovery bridge runs without hardware flow control", "flow control none" in bridge_log and "flow control hardware" not in bridge_log, bridge_log[-2000:])
+    connection.sendall(b"3")
+    received = b""
+    deadline = time.monotonic() + 5
+    connection.settimeout(1)
+    while MENU not in received and time.monotonic() < deadline:
+        try:
+            received += connection.recv(256)
+        except socket.timeout:
+            pass
+    check("the bootloader menu answers through the bridge", MENU in received, received)
+    await home_assistant.until("the status warns while a host talks to the bootloader", lambda: DO_NOT_POWER_OFF in (home_assistant.value("radio_status") or ""))
+    check("restarts are held while a host talks to the bootloader", os.path.exists(NO_REBOOT) and lines(BOOT_LOG)[-1:] == ["hold 600"], lines(BOOT_LOG))
+    api.button_command(home_assistant.keys["restart"])
+    await asyncio.sleep(1)
+    check("the Restart button is ignored while a host talks to the bootloader", lines(REBOOT_LOG) == [], lines(REBOOT_LOG))
+    connection.sendall(b"2")
+    await asyncio.sleep(0.5)
+    connection.close()
+    await home_assistant.until("the hold is released when the host leaves", lambda: not os.path.exists(NO_REBOOT) and lines(BOOT_LOG)[-1:] == ["release"])
+    await home_assistant.until("the radio is probed again after the host leaves", lambda: f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or "") and home_assistant.value("radio_status") == "Ready", 20)
+    reopened = None
+    for _ in range(50):
+        try:
+            reopened, frames = await bridge_answers()
+            break
+        except OSError:
+            await asyncio.sleep(0.2)
+    check("the Zigbee bridge is back for the started firmware", reopened is not None and b"\xc1\x02\x0b" in frames, reopened and frames)
+    if reopened:
+        reopened.close()
+    check("nothing was uploaded by the agent", chip.uploads == 1 and not chip.partial_started, (chip.uploads, chip.partial_started))
     await api.disconnect()
 
 
@@ -508,9 +533,12 @@ def main():
     finally:
         stop_agent(agent)
     chip.state = "bootloader"
+    with open(FLOW_CONTROL_FILE, "w") as file:
+        file.write("hardware\n")
+    log_start = os.path.getsize(AGENT_LOG)
     agent = start_agent(EMPTY_IMAGES)
     try:
-        asyncio.run(recover(chip))
+        asyncio.run(recover(chip, log_start))
     finally:
         stop_agent(agent)
     sys.exit(0 if results and all(results) else 1)

@@ -273,7 +273,7 @@ impl Device {
 
     pub fn reboot(&self) {
         if crate::radio::flashing() {
-            crate::log_warning!("Restart button ignored: the radio firmware is being written");
+            crate::log_warning!("Restart button ignored: the radio is being flashed");
             return;
         }
         command::run("wallview-log", &["shutdown", "--by", "home-assistant", "Restart button"], SHUTDOWN_LIMIT);

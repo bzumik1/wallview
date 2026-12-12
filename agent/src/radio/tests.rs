@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use super::flasher::{install, probe, Outcome, Payload, Running};
 use super::gbl::tests::image;
 use super::images::{Firmware, Image};
 use super::simulator::{Chip, Flash, RCP_VERSION};
-use super::{BridgeKind, Mode, Radio, State};
+use super::{flashing, BridgeKind, Mode, Radio, RebootHold, State, FLASHING};
 use crate::update::Update;
 
 fn payload(firmware: Firmware) -> Payload {
@@ -156,13 +156,14 @@ fn new_firmware_that_does_not_answer_is_reported() {
 
 #[test]
 fn block_bytes_never_reach_a_bootloader_that_left_xmodem() {
-    for delay in [Duration::ZERO, Duration::from_millis(150)] {
+    let cases = [(None, Duration::ZERO), (None, Duration::from_millis(150)), (Some(0x06), Duration::ZERO), (Some(0x15), Duration::ZERO)];
+    for (reply, delay) in cases {
         let mut chip = Chip::in_bootloader(Flash::Partial);
-        chip.faults.leave_after_block = Some((3, delay));
+        chip.faults.leave_after_block = Some((3, reply, delay));
         let outcome = upload(&mut chip, &vec![b'2'; BLOCK * 8], &mut |_| {}).unwrap();
-        assert!(matches!(outcome, Upload::Failed(ref error) if error.contains("timeout")), "{delay:?}: {outcome:?}");
-        assert!(!chip.menu_input.contains(&0x01), "{delay:?}: {:?}", chip.menu_input);
-        assert!(!chip.menu_input.contains(&b'2'), "{delay:?}: {:?}", chip.menu_input);
+        assert!(matches!(outcome, Upload::Failed(ref error) if error.contains("timeout")), "{reply:?} {delay:?}: {outcome:?}");
+        assert!(!chip.menu_input.contains(&0x01), "{reply:?} {delay:?}: {:?}", chip.menu_input);
+        assert!(!chip.menu_input.contains(&b'2'), "{reply:?} {delay:?}: {:?}", chip.menu_input);
         assert!(!chip.partial_started);
         assert!(chip.in_menu());
     }
@@ -171,7 +172,7 @@ fn block_bytes_never_reach_a_bootloader_that_left_xmodem() {
 #[test]
 fn a_bootloader_that_left_xmodem_gets_a_fresh_upload() {
     let mut chip = Chip::running(Firmware::ZigbeeNcp);
-    chip.faults.leave_after_block = Some((2, Duration::from_millis(150)));
+    chip.faults.leave_after_block = Some((2, None, Duration::from_millis(150)));
     assert!(matches!(run(&mut chip, Firmware::OpenThreadRcp, None), Outcome::Installed(_)));
     assert_eq!(chip.uploads, 2);
     assert!(!chip.partial_started);
@@ -215,4 +216,20 @@ fn the_bridge_opens_for_a_hand_flash_only_when_the_agent_cannot_recover_the_radi
     assert_eq!(coordinator.bridge_kind(&state(&ncp, None)), Some(BridgeKind::Coordinator));
     assert_eq!(coordinator.bridge_kind(&state(&ncp, Some(Mode::ZigbeeCoordinator))), None);
     assert_eq!(radio(Mode::Off, &[]).bridge_kind(&state(&ncp, None)), None);
+}
+
+#[test]
+fn a_flash_and_an_os_update_never_run_together() {
+    let update = Update::load();
+    update.set_changing(true);
+    let refusal = RebootHold::take(&update).err().unwrap_or_default();
+    assert!(refusal.contains("WallView OS update"), "{refusal}");
+    assert!(!flashing());
+    update.set_changing(false);
+    FLASHING.store(true, Ordering::SeqCst);
+    update.install();
+    let outcome = update.result();
+    FLASHING.store(false, Ordering::SeqCst);
+    assert!(outcome.as_ref().is_some_and(|outcome| outcome.reason.contains("radio is being flashed")), "{:?}", outcome.map(|outcome| outcome.reason));
+    assert!(!update.changing_os());
 }

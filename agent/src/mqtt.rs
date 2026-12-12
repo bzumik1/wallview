@@ -131,7 +131,7 @@ fn handle_command(client: &Client, device: &Device, topics: &Topics, topic: &str
         publish_backlight(client, device, topics);
     } else if topic == topics.restart_press {
         if crate::radio::flashing() {
-            crate::log_warning!("mqtt: restart ignored: the radio firmware is being written");
+            crate::log_warning!("mqtt: restart ignored: the radio is being flashed");
             return;
         }
         publish(client, &topics.availability, "offline".into(), true);

@@ -13,7 +13,7 @@ pub const BLOCK: usize = 128;
 const MENU_TIMEOUT: Duration = Duration::from_secs(2);
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 const BLOCK_TIMEOUT: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(2) };
-const SETTLE: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_millis(1500) };
+const SETTLE: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_millis(1500) };
 const QUIET: Duration = if cfg!(test) { Duration::from_millis(30) } else { Duration::from_millis(300) };
 const POLL: Duration = Duration::from_millis(100);
 const BLOCK_RETRIES: usize = 3;
@@ -84,11 +84,11 @@ fn next_byte(link: &mut dyn Link, deadline: Instant) -> io::Result<Option<u8>> {
     let mut byte = [0u8; 1];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
         if link.receive(&mut byte, left.min(POLL))? == 1 {
             return Ok(Some(byte[0]));
+        }
+        if left.is_zero() {
+            return Ok(None);
         }
     }
 }
@@ -107,12 +107,13 @@ fn drain(link: &mut dyn Link, mut received: Vec<u8>) -> io::Result<Vec<u8>> {
     Ok(received)
 }
 
-fn settle(link: &mut dyn Link) -> io::Result<Reply> {
-    let deadline = Instant::now() + SETTLE;
+fn listen(link: &mut dyn Link, window: Duration) -> io::Result<Reply> {
+    let mut deadline = Instant::now() + window;
     loop {
         match next_byte(link, deadline)? {
-            None | Some(NAK) => return Ok(Reply::Retry),
+            None => return Ok(Reply::Retry),
             Some(ACK) => return Ok(Reply::Ack),
+            Some(NAK) => deadline = Instant::now() + QUIET,
             Some(READY) => {}
             Some(other) => return Ok(Reply::Left(drain(link, vec![other])?)),
         }
@@ -123,16 +124,30 @@ fn reply(link: &mut dyn Link) -> io::Result<Reply> {
     let deadline = Instant::now() + BLOCK_TIMEOUT;
     loop {
         match next_byte(link, deadline)? {
+            None => return listen(link, SETTLE),
             Some(ACK) => return Ok(Reply::Ack),
+            Some(NAK) => return listen(link, QUIET),
             Some(READY) => {}
-            None | Some(NAK) => return settle(link),
             Some(other) => return Ok(Reply::Left(drain(link, vec![other])?)),
         }
     }
 }
 
+fn stray_output(link: &mut dyn Link) -> io::Result<Option<Vec<u8>>> {
+    let mut byte = [0u8; 1];
+    while link.receive(&mut byte, Duration::ZERO)? == 1 {
+        if !matches!(byte[0], ACK | NAK | READY) {
+            return Ok(Some(drain(link, vec![byte[0]])?));
+        }
+    }
+    Ok(None)
+}
+
 fn send_until_acknowledged(link: &mut dyn Link, data: &[u8]) -> io::Result<Reply> {
     for _ in 0..=BLOCK_RETRIES {
+        if let Some(received) = stray_output(link)? {
+            return Ok(Reply::Left(received));
+        }
         link.send(data)?;
         match reply(link)? {
             Reply::Retry => continue,

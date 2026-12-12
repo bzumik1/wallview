@@ -5,7 +5,7 @@ pub mod outcome;
 use std::fs::{self, File};
 use std::io::Read;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -261,6 +261,7 @@ struct Shared {
     wake: Condvar,
     store: Mutex<()>,
     changes: AtomicU64,
+    changing: AtomicBool,
 }
 
 struct Job {
@@ -295,12 +296,22 @@ impl Update {
                 wake: Condvar::new(),
                 store: Mutex::new(()),
                 changes: AtomicU64::new(0),
+                changing: AtomicBool::new(false),
             }),
         }
     }
 
-    pub fn busy(&self) -> bool {
-        self.shared.state.lock().unwrap().busy
+    pub fn changing_os(&self) -> bool {
+        self.shared.changing.load(Ordering::SeqCst) || install::rauc_busy() == Some(true)
+    }
+
+    #[cfg(test)]
+    pub fn set_changing(&self, changing: bool) {
+        self.shared.changing.store(changing, Ordering::SeqCst);
+    }
+
+    fn finish_change(&self) {
+        self.shared.changing.store(false, Ordering::SeqCst);
     }
 
     pub fn changes(&self) -> u64 {
@@ -433,13 +444,19 @@ impl Update {
             return;
         };
         let update = self.clone();
-        thread::spawn(move || update.install_offer(offer, hold, channel, source));
+        thread::spawn(move || {
+            update.install_offer(offer, hold, channel, source);
+            update.finish_change();
+        });
     }
 
     pub fn previous_version(&self) {
         if self.begin(Live::new(Phase::Installing, "", "checking whether the previous version can be started", None), |_| ()).is_some() {
             let update = self.clone();
-            thread::spawn(move || update.switch_back());
+            thread::spawn(move || {
+                update.switch_back();
+                update.finish_change();
+            });
         }
     }
 
@@ -449,12 +466,15 @@ impl Update {
             crate::log_notice!("update: an update is already running, the command is ignored");
             return None;
         }
+        state.busy = true;
+        self.shared.changing.store(true, Ordering::SeqCst);
+        drop(state);
         if crate::radio::flashing() {
-            drop(state);
-            self.conclude(refused("", "the radio firmware is being written; try again when Radio status says it has finished"));
+            self.conclude(refused("", "the radio is being flashed; try again when Radio status says it has finished"));
+            self.finish_change();
             return None;
         }
-        state.busy = true;
+        let mut state = self.shared.state.lock().unwrap();
         state.live = Some(live);
         let taken = take(&state);
         drop(state);

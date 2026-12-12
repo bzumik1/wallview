@@ -36,7 +36,7 @@ pub struct Faults {
     pub silent_launch: bool,
     pub launch_refused: bool,
     pub silent_application: bool,
-    pub leave_after_block: Option<(usize, Duration)>,
+    pub leave_after_block: Option<(usize, Option<u8>, Duration)>,
 }
 
 pub struct Chip {
@@ -212,8 +212,11 @@ impl Chip {
             self.abort(b"flash write error");
             return;
         }
-        if self.faults.leave_after_block.is_some_and(|(block, _)| block == self.blocks) {
-            let (_, delay) = self.faults.leave_after_block.take().unwrap();
+        if self.faults.leave_after_block.is_some_and(|(block, _, _)| block == self.blocks) {
+            let (_, reply, delay) = self.faults.leave_after_block.take().unwrap();
+            if let Some(reply) = reply {
+                self.emit(&[reply]);
+            }
             let mut message = b"\r\nSerial upload aborted\r\ntimeout\r\n".to_vec();
             message.extend_from_slice(MENU);
             self.delayed = Some((Instant::now() + delay, message));
