@@ -77,6 +77,7 @@ fn main() {
         storage::remove_leftovers();
     }
     thread::spawn(browser_grant::run);
+    device.screensaver.resume_after_the_clock(&device);
 
     if Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {
@@ -90,7 +91,6 @@ fn main() {
 
     let bluetooth = device.bluetooth.clone();
     thread::spawn(move || bluetooth::run(bluetooth));
-    device.screensaver.resume_after_the_clock(&device);
     let brightness_device = device.clone();
     thread::spawn(move || brightness::run(brightness_device));
     let presence_device = device.clone();

@@ -41,7 +41,7 @@ touch /run/wallview/storage-ready
 export STUBS='$WORK' AGENT_LOG='$WORK/agent.log'
 '$PYTHON' '$HERE/screensaver.py' prepare
 status=0
-for phase in run restarted restarted-dark; do
+for phase in run restarted restarted-dark restarted-unreadable; do
 	PATH='$WORK/bin':\$PATH '$AGENT' >> '$WORK/agent.log' 2>&1 &
 	agent=\$!
 	for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 6053 2>/dev/null && break; done
