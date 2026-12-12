@@ -26,6 +26,7 @@ const TOOL_LIMIT: Duration = Duration::from_secs(10);
 const SET_PRIMARY_LIMIT: Duration = Duration::from_secs(300);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 const RESTART_DELAY: Duration = Duration::from_secs(3);
+const RESTART_GRACE: Duration = Duration::from_secs(120);
 const REBOOT_HOLD_SECONDS: &str = "900";
 const VERIFY_INTERVAL: Duration = Duration::from_secs(10);
 const WAIT_INTERVAL: Duration = Duration::from_secs(60);
@@ -262,7 +263,7 @@ struct Shared {
     store: Mutex<()>,
     changes: AtomicU64,
     changing: AtomicBool,
-    restarting: AtomicBool,
+    restarted: Mutex<Option<Instant>>,
 }
 
 struct Job {
@@ -298,13 +299,17 @@ impl Update {
                 store: Mutex::new(()),
                 changes: AtomicU64::new(0),
                 changing: AtomicBool::new(false),
-                restarting: AtomicBool::new(false),
+                restarted: Mutex::new(None),
             }),
         }
     }
 
     pub fn changing_os(&self) -> bool {
-        self.shared.changing.load(Ordering::SeqCst) || install::rauc_busy() == Some(true)
+        self.shared.changing.load(Ordering::SeqCst) || self.restart_pending() || install::rauc_busy() == Some(true)
+    }
+
+    fn restart_pending(&self) -> bool {
+        self.shared.restarted.lock().unwrap().is_some_and(|since| since.elapsed() < RESTART_GRACE)
     }
 
     #[cfg(test)]
@@ -313,9 +318,7 @@ impl Update {
     }
 
     fn finish_change(&self) {
-        if !self.shared.restarting.load(Ordering::SeqCst) {
-            self.shared.changing.store(false, Ordering::SeqCst);
-        }
+        self.shared.changing.store(false, Ordering::SeqCst);
     }
 
     pub fn changes(&self) -> u64 {
@@ -593,7 +596,7 @@ impl Update {
         command::run("wallview-log", &["shutdown", "--by", "update", reason], SHUTDOWN_LIMIT);
         let restarted = Command::new("reboot").status().is_ok_and(|status| status.success());
         if restarted {
-            self.shared.restarting.store(true, Ordering::SeqCst);
+            *self.shared.restarted.lock().unwrap() = Some(Instant::now());
         } else {
             crate::log_warning!("update: the restart failed");
         }

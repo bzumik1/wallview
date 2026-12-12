@@ -57,6 +57,7 @@ const KEEPALIVE_COUNT: i32 = 3;
 const USER_TIMEOUT_MS: i32 = 25_000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const DO_NOT_POWER_OFF: &str = "Do not restart or power off the panel.";
+const CHECKING: &str = "Checking the radio";
 const HOST_CONNECTED: &str =
     "A Zigbee host is connected to the radio. Back up ZHA and disable it (or stop Zigbee2MQTT) before the radio firmware changes.";
 
@@ -190,6 +191,7 @@ struct State {
     last_error: String,
     marker: Option<Mode>,
     reprobe: bool,
+    probing: bool,
 }
 
 pub struct UpdateReport {
@@ -371,7 +373,7 @@ impl Radio {
             current,
             title: title.into(),
             summary: summary.into(),
-            in_progress: state.busy || state.job.is_some(),
+            in_progress: (state.busy && !state.probing) || state.job.is_some(),
             progress: state.progress.map(f32::from),
         }
     }
@@ -471,7 +473,12 @@ impl Radio {
     fn take_reprobe(&self) -> bool {
         let mut state = self.state();
         let reprobe = std::mem::take(&mut state.reprobe);
-        state.busy |= reprobe;
+        if reprobe {
+            state.busy = true;
+            state.probing = true;
+            state.step = CHECKING.into();
+            state.progress = None;
+        }
         reprobe
     }
 
@@ -491,7 +498,12 @@ impl Radio {
             }
             Err(error) => crate::log_notice!("radio: probe: {error}"),
         }
-        self.state().busy = false;
+        {
+            let mut state = self.state();
+            state.busy = false;
+            state.probing = false;
+            state.step.clear();
+        }
         self.changed();
     }
 
@@ -850,7 +862,7 @@ fn bridge(radio: &Radio, kind: BridgeKind, node_name: &str, friendly_name: &str,
                     let _ = stream.shutdown(Shutdown::Both);
                     continue;
                 }
-                match Session::start(stream, &serial, radio.clone(), kind == BridgeKind::Recovery) {
+                match Session::start(stream, &serial, radio.clone()) {
                     Ok(started) => {
                         crate::log_info!("radio: Zigbee host {peer} connected");
                         session = Some(started);
@@ -893,7 +905,7 @@ fn guard_upload(radio: &Radio, events: &[UploadEvent], hold: &mut Option<RebootH
                     *hold = Some(taken);
                 }
                 Err(error) => {
-                    crate::log_notice!("radio: closing the recovery bridge: {error}");
+                    crate::log_notice!("radio: closing the bridge: {error}");
                     radio.changed();
                     return false;
                 }
@@ -916,7 +928,7 @@ struct Session {
 }
 
 impl Session {
-    fn start(stream: TcpStream, serial: &File, radio: Radio, recovery: bool) -> io::Result<Self> {
+    fn start(stream: TcpStream, serial: &File, radio: Radio) -> io::Result<Self> {
         stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -933,13 +945,13 @@ impl Session {
         let uplink_radio = radio.clone();
         let uplink = thread::spawn(move || {
             let mut buffer = [0u8; BUFFER];
-            let mut watch = recovery.then(UploadWatch::default);
+            let mut watch = UploadWatch::default();
             let mut hold: Option<RebootHold> = None;
             while !uplink_stop.load(Ordering::SeqCst) {
                 match from_serial.read(&mut buffer) {
                     Ok(0) => {}
                     Ok(count) => {
-                        let events = watch.as_mut().map(|watch| watch.feed(&buffer[..count])).unwrap_or_default();
+                        let events = watch.feed(&buffer[..count]);
                         if !guard_upload(&uplink_radio, &events, &mut hold) {
                             break;
                         }
