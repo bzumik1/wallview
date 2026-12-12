@@ -1,0 +1,54 @@
+name: Radio draft probe
+
+on:
+  push:
+    branches: [t3-mac/radio-images]
+    paths:
+      - '.github/workflows/radio-draft-probe.yml'
+      - 'tools/fetch-radio-firmware.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch with contents read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if tools/fetch-radio-firmware.sh "$RUNNER_TEMP/radio"; then
+            echo "contents read: fetched and verified"
+          else
+            echo "contents read: fetch failed"
+          fi
+          rm -rf "$RUNNER_TEMP/radio"
+
+  write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch with contents write
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if tools/fetch-radio-firmware.sh "$RUNNER_TEMP/radio"; then
+            echo "contents write: fetched and verified"
+          else
+            echo "contents write: fetch failed"
+          fi
+          rm -rf "$RUNNER_TEMP/radio"
