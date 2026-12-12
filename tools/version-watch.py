@@ -32,7 +32,7 @@ UBOOT_GIT = "https://source.denx.de/u-boot/u-boot.git"
 TFA_GIT = "https://github.com/TrustedFirmware-A/trusted-firmware-a.git"
 CONAN = "https://conan.silabs.net/v2/conans"
 SDK_NOTES = "https://docs.silabs.com/sisdk-release-notes/{}/sisdk-release-notes-overview/"
-RKBIN_FILES = (("bin/rk33", r"px30_.*"), ("RKBOOT", r"PX30MINIALL\.ini"), ("tools", r"boot_merger"))
+RKBIN_FILES = (("bin/rk33", r"px30_[\w.+-]+"), ("RKBOOT", r"PX30MINIALL\.ini"), ("tools", r"boot_merger"))
 
 
 @dataclass
@@ -204,7 +204,7 @@ OPENER = urllib.request.build_opener(SameHostAuthorization)
 def fetch(request, attempts=3):
     for attempt in range(attempts):
         try:
-            with OPENER.open(request, timeout=120) as response:
+            with OPENER.open(request, timeout=60) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
             if (error.code < 500 and error.code != 429) or attempt == attempts - 1:
@@ -218,9 +218,12 @@ def fetch(request, attempts=3):
 class Upstream:
     def __init__(self, token=""):
         self.token = token
+        self.cache = {}
 
     def get(self, url, headers=None):
-        return fetch(urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})}))
+        if url not in self.cache:
+            self.cache[url] = fetch(urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})}))
+        return self.cache[url]
 
     def text(self, url):
         return self.get(url).decode()
@@ -236,18 +239,31 @@ class Upstream:
 
     def github_head(self, repo):
         branch = self.github(f"repos/{repo}")["default_branch"]
-        return branch, self.github(f"repos/{repo}/commits/{branch}")["sha"]
+        sha = self.github(f"repos/{repo}/commits/{branch}")["sha"]
+        if not re.fullmatch(r"[\w./-]+", branch) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError(f"unexpected head {branch!r} {sha!r}")
+        return branch, sha
 
-    def tags(self, url):
-        output = subprocess.run(
-            ["git", "ls-remote", "--tags", "--refs", url],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-        ).stdout
-        return [line.split("refs/tags/", 1)[1] for line in output.splitlines() if "refs/tags/" in line]
+    def tags(self, url, attempts=2):
+        key = ("tags", url)
+        for attempt in range(attempts):
+            if key in self.cache:
+                break
+            try:
+                output = subprocess.run(
+                    ["git", "ls-remote", "--tags", "--refs", url],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=True,
+                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                ).stdout
+                self.cache[key] = [line.split("refs/tags/", 1)[1] for line in output.splitlines() if "refs/tags/" in line]
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(10)
+        return self.cache[key]
 
     def debian_versions(self, base, suite, package):
         data = lzma.decompress(self.get(f"{base}/dists/{suite}/main/binary-arm64/Packages.xz")).decode()
@@ -290,6 +306,8 @@ def linux_lts(upstream):
     if not longterm:
         raise LookupError("no longterm branch listed on kernel.org")
     best = max(longterm, key=lambda entry: numeric(entry["version"]))
+    if not SAFE_VERSION.fullmatch(best["version"]):
+        raise ValueError(f"unexpected version text {best['version']!r}")
     newest = ".".join(best["version"].split(".")[:2])
     notes = [f"Newest release on that branch: {best['version']}. Moving to a new LTS branch means rebasing the kernel patches in `kernel/patches/`."]
     links = ["Releases: https://www.kernel.org/category/releases.html"]
@@ -307,8 +325,8 @@ def linux_firmware(upstream):
     if behind:
         try:
             blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
-        except NETWORK_ERRORS as error:
-            state = f"whether it changed in the newest tag could not be checked ({error})."
+        except NETWORK_ERRORS:
+            state = "whether it changed in the newest tag could not be checked this time."
         else:
             changed = hashlib.sha256(blob).hexdigest() != expected
             state = "it **changed** in the newest tag (update `RTW8723D_FW_SHA256` too)." if changed else "it is unchanged in the newest tag."
@@ -419,7 +437,8 @@ def simplicity_sdk(upstream):
     old_stacks = stack_versions(upstream, pinned)
     new_stacks = stack_versions(upstream, newest) if behind else old_stacks
     for stack in ("EmberZNet", "OpenThread"):
-        notes.append(f"{stack}: {old_stacks.get(stack, 'unknown')} → {new_stacks.get(stack, 'unknown')}.")
+        if stack in old_stacks and stack in new_stacks:
+            notes.append(f"{stack}: {old_stacks[stack]} → {new_stacks[stack]}.")
     workflow = ".github/workflows/radio-firmware.yml"
     builder_ref = single(workflow_env(workflow, "BUILDER_REF"))
     _, head = upstream.github_head("NabuCasa/silabs-firmware-builder")
@@ -434,6 +453,13 @@ def compare(upstream, repo, base, head):
     return upstream.github(f"repos/{repo}/compare/{base}...{head}")
 
 
+def ahead_notes(branch, result):
+    notes = [f"`{branch}` is {int(result['ahead_by'])} commits ahead of the pin."]
+    if result["status"] not in ("ahead", "identical"):
+        notes.append(f"The pin is not an ancestor of `{branch}`.")
+    return notes
+
+
 def silabs_firmware_builder(upstream):
     repo = "NabuCasa/silabs-firmware-builder"
     pins = workflow_env(".github/workflows/radio-firmware.yml", "BUILDER_REF")
@@ -441,7 +467,7 @@ def silabs_firmware_builder(upstream):
     branch, head = upstream.github_head(repo)
     result = compare(upstream, repo, pinned, head)
     behind = result["ahead_by"] > 0
-    notes = [f"`{branch}` is {result['ahead_by']} commits ahead of the pin (compare status: {result['status']})."]
+    notes = ahead_notes(branch, result)
     links = [f"Changes: https://github.com/{repo}/compare/{pinned[:12]}...{head[:12]}"]
     return Result("silabs-firmware-builder", "silabs-firmware-builder", pinned[:12], head[:12], behind, pins, links, notes, "radio image")
 
@@ -491,7 +517,7 @@ def rkbin(upstream):
     branch, head = upstream.github_head(repo)
     result = compare(upstream, repo, pinned, head)
     changed = changed_files(rkbin_blobs(upstream, repo, pinned), rkbin_blobs(upstream, repo, head))
-    notes = [f"`{branch}` is {result['ahead_by']} commits ahead of the pin (compare status: {result['status']})."]
+    notes = ahead_notes(branch, result)
     if changed:
         notes.append("Files the bootloader build takes that differ: " + ", ".join(f"`{name}`" for name in changed) + ".")
     elif result["ahead_by"]:
@@ -581,6 +607,10 @@ def render(result):
     return "\n".join(lines) + "\n"
 
 
+def normalized(body):
+    return (body or "").replace("\r\n", "\n").rstrip()
+
+
 def issue_key(issue):
     keys = MARKER_PATTERN.findall(issue.get("body") or "")
     return keys[-1] if keys else None
@@ -607,9 +637,9 @@ def plan(results, issues, known=()):
             body = render(result)
             if issue is None:
                 actions.append(Action("create", result.key, title=result.title, body=body))
-            elif issue["title"] != result.title or (issue.get("body") or "") != body:
+            elif issue["title"] != result.title or normalized(issue.get("body")) != normalized(body):
                 comment = ""
-                if issue["title"] != result.title:
+                if normalized(issue.get("body")).split("\n", 1)[0] != body.split("\n", 1)[0]:
                     comment = f"Now `{result.pinned}` → `{result.newest}`."
                 actions.append(Action("update", result.key, issue["number"], result.title, body, comment))
         elif issue is not None:

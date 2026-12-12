@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import unittest
 import urllib.error
 import urllib.request
@@ -137,8 +138,24 @@ class Planning(unittest.TestCase):
         self.assertEqual(actions[0].title, "Linux kernel: 6.18.63 → 6.18.70")
         self.assertIn("6.18.70", actions[0].comment)
 
-    def test_updates_body_without_comment_when_title_is_the_same(self):
-        actions = watch.plan([result()], [issue(5, "linux")])
+    def test_line_endings_and_trailing_space_are_no_change(self):
+        current = result()
+        stored = watch.render(current).rstrip().replace("\n", "\r\n")
+        self.assertEqual(watch.plan([current], [issue(5, "linux", current.title, stored)]), [])
+
+    def test_a_title_edited_by_hand_is_restored_without_comment(self):
+        current = result()
+        actions = watch.plan([current], [issue(5, "linux", "edited", watch.render(current))])
+        self.assertEqual((actions[0].kind, actions[0].title, actions[0].comment), ("update", current.title, ""))
+
+    def test_ahead_notes(self):
+        self.assertEqual(len(watch.ahead_notes("main", {"ahead_by": 3, "status": "ahead"})), 1)
+        self.assertIn("not an ancestor", watch.ahead_notes("main", {"ahead_by": 3, "status": "diverged"})[1])
+
+    def test_updates_body_without_comment_when_the_versions_are_the_same(self):
+        current = result()
+        stored = watch.render(current).replace("Changelog: x", "Changelog: y")
+        actions = watch.plan([current], [issue(5, "linux", current.title, stored)])
         self.assertEqual((actions[0].kind, actions[0].comment), ("update", ""))
 
     def test_closes_when_caught_up(self):
@@ -277,20 +294,20 @@ class Fetching(unittest.TestCase):
         return Opener
 
     def test_retries_server_errors_and_dropped_connections(self):
-        for error in (urllib.error.HTTPError("u", 502, "bad", {}, None), ConnectionResetError(), watch.http.client.RemoteDisconnected()):
+        for error in (urllib.error.HTTPError("u", 502, "bad", {}, io.BytesIO()), ConnectionResetError(), watch.http.client.RemoteDisconnected()):
             with self.subTest(error=type(error).__name__):
                 opener = self.failing_opener(error)
                 self.assertEqual(watch.fetch(urllib.request.Request("https://x"), attempts=3), b"ok")
                 self.assertEqual(opener.calls, 3)
 
     def test_a_single_attempt_does_not_retry(self):
-        opener = self.failing_opener(urllib.error.HTTPError("u", 502, "bad", {}, None))
+        opener = self.failing_opener(urllib.error.HTTPError("u", 502, "bad", {}, io.BytesIO()))
         with self.assertRaises(urllib.error.HTTPError):
             watch.fetch(urllib.request.Request("https://x"), attempts=1)
         self.assertEqual(opener.calls, 1)
 
     def test_client_errors_are_not_retried(self):
-        opener = self.failing_opener(urllib.error.HTTPError("u", 404, "missing", {}, None))
+        opener = self.failing_opener(urllib.error.HTTPError("u", 404, "missing", {}, io.BytesIO()))
         with self.assertRaises(urllib.error.HTTPError):
             watch.fetch(urllib.request.Request("https://x"), attempts=3)
         self.assertEqual(opener.calls, 1)
