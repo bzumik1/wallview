@@ -1,0 +1,73 @@
+{
+  "config": {
+    "flow_title": "Connexion du kiosque de {name}",
+    "step": {
+      "confirm": {
+        "description": "Connecter automatiquement le kiosque de {name} à Home Assistant ? Un utilisateur Home Assistant « WallView » (sans droits d'administrateur, réseau local uniquement) est créé et le panneau affiche ses tableaux de bord sans saisie de mot de passe. Le panneau lui-même est un appareil de l'intégration ESPHome ; ajoutez-le aussi là-bas, la connexion est envoyée une fois les deux configurés. Cette intégration n'ajoute aucun appareil. Pour reconnecter le kiosque plus tard, appuyez sur « Se reconnecter » sur l'appareil ESPHome du panneau. Pour afficher le tableau de bord WallView sur le panneau, utilisez Configurer sur cette entrée."
+      }
+    },
+    "abort": {
+      "already_configured": "L'appareil est déjà configuré",
+      "discovery_only": "Les panneaux WallView sont découverts automatiquement sur le réseau local.",
+      "not_wallview": "Cet appareil n'est pas un panneau WallView."
+    }
+  },
+  "exceptions": {
+    "not_onboarded": {
+      "message": "Home Assistant n'est pas encore initialisé."
+    },
+    "esphome_missing": {
+      "message": "Ajoutez d'abord {name} dans ESPHome."
+    }
+  },
+  "issues": {
+    "esphome_missing": {
+      "title": "Ajoutez {name} dans ESPHome",
+      "description": "La connexion du kiosque de {name} est approuvée, mais le panneau n'est pas encore configuré dans l'intégration ESPHome. Ajoutez le panneau découvert dans ESPHome ; le kiosque est connecté dès que le panneau l'est."
+    },
+    "fault_restarts": {
+      "title": "{name} a redémarré trois fois après une panne",
+      "description": "{name} a redémarré après une panne (plantage du noyau, surchauffe, problème d'alimentation, redémarrage bloqué, chien de garde ou cause inconnue) au moins trois fois en 24 heures. Les capteurs **Last restart reason** et **Last restart detail** du panneau et le téléchargement des diagnostics de son entrée WallView indiquent ce qui s'est passé. Ce problème disparaît 7 jours après le dernier redémarrage de ce type."
+    },
+    "overheating": {
+      "title": "{name} a surchauffé",
+      "description": "{name} a redémarré à cause d'une surchauffe. Vérifiez que le panneau peut évacuer sa chaleur (rien ne le couvre, aucune source de chaleur à proximité) et surveillez son capteur **CPU temperature**. Ce problème disparaît 7 jours après la dernière surchauffe."
+    },
+    "kernel_crash": {
+      "title": "Le noyau de {name} a planté",
+      "description": "Le noyau de {name} a planté et le panneau a redémarré. **Last restart detail** donne la première ligne du plantage, et le téléchargement des diagnostics de l'entrée WallView du panneau contient l'enregistrement du plantage. Si cela se reproduit, signalez-le avec les diagnostics. Ce problème disparaît 7 jours après le dernier plantage du noyau."
+    },
+    "update_rolled_back": {
+      "title": "{name} est revenu à son autre emplacement",
+      "description": "{name} a cessé d'exécuter {version} : {reason}. Le panneau exécute maintenant la version de son autre emplacement. **Last update detail** sur l'appareil ESPHome du panneau et les notes de version de son entité de mise à jour **WallView OS** indiquent ce qui s'est passé et si {version} est mise de côté. Ce problème disparaît après la prochaine mise à jour réussie."
+    },
+    "update_failed": {
+      "title": "Une mise à jour de {name} a échoué",
+      "description": "La mise à jour de {name} vers {version} a échoué : {reason}. **Last update detail** sur l'appareil ESPHome du panneau indique ce qui s'est passé, et son entité de mise à jour **WallView OS** montre la version qu'il exécute maintenant. Si cela se reproduit, signalez-le avec le téléchargement des diagnostics de l'entrée WallView du panneau. Ce problème disparaît après la prochaine mise à jour réussie."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tableau de bord WallView sur {name}",
+        "description": "Activer cette option change l'URL du tableau de bord du panneau de {current} en {target} (même protocole, hôte et port) et conserve l'URL précédente ; le navigateur du panneau redémarre et affiche le tableau de bord WallView. La désactiver rétablit {previous} si le panneau affiche toujours le tableau de bord WallView. L'URL du tableau de bord peut aussi être réglée à la main sur l'appareil ESPHome du panneau.",
+        "data": {
+          "show_dashboard": "Afficher le tableau de bord WallView"
+        },
+        "data_description": {
+          "show_dashboard": "Dirige l'URL du tableau de bord du panneau vers la page kiosque WallView, ou vers la page qu'il affichait avant."
+        }
+      }
+    },
+    "error": {
+      "esphome_missing": "Le panneau n'est pas configuré dans l'intégration ESPHome. Ajoutez-le là-bas, puis réessayez.",
+      "no_dashboard_url": "L'entité Dashboard URL du panneau est introuvable dans ESPHome. Mettez à jour WallView sur le panneau ou rechargez le panneau dans ESPHome, puis réessayez.",
+      "dashboard_url_disabled": "L'entité Dashboard URL du panneau est désactivée. Activez-la sur l'appareil ESPHome du panneau, puis réessayez.",
+      "dashboard_url_unavailable": "Le panneau n'est pas connecté. Vérifiez qu'il est allumé et connecté dans ESPHome, puis réessayez.",
+      "dashboard_url_invalid": "L'URL du tableau de bord du panneau n'est pas une adresse http ou https. Réglez-la sur l'adresse de votre Home Assistant sur l'appareil ESPHome du panneau, puis réessayez.",
+      "cannot_set_dashboard_url": "Le panneau n'a pas accepté la nouvelle URL du tableau de bord. Vérifiez qu'il est connecté, puis réessayez.",
+      "dashboard_url_not_applied": "Le panneau n'a pas confirmé la nouvelle URL du tableau de bord dans les 10 secondes. Vérifiez qu'il est connecté, puis réessayez.",
+      "no_previous_url": "Aucune URL précédente n'est conservée pour ce panneau. Réglez plutôt l'URL du tableau de bord sur l'appareil ESPHome du panneau."
+    }
+  }
+}
