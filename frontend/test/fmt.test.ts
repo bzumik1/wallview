@@ -27,3 +27,17 @@ describe("formatTimeParts", () => {
     expect(formatTimeParts(hass("cs", "24"), morning)).toEqual({ time: "9:05", period: "", periodFirst: false });
   });
 });
+
+describe("the wall panel's clock", () => {
+  it("follows Home Assistant's time zone, not the panel's", async () => {
+    const { formatTime, useHomeTimeZone } = await import("../src/fmt");
+    const hass = fakeHass({ areas: [], entities: [] });
+    hass.locale = { language: "en", time_format: "24", time_zone: "local" };
+    hass.config = { time_zone: "Asia/Jerusalem" };
+    const noon = new Date("2026-12-13T12:00:00Z");
+    useHomeTimeZone(true);
+    expect(formatTime(hass, noon)).toBe("14:00");
+    useHomeTimeZone(false);
+    expect(formatTime(hass, noon)).toBe(new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", hour12: false }).format(noon));
+  });
+});

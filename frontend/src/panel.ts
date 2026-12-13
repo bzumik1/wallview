@@ -2,7 +2,7 @@ import { html, render } from "lit";
 import type { WallViewCard } from "./cards/base";
 import { hasDetails } from "./cards/tile";
 import { loadDetails } from "./lazy";
-import { formatTime, numberFormat } from "./fmt";
+import { formatTime, numberFormat, useHomeTimeZone } from "./fmt";
 import { domainOf, type HomeAssistant, type PanelInfo } from "./hass";
 import { t } from "./i18n";
 import { icon } from "./icons";
@@ -1040,4 +1040,5 @@ export class WallViewPanel extends HTMLElement {
   }
 }
 
+useHomeTimeZone(true);
 if (!customElements.get("wallview-panel-impl")) customElements.define("wallview-panel-impl", WallViewPanel);
