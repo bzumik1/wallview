@@ -112,7 +112,7 @@ const STRINGS = {
   fr: {
     home: "Maison",
     rooms: "Pièces",
-    other_lights: "Autres lampes",
+    other_lights: "Autres lumières",
     blinds: "Stores",
     on: "Allumé",
     off: "Éteint",
@@ -154,7 +154,7 @@ const STRINGS = {
     mode_off: "Arrêt",
     mode_heat: "Chauffage",
     mode_cool: "Clim",
-    mode_heat_cool: "Ch./Fr.",
+    mode_heat_cool: "Chaud/Fr.",
     mode_auto: "Auto",
     mode_dry: "Déshum.",
     mode_fan_only: "Ventil.",

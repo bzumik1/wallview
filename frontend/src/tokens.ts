@@ -167,6 +167,9 @@ export const tileStyles = css`
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .tile > .name {
+    margin-right: -4px;
+  }
   .val {
     font-size: 26px;
     font-weight: 600;
