@@ -99,7 +99,7 @@ describe("wallview panel", () => {
     hass.locale = { language: "en", time_format: "24", time_zone: "local" };
     hass.config = { time_zone: "Asia/Tokyo" };
     const noon = new Date("2026-12-13T12:00:00Z");
-    const local = formatTime(hass, noon);
+    const local = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", hour12: false }).format(noon);
     const panel = await mount(hass);
     expect(formatTime(hass, noon)).toBe("21:00");
     panel.remove();
