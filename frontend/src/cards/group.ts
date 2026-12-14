@@ -123,7 +123,7 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
     const value = this.failed
       ? html`<div class="val warn">${icon("alert", 18)}${t(lang, "not_responding")}</div>`
       : on > 0
-        ? html`<div class="val${pending}">${on} ${t(lang, "lights_on_short")}<small> / ${members.length}</small></div>`
+        ? html`<div class="val${pending}">${on} ${t(lang, "tile_on")}<small> / ${members.length}</small></div>`
         : html`<div class="val txt${pending}">${t(lang, "off")}</div>`;
     if (this.compact) {
       return html`<div class="tile compact ${tone}" data-press=${this.disconnected ? nothing : "body"} data-long>

@@ -32,7 +32,7 @@ export class WallViewClimateDetail extends WallViewDetail {
       .vals{position:absolute;left:16px;right:16px;top:190px;height:36px;display:flex;justify-content:center;align-items:center;gap:20px}
       .modes{position:absolute;left:12px;right:12px;top:244px;height:56px;display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
       .mode{position:relative;overflow:hidden;border-radius:16px;background:var(--wv-card);border:1px solid var(--wv-card-line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:13px;font-weight:500;color:var(--wv-text)}
-      .mode span{max-width:62px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .mode span{max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .mode svg{color:var(--wv-text-2)}
       .mode.on{border:1.5px solid var(--wv-heat);background:rgba(var(--wv-heat-rgb),.16)}
       .mode.on svg{color:var(--wv-heat-pale)}

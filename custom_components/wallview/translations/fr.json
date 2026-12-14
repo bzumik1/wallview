@@ -3,7 +3,7 @@
     "flow_title": "Connexion du kiosque de {name}",
     "step": {
       "confirm": {
-        "description": "Connecter automatiquement le kiosque de {name} à Home Assistant ? Un utilisateur Home Assistant « WallView » (sans droits d'administrateur, réseau local uniquement) est créé et le panneau affiche ses tableaux de bord sans saisie de mot de passe. Le panneau lui-même est un appareil de l'intégration ESPHome ; ajoutez-le aussi là-bas, la connexion est envoyée une fois les deux configurés. Cette intégration n'ajoute aucun appareil. Pour reconnecter le kiosque plus tard, appuyez sur « Se reconnecter » sur l'appareil ESPHome du panneau. Pour afficher le tableau de bord WallView sur le panneau, utilisez Configurer sur cette entrée."
+        "description": "Connecter automatiquement le kiosque de {name} à Home Assistant ? Un utilisateur Home Assistant « WallView » (sans droits d'administrateur, réseau local uniquement) est créé et le panneau affiche ses tableaux de bord sans saisie de mot de passe. Le panneau lui-même est un appareil de l'intégration ESPHome ; ajoutez-le aussi là-bas, la connexion est envoyée une fois les deux configurés. Cette intégration n'ajoute aucun appareil. Pour reconnecter le kiosque plus tard, appuyez sur « Sign in again » sur l'appareil ESPHome du panneau. Pour afficher le tableau de bord WallView sur le panneau, utilisez Configurer sur cette entrée."
       }
     },
     "abort": {
