@@ -18,6 +18,9 @@
     },
     "esphome_missing": {
       "message": "Add {name} in ESPHome first."
+    },
+    "not_a_panel": {
+      "message": "This device is not a WallView panel."
     }
   },
   "issues": {
@@ -68,6 +71,18 @@
       "cannot_set_dashboard_url": "The panel did not accept the new Dashboard URL. Check that it is connected, then try again.",
       "dashboard_url_not_applied": "The panel did not confirm the new Dashboard URL within 10 seconds. Check that it is connected, then try again.",
       "no_previous_url": "No previous Dashboard URL is stored for this panel. Set the Dashboard URL on the panel's ESPHome device instead."
+    }
+  },
+  "services": {
+    "regenerate_voice_fillers": {
+      "name": "Regenerate filler words",
+      "description": "Synthesizes a panel's filler words with its Assist pipeline's text-to-speech again and sends them to the panel.",
+      "fields": {
+        "device_id": {
+          "name": "Panel",
+          "description": "The panel; all WallView panels if empty."
+        }
+      }
     }
   }
 }

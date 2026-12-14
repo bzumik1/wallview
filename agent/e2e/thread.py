@@ -6,8 +6,10 @@ import hashlib
 import json
 import os
 import select
+import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -21,9 +23,9 @@ import zlib
 from aioesphomeapi import APIClient
 
 AGENT = sys.argv[1]
-OTBR = sys.argv[2]
-RCP = sys.argv[3]
-WORK = sys.argv[4]
+OTBR = sys.argv[2] if len(sys.argv) > 2 else ""
+RCP = sys.argv[3] if len(sys.argv) > 3 else ""
+WORK = sys.argv[4] if len(sys.argv) > 4 else ""
 IMAGES = os.path.join(WORK, "radio")
 SERIAL = os.path.join(WORK, "radio-tty")
 AGENT_LOG = os.path.join(WORK, "agent.log")
@@ -34,10 +36,19 @@ MODE_FILE = "/data/wallview/radio-mode"
 FLASH_FILE = "/data/wallview/radio-flash"
 PREVIEW_FILE = "/data/wallview/radio-thread-preview"
 THREAD_DATA = "/data/wallview/thread"
-REST = "http://127.0.0.1:8081"
+REST_PORT = 8081
+SOCKET_DIRECTORY = "/run/wallview/otbr-rest"
+SOCKET = SOCKET_DIRECTORY + "/rest.sock"
+REST = f"http://127.0.0.1:{REST_PORT}"
+CLIENT_FILE = "/data/wallview/thread-rest-client"
+STRANGER_ADDRESS = "127.0.0.2"
+SECOND_CLIENT = "192.0.2.2"
 PIDFILE = "/run/wallview/otbr-agent.pid"
 IPV6_CONF = "/proc/sys/net/ipv6/conf"
+STRANGER = "An otbr-agent that WallView did not start is running; stop it first"
 ZERO = base64.b64encode(bytes(32)).decode()
+KEY = base64.b64encode(os.urandom(32)).decode()
+KEY_FILE = "/data/wallview/api.key"
 results = []
 
 
@@ -76,6 +87,16 @@ def write_tool(name, body):
     os.chmod(path, 0o755)
 
 
+def test_images():
+    return [
+        (name, build_image(metadata))
+        for name, metadata in [
+            ("nspanel_pro_zigbee_ncp_test.gbl", {"metadata_version": 1, "fw_type": "zigbee_ncp", "ezsp_version": "9.1.1.2", "baudrate": 115200}),
+            ("nspanel_pro_openthread_rcp_test.gbl", {"metadata_version": 1, "fw_type": "openthread_rcp", "ot_rcp_version": "SL-OPENTHREAD/3.1.1.0", "baudrate": 115200}),
+        ]
+    ]
+
+
 def prepare():
     os.makedirs(TOOLS)
     write_tool("wallview-boot", f"""echo "$*" >> {BOOT_LOG}
@@ -88,11 +109,7 @@ esac
     write_tool("wallview-log", "exit 0\n")
     os.makedirs(IMAGES)
     sums = []
-    for name, metadata in [
-        ("nspanel_pro_zigbee_ncp_test.gbl", {"metadata_version": 1, "fw_type": "zigbee_ncp", "ezsp_version": "9.1.1.2", "baudrate": 115200}),
-        ("nspanel_pro_openthread_rcp_test.gbl", {"metadata_version": 1, "fw_type": "openthread_rcp", "ot_rcp_version": "SL-OPENTHREAD/3.1.1.0", "baudrate": 115200}),
-    ]:
-        image = build_image(metadata)
+    for name, image in test_images():
         with open(os.path.join(IMAGES, name), "wb") as file:
             file.write(image)
         sums.append(f"{hashlib.sha256(image).hexdigest()}  {name}\n")
@@ -101,6 +118,8 @@ esac
     with open(MODE_FILE, "w") as file:
         file.write("thread\n")
     open(PREVIEW_FILE, "w").close()
+    with open(KEY_FILE, "w") as file:
+        file.write(KEY + "\n")
 
 
 class SimulatedRcp:
@@ -193,6 +212,47 @@ def rest(method, path, body=None, accept="application/json"):
         return None, ""
 
 
+def rest_headers(method, path, headers):
+    request = urllib.request.Request(REST + path, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, dict(response.headers)
+    except urllib.error.HTTPError as error:
+        return error.code, dict(error.headers)
+    except OSError:
+        return None, {}
+
+
+def exchange(source, port=REST_PORT):
+    connection = socket.socket()
+    connection.settimeout(5)
+    try:
+        connection.bind((source, 0))
+        connection.connect(("127.0.0.1", port))
+    except OSError:
+        connection.close()
+        return None
+    data = b""
+    try:
+        connection.sendall(b"GET /node/state HTTP/1.0\r\nAccept: application/json\r\n\r\n")
+        while True:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except ConnectionError:
+        pass
+    except OSError:
+        return None
+    finally:
+        connection.close()
+    return data
+
+
+def proxy_refuses(source):
+    return exchange(source) == b""
+
+
 def node_state():
     status, body = rest("GET", "/node/state")
     if status != 200:
@@ -215,12 +275,25 @@ def uart_locked():
         os.close(descriptor)
 
 
-def listens_on_ipv6_loopback():
+def listens_on_ipv6_loopback(port):
     try:
-        socket.create_connection(("::1", 8081), timeout=1).close()
+        socket.create_connection(("::1", port), timeout=1).close()
         return True
     except OSError:
         return False
+
+
+def tcp_reachable(address, port):
+    try:
+        socket.create_connection((address, port), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+def private(path, kind):
+    status = os.lstat(path)
+    return kind(status.st_mode) and status.st_uid == 0 and status.st_mode & 0o077 == 0
 
 
 def ipv6(setting):
@@ -258,8 +331,8 @@ async def until(name, condition, timeout=10.0, detail=lambda: ""):
     check(name, condition(), detail())
 
 
-async def connect():
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+async def connect(psk=KEY, host="127.0.0.1"):
+    api = APIClient(host, 6053, None, noise_psk=psk)
     await api.connect(login=True)
     entities, _ = await api.list_entities_services()
     return api, HomeAssistant(api, entities)
@@ -292,12 +365,23 @@ async def first_run(agent):
     await until("the probe finds the OpenThread RCP", lambda: "OpenThread RCP" in (home_assistant.value("radio_running_firmware") or ""), 20, home_assistant.summary)
     await until("the agent starts otbr-agent as its child in Thread mode", lambda: len(children(agent.pid, "otbr-agent")) == 1, 20, otbr_processes)
     await until("Radio status says Ready while otbr-agent runs", lambda: home_assistant.value("radio_status") == "Ready", 10, home_assistant.summary)
-    await until("the REST API answers on port 8081", lambda: node_state() is not None, 30, lambda: rest("GET", "/node/state"))
+    await until("the REST API answers on port 8081 through the proxy", lambda: node_state() is not None, 30, lambda: rest("GET", "/node/state"))
+    check("otbr-agent listens on a private Unix socket in a private directory owned by root", private(SOCKET_DIRECTORY, stat.S_ISDIR) and private(SOCKET, stat.S_ISSOCK), (oct(os.lstat(SOCKET_DIRECTORY).st_mode), oct(os.lstat(SOCKET).st_mode)))
+    check("otbr-agent opens no TCP port of its own for the REST API", not tcp_reachable("127.0.0.1", 8082), tcp_reachable("127.0.0.1", 8082))
+    check("the proxy closes a connection from any other address at once", proxy_refuses(STRANGER_ADDRESS), exchange(STRANGER_ADDRESS))
+    check("the agent logs the refused address", f"the Thread REST API refused {STRANGER_ADDRESS}" in log_text(), log_text()[-400:])
+    answer = exchange("127.0.0.1") or b""
+    check("the proxy forwards the address of the Home Assistant that holds the encrypted API", answer.startswith((b"HTTP/1.0 200", b"HTTP/1.1 200")), answer[:80])
+    check("the Home Assistant address is stored privately", read(CLIENT_FILE) == "127.0.0.1" and oct(os.stat(CLIENT_FILE).st_mode & 0o777) == "0o600", (read(CLIENT_FILE), oct(os.stat(CLIENT_FILE).st_mode)))
+    status, headers = rest_headers("GET", "/node/state", {"Origin": "http://evil.example", "Accept": "application/json"})
+    check("a response grants no foreign origin", status == 200 and headers.get("Access-Control-Allow-Origin") == "http://localhost", (status, headers))
+    status, headers = rest_headers("OPTIONS", "/node", {"Origin": "http://evil.example", "Access-Control-Request-Method": "DELETE"})
+    check("a preflight grants no foreign origin", headers.get("Access-Control-Allow-Origin") == "http://localhost", (status, headers))
     check("IPv6 is enabled with forwarding while Thread runs", ipv6("all/disable_ipv6") == "0" and ipv6("all/forwarding") == "1", (ipv6("all/disable_ipv6"), ipv6("all/forwarding")))
     check("the backbone accepts router advertisements while forwarding", ipv6("wlan0/accept_ra") == "2" and ipv6("wlan0/accept_ra_rt_info_max_plen") == "64", (ipv6("wlan0/accept_ra"), ipv6("wlan0/accept_ra_rt_info_max_plen")))
     check("otbr-agent holds the exclusive lock on the radio UART", uart_locked())
     check("the agent records the pid of otbr-agent", read(PIDFILE) == str(children(agent.pid, "otbr-agent")[0]), (read(PIDFILE), otbr_processes()))
-    check("the REST API listens on IPv4 only", not listens_on_ipv6_loopback())
+    check("the REST API and the proxy listen on IPv4 only", not listens_on_ipv6_loopback(REST_PORT))
     check("the Thread data directory is private", oct(os.stat(THREAD_DATA).st_mode & 0o777) == "0o700", oct(os.stat(THREAD_DATA).st_mode))
 
     status, _ = rest("GET", "/node/dataset/active", accept="text/plain")
@@ -333,6 +417,7 @@ async def first_run(agent):
 
 
 async def second_run(agent, dataset):
+    await until("the REST API answers after an agent restart before Home Assistant has reconnected", lambda: node_state() is not None, 60, lambda: rest("GET", "/node/state"))
     api, home_assistant = await connect()
     await until("after an agent restart otbr-agent runs again", lambda: len(children(agent.pid, "otbr-agent")) == 1, 30, otbr_processes)
     await until("the network comes back after an agent restart", lambda: node_state() == "leader", 60, node_state)
@@ -352,15 +437,104 @@ async def second_run(agent, dataset):
 
 
 async def third_run(agent, leftover):
+    await until("without a stored address the proxy answers nobody", lambda: proxy_refuses("127.0.0.1"), 60, lambda: exchange("127.0.0.1"))
+    check("the agent logs why nobody is forwarded", "no Home Assistant address is known yet" in log_text())
+    keyless, _ = await connect(ZERO)
+    await asyncio.sleep(1)
+    check("a keyless session never sets the address", proxy_refuses("127.0.0.1") and not os.path.exists(CLIENT_FILE), (exchange("127.0.0.1"), os.path.exists(CLIENT_FILE)))
+    check("the keyless session can provision the key", await keyless.noise_encryption_set_key(KEY.encode()) is True)
+    api, home_assistant = await connect()
+    await until("a Home Assistant that completes the encrypted handshake is forwarded again", lambda: node_state() is not None, 30, lambda: exchange("127.0.0.1"))
+    check("the address is stored again", read(CLIENT_FILE) == "127.0.0.1", read(CLIENT_FILE))
+    second, _ = await connect(KEY, SECOND_CLIENT)
+    check("another keyed client takes over the stored address", read(CLIENT_FILE) == SECOND_CLIENT, read(CLIENT_FILE))
+    check("the first Home Assistant stays allowed while its session is open", (exchange("127.0.0.1") or b"").startswith((b"HTTP/1.0 200", b"HTTP/1.1 200")), exchange("127.0.0.1"))
+    check("the second client is allowed", (exchange(SECOND_CLIENT) or b"").startswith((b"HTTP/1.0 200", b"HTTP/1.1 200")), exchange(SECOND_CLIENT))
+    await api.disconnect()
+    await until("a closed session is no longer allowed unless it is the stored one", lambda: proxy_refuses("127.0.0.1"), 15, lambda: exchange("127.0.0.1"))
+    check("the stored address stays allowed after its session ends", (exchange(SECOND_CLIENT) or b"").startswith((b"HTTP/1.0 200", b"HTTP/1.1 200")), exchange(SECOND_CLIENT))
+    await second.disconnect()
     api, home_assistant = await connect()
     await until("a new agent stops a leftover otbr-agent", lambda: leftover not in otbr_processes(), 30, otbr_processes)
     check("the agent logs the leftover it stopped", f"otbr-agent {leftover} left over" in log_text())
     await until("after the leftover otbr-agent runs again as the agent's child", lambda: len(children(agent.pid, "otbr-agent")) == 1, 30, otbr_processes)
     await until("the network comes back after the leftover", lambda: node_state() == "leader", 60, node_state)
+    check("the proxy forwards the Home Assistant before the key is cleared", (exchange("127.0.0.1") or b"").startswith((b"HTTP/1.0 200", b"HTTP/1.1 200")), exchange("127.0.0.1"))
+    check("clearing the API key succeeds", await api.noise_encryption_set_key(b"") is True)
+    await until("clearing the API key removes the stored address", lambda: not os.path.exists(CLIENT_FILE), 10, lambda: read(CLIENT_FILE))
+    await until("clearing the API key stops the proxy from forwarding anybody", lambda: proxy_refuses("127.0.0.1"), 10, lambda: exchange("127.0.0.1"))
+    check("the agent logs that nobody is forwarded after the key was cleared", "answers nobody until Home Assistant connects over the encrypted API again" in log_text())
+    await api.disconnect()
+    keyless, _ = await connect(ZERO)
+    check("the key can be provisioned again after it was cleared", await keyless.noise_encryption_set_key(KEY.encode()) is True)
+    await keyless.disconnect()
+
+
+def recreate_wifi(gap):
+    subprocess.run(["ip", "link", "del", "wlan0"], check=True)
+    time.sleep(gap)
+    subprocess.run(["ip", "link", "add", "wlan0", "type", "dummy"], check=True)
+    time.sleep(1.5)
+    subprocess.run(["ip", "link", "set", "wlan0", "up"], check=True)
+
+
+def interface_index():
+    return read("/sys/class/net/wlan0/ifindex")
+
+
+async def fourth_run(agent):
+    api, home_assistant = await connect()
+    await until("before the Wi-Fi change otbr-agent runs as the agent's child", lambda: len(children(agent.pid, "otbr-agent")) == 1, 30, otbr_processes)
+    before = children(agent.pid, "otbr-agent")[0]
+    index = interface_index()
+    recreate_wifi(8)
+    check("the re-created Wi-Fi interface has a new index", interface_index() != index, (index, interface_index()))
+    await until("otbr-agent is restarted on the new Wi-Fi interface", lambda: len(children(agent.pid, "otbr-agent")) == 1 and children(agent.pid, "otbr-agent")[0] != before, 40, otbr_processes)
+    check("the agent logs the restart for the Wi-Fi interface", "the Wi-Fi interface changed, restarting otbr-agent" in log_text())
+    await until("the REST API answers again after the Wi-Fi change", lambda: node_state() is not None, 60, lambda: rest("GET", "/node/state"))
+    await until("the network comes back after the Wi-Fi change", lambda: node_state() == "leader", 60, node_state)
+    check("IPv6 is set up again on the new Wi-Fi interface", ipv6("wlan0/accept_ra") == "2" and ipv6("wlan0/accept_ra_rt_info_max_plen") == "64", (ipv6("wlan0/accept_ra"), ipv6("wlan0/accept_ra_rt_info_max_plen")))
+    await until("Radio status says Ready again", lambda: home_assistant.value("radio_status") == "Ready", 20, home_assistant.summary)
+
+    waiting_pid = children(agent.pid, "otbr-agent")[0]
+    subprocess.run(["ip", "link", "del", "wlan0"], check=True)
+    await until("without Wi-Fi no otbr-agent of the agent runs", lambda: not children(agent.pid, "otbr-agent"), 20, otbr_processes)
+    await until("Radio status says the border router waits for Wi-Fi", lambda: home_assistant.value("radio_status") == "The Thread border router waits for Wi-Fi", 30, home_assistant.summary)
+    time.sleep(3)
+    check("the agent does not restart otbr-agent in a loop while Wi-Fi is absent", not children(agent.pid, "otbr-agent"), otbr_processes())
+    subprocess.run(["ip", "link", "add", "wlan0", "type", "dummy"], check=True)
+    time.sleep(1.5)
+    subprocess.run(["ip", "link", "set", "wlan0", "up"], check=True)
+    await until("otbr-agent starts when Wi-Fi comes back", lambda: len(children(agent.pid, "otbr-agent")) == 1 and children(agent.pid, "otbr-agent")[0] != waiting_pid, 40, otbr_processes)
+    await until("the network comes back after Wi-Fi was gone", lambda: node_state() == "leader", 60, node_state)
+
+    stranger_directory = os.path.join(WORK, "stranger")
+    os.makedirs(stranger_directory)
+    stranger_program = os.path.join(stranger_directory, "otbr-agent")
+    shutil.copy(shutil.which("sleep"), stranger_program)
+    stranger = subprocess.Popen([stranger_program, "600"])
+    try:
+        time.sleep(1)
+        api.select_command(home_assistant.keys["radio_mode"], "Zigbee coordinator")
+        await until("selecting Zigbee coordinator only marks it pending", lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"), 10, home_assistant.summary)
+        api.button_command(home_assistant.keys["apply_radio_mode"])
+        await until("Apply refuses beside an otbr-agent the agent did not start", lambda: home_assistant.value("radio_last_error") == STRANGER, 60, home_assistant.summary)
+        check("the refused Apply leaves the mode and no flash marker", read(MODE_FILE) == "thread" and not os.path.exists(FLASH_FILE), (read(MODE_FILE), os.path.exists(FLASH_FILE)))
+        check("the agent did not stop the other otbr-agent", stranger.poll() is None)
+        await until("Radio status names the other otbr-agent", lambda: home_assistant.value("radio_status") == STRANGER, 30, home_assistant.summary)
+        check("the agent starts no otbr-agent beside the other one", not children(agent.pid, "otbr-agent"), otbr_processes())
+    finally:
+        stranger.kill()
+        stranger.wait()
+    await until("otbr-agent of the agent starts once the other one is gone", lambda: len(children(agent.pid, "otbr-agent")) == 1, 60, otbr_processes)
+    await until("the network comes back after the other otbr-agent", lambda: node_state() == "leader", 60, node_state)
     await api.disconnect()
 
 
 def main():
+    if sys.argv[1:] == ["--pins"]:
+        print(" ".join(f"{hashlib.sha256(image).hexdigest()}:{name}" for name, image in test_images()))
+        return
     prepare()
     rcp = SimulatedRcp()
     try:
@@ -388,9 +562,12 @@ def main():
         time.sleep(1)
         check("a stopped otbr-agent outlives the killed agent and keeps the UART", leftover in otbr_processes() and uart_locked(), otbr_processes())
 
+        os.remove(CLIENT_FILE)
+        os.remove(KEY_FILE)
         agent = start_agent()
         try:
             asyncio.run(third_run(agent, leftover))
+            asyncio.run(fourth_run(agent))
         finally:
             agent.terminate()
             agent.wait(20)

@@ -7,17 +7,33 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use crate::dark_room;
 use crate::device::Device;
 use crate::storage;
 
 const SETTINGS_FILE: &str = "/data/wallview/brightness";
 const WAKE_DUTY_FILE: &str = "/run/wallview/screensaver-wake-duty";
 const FRAME: Duration = Duration::from_micros(16_667);
-const SAMPLE_EVERY: Duration = Duration::from_millis(500);
+const SAMPLE_EVERY: Duration = Duration::from_millis(100);
 const IDLE: Duration = Duration::from_millis(500);
-const SMOOTHING: f64 = 0.12;
+const STALE: Duration = Duration::from_secs(1);
+const SMOOTHING_TIME: f64 = 3.9;
 const HYSTERESIS: f64 = 0.03;
-const RAMP_STEP: f64 = 0.02 / 3.0;
+const BIG: f64 = 0.15;
+const BIG_FLOOR_LUX: f64 = 2.4;
+const HOLD_ONLY_BELOW: f64 = 0.25;
+const RISE_CONFIRM: Duration = Duration::from_millis(300);
+const FALL_CONFIRM: Duration = Duration::from_secs(3);
+const REVERSAL_CONFIRM: Duration = Duration::from_secs(3);
+const BACK_OFF: Duration = Duration::from_secs(10);
+const TOUCH_HOLD: Duration = Duration::from_secs(2);
+const LIT_LUX: f64 = 3.2;
+const LEAVE_LUX: f64 = 2.0 * DARK_LUX;
+const RISE_SPEED: f64 = 2.5;
+const FALL_SPEED: f64 = 1.3;
+const LONGEST_STEP: Duration = Duration::from_millis(100);
+const SNAP: f64 = 0.004;
+const SNAP_SPEED: f64 = 0.02;
 const DRAG_TIMEOUT: Duration = Duration::from_secs(1);
 const RAMP_PUSH_EVERY: Duration = Duration::from_millis(200);
 pub const FADE: Duration = Duration::from_millis(400);
@@ -137,31 +153,6 @@ pub fn duty_of_percent(percent: u32, max_brightness: u32) -> u32 {
     ((percent.clamp(1, 100) as f64 * max_brightness as f64 / 100.0).round() as u32).clamp(1, max_brightness)
 }
 
-pub fn step_toward(current: f64, target: f64) -> f64 {
-    if (target - current).abs() <= RAMP_STEP {
-        target
-    } else if target > current {
-        current + RAMP_STEP
-    } else {
-        current - RAMP_STEP
-    }
-}
-
-pub fn next_duty(present: u32, goal: f64, max_brightness: u32, curve: Curve) -> u32 {
-    let wanted = duty(goal, max_brightness, curve);
-    if wanted == present {
-        return present;
-    }
-    let stepped = duty(step_toward(perceived_of_duty(present, max_brightness, curve), goal), max_brightness, curve);
-    if stepped != present {
-        stepped
-    } else if wanted > present {
-        present + 1
-    } else {
-        present - 1
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Level {
     Percent(u32),
@@ -276,6 +267,85 @@ impl Fade {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Pending {
+    rising: bool,
+    since: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct Lit {
+    on: bool,
+    since: Option<Instant>,
+    left_at: Option<Instant>,
+}
+
+impl Lit {
+    fn update(&mut self, lux: f64, now: Instant) {
+        let crossing = if self.on { lux <= LEAVE_LUX } else { lux > LIT_LUX };
+        if !crossing {
+            self.since = None;
+            return;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= self.confirmation(now) {
+            if self.on {
+                self.left_at = Some(now);
+            }
+            self.on = !self.on;
+            self.since = None;
+        }
+    }
+
+    fn confirmation(&self, now: Instant) -> Duration {
+        let just_left = self.left_at.is_some_and(|at| now.saturating_duration_since(at) < BACK_OFF);
+        match (self.on, just_left) {
+            (true, _) => FALL_CONFIRM,
+            (false, true) => REVERSAL_CONFIRM,
+            (false, false) => RISE_CONFIRM,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Motion {
+    position: f64,
+    velocity: f64,
+    goal: f64,
+    speed: f64,
+    written: u32,
+    at: Instant,
+}
+
+impl Motion {
+    fn start(backlight: &Backlight, goal: f64, now: Instant) -> Motion {
+        let position = backlight.perceived(backlight.duty);
+        let speed = if goal > position { RISE_SPEED } else { FALL_SPEED };
+        Motion { position, velocity: 0.0, goal, speed, written: backlight.duty, at: now.checked_sub(FRAME).unwrap_or(now) }
+    }
+
+    fn retarget(&mut self, goal: f64) {
+        if goal != self.goal {
+            self.speed = if goal > self.goal { RISE_SPEED } else { FALL_SPEED };
+            self.goal = goal;
+        }
+    }
+
+    fn advance(&mut self, now: Instant) {
+        let seconds = now.saturating_duration_since(self.at).min(LONGEST_STEP).as_secs_f64();
+        self.at = now;
+        let offset = self.position - self.goal;
+        let carried = self.velocity + self.speed * offset;
+        let decay = (-self.speed * seconds).exp();
+        self.position = self.goal + (offset + carried * seconds) * decay;
+        self.velocity = (self.velocity - self.speed * carried * seconds) * decay;
+    }
+
+    fn arrived(&self) -> bool {
+        (self.goal - self.position).abs() < SNAP && self.velocity.abs() < SNAP_SPEED
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 struct State {
     settings: Settings,
@@ -286,6 +356,12 @@ struct State {
     drag: Option<Drag>,
     dimmed: Option<Backlight>,
     fade: Option<Fade>,
+    pending: Option<Pending>,
+    last_big: Option<(bool, Instant)>,
+    motion: Option<Motion>,
+    lit: Lit,
+    touched: Option<Instant>,
+    observed: Option<Instant>,
 }
 
 impl State {
@@ -298,6 +374,7 @@ impl State {
         if !auto {
             self.light = None;
             self.followed = None;
+            self.pending = None;
         }
     }
 
@@ -316,6 +393,7 @@ impl State {
         if settings != self.settings {
             self.settings = settings;
             self.followed = self.light;
+            self.pending = None;
         }
     }
 
@@ -426,12 +504,76 @@ impl State {
         self.drag = self.drag.filter(|drag| now.duration_since(drag.commanded_at) < DRAG_TIMEOUT);
     }
 
-    fn follow(&mut self, level: f64, backlight: &Backlight) {
-        if !self.settings.auto {
-            return;
+    fn touch(&mut self, now: Instant) {
+        self.touched = Some(now);
+    }
+
+    fn forget_stale(&mut self, now: Instant) {
+        if self.observed.is_some_and(|at| now.saturating_duration_since(at) > STALE) {
+            self.lit = Lit::default();
+            self.pending = None;
         }
-        let light = self.light.map_or(level, |previous| previous + SMOOTHING * (level - previous));
+    }
+
+    fn observe(&mut self, lux: f64, step: f64, near: bool, now: Instant, backlight: &Backlight) {
+        self.forget_stale(now);
+        if let Some(usable) = dark_room::usable(lux, step) {
+            self.lit.update(usable, now);
+        }
+        if self.settings.auto {
+            self.follow(perceived_level(lux), near, now, backlight);
+        }
+        self.observed = Some(now);
+    }
+
+    fn follow(&mut self, level: f64, near: bool, now: Instant, backlight: &Backlight) {
+        let elapsed = self.observed.map_or(SAMPLE_EVERY, |at| now.saturating_duration_since(at));
+        let weight = 1.0 - (-elapsed.as_secs_f64() / SMOOTHING_TIME).exp();
+        let light = self.light.map_or(level, |previous| previous + weight * (level - previous));
         self.light = Some(light);
+        if self.followed.is_none() || !self.track_big_change(level, near, now) {
+            self.follow_slowly(light, backlight);
+        }
+    }
+
+    fn track_big_change(&mut self, level: f64, near: bool, now: Instant) -> bool {
+        let Some(followed) = self.followed else { return false };
+        let floor = perceived_level(BIG_FLOOR_LUX);
+        let difference = level.max(floor) - followed.max(floor);
+        if difference.abs() <= BIG {
+            self.pending = None;
+            return false;
+        }
+        let rising = difference > 0.0;
+        let mut pending = self.pending.filter(|pending| pending.rising == rising).unwrap_or(Pending { rising, since: now });
+        if !rising && followed - level < HOLD_ONLY_BELOW && self.holds_fall(near, now) {
+            pending.since = now;
+        }
+        if now.saturating_duration_since(pending.since) >= self.big_confirmation(rising, now) {
+            self.followed = Some(level);
+            self.light = Some(level);
+            self.last_big = Some((rising, now));
+            self.pending = None;
+        } else {
+            self.pending = Some(pending);
+        }
+        true
+    }
+
+    fn holds_fall(&self, near: bool, now: Instant) -> bool {
+        near || self.touched.is_some_and(|at| now.saturating_duration_since(at) < TOUCH_HOLD)
+    }
+
+    fn big_confirmation(&self, rising: bool, now: Instant) -> Duration {
+        let reversing = self.last_big.is_some_and(|(was_rising, at)| was_rising != rising && now.saturating_duration_since(at) < BACK_OFF);
+        match (rising, reversing) {
+            (false, _) => FALL_CONFIRM,
+            (true, true) => REVERSAL_CONFIRM,
+            (true, false) => RISE_CONFIRM,
+        }
+    }
+
+    fn follow_slowly(&mut self, light: f64, backlight: &Backlight) {
         let Some(followed) = self.followed else {
             self.start_following(light, backlight);
             return;
@@ -444,6 +586,7 @@ impl State {
 
     fn start_following(&mut self, light: f64, backlight: &Backlight) {
         self.followed = Some(light);
+        self.pending = None;
         if let Some(drag) = &mut self.drag {
             drag.followed = self.followed;
         }
@@ -451,6 +594,10 @@ impl State {
             let automatic = perceived_brightness(light, &self.settings, backlight.curve);
             self.adjustment = self.difference(level, automatic, backlight);
         }
+    }
+
+    fn dark_for_clock(&self, dark_room: bool) -> bool {
+        dark_room && !self.lit.on
     }
 
     fn clock_duty(&self, backlight: &Backlight, dark: bool) -> u32 {
@@ -475,7 +622,9 @@ impl State {
         None
     }
 
-    fn dim(&mut self, backlight: &Backlight, dark: bool, now: Instant) -> Option<u32> {
+    fn dim(&mut self, backlight: &Backlight, dark_room: bool, now: Instant) -> Option<u32> {
+        self.forget_stale(now);
+        let dark = self.dark_for_clock(dark_room);
         self.drag = None;
         let settled = self.settled_duty(backlight);
         self.dimmed.get_or_insert(Backlight { on: true, duty: settled, ..*backlight });
@@ -516,28 +665,54 @@ impl State {
         }
     }
 
-    fn ramp(&mut self, backlight: &Backlight, dark: bool, now: Instant) -> Option<u32> {
+    fn ramp(&mut self, backlight: &Backlight, dark_room: bool, now: Instant) -> Option<u32> {
         self.end_silent_drag(now);
         if let Some(fade) = self.fade {
+            self.motion = None;
             let duty = fade.duty(backlight, now).unwrap_or_else(|| {
                 self.fade = None;
                 fade.to
             });
             return (duty != backlight.duty).then_some(duty);
         }
-        let goal = if self.dimmed.is_some() {
-            backlight.perceived(self.clock_duty(backlight, dark))
-        } else if self.settings.auto && self.drag.is_none() {
-            self.limited(self.goal(self.followed, backlight)?, backlight.curve)
-        } else {
+        let Some(goal) = self.ramp_goal(backlight, dark_room) else {
+            self.motion = None;
             return None;
         };
-        let next = next_duty(backlight.duty, goal, backlight.max_brightness, backlight.curve);
+        let wanted = duty(goal, backlight.max_brightness, backlight.curve);
+        let mut motion = match self.motion.filter(|motion| motion.written == backlight.duty) {
+            Some(motion) => motion,
+            None if wanted == backlight.duty => {
+                self.motion = None;
+                return None;
+            }
+            None => Motion::start(backlight, goal, now),
+        };
+        motion.retarget(goal);
+        motion.advance(now);
+        let next = if motion.arrived() {
+            self.motion = None;
+            wanted
+        } else {
+            let next = duty(motion.position, backlight.max_brightness, backlight.curve);
+            self.motion = Some(Motion { written: next, ..motion });
+            next
+        };
         (next != backlight.duty).then_some(next)
     }
 
+    fn ramp_goal(&self, backlight: &Backlight, dark_room: bool) -> Option<f64> {
+        if self.dimmed.is_some() {
+            Some(backlight.perceived(self.clock_duty(backlight, self.dark_for_clock(dark_room))))
+        } else if self.settings.auto && self.drag.is_none() {
+            Some(self.limited(self.goal(self.followed, backlight)?, backlight.curve))
+        } else {
+            None
+        }
+    }
+
     fn moving(&self) -> bool {
-        self.fade.is_some() || self.drag.is_some()
+        self.fade.is_some() || self.drag.is_some() || self.motion.is_some()
     }
 }
 
@@ -597,7 +772,7 @@ impl Brightness {
         self.shared.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn kick(&self) {
+    pub fn kick(&self) {
         if let Some(runner) = self.shared.runner.get() {
             runner.unpark();
         }
@@ -664,13 +839,17 @@ impl Brightness {
         }
     }
 
-    fn follow(&self, level: f64, backlight: &Backlight) {
+    fn observe(&self, lux: f64, step: f64, near: bool, now: Instant, backlight: &Backlight) {
         let mut state = self.lock();
         let effect = state.effect();
-        state.follow(level, backlight);
+        state.observe(lux, step, near, now, backlight);
         if state.effect() != effect {
             self.changed();
         }
+    }
+
+    pub fn touched(&self) {
+        self.lock().touch(Instant::now());
     }
 
     pub fn request(&self, device: &Device, level: Level, phase: Phase) {
@@ -688,9 +867,9 @@ impl Brightness {
     }
 
     pub fn dim(&self, device: &Device) {
-        let dark = device.dark_room.get() == Some(true);
+        let dark_room = device.dark_room.get() == Some(true);
         let mut state = self.lock();
-        if let Some(duty) = state.dim(&device.backlight(), dark, Instant::now()) {
+        if let Some(duty) = state.dim(&device.backlight(), dark_room, Instant::now()) {
             device.write_brightness(duty);
         }
         state.remember_wake_duty();
@@ -756,18 +935,20 @@ pub fn run(device: Device) {
     let mut pushed = Instant::now();
     loop {
         let now = Instant::now();
-        let State { settings, followed, .. } = *brightness.lock();
-        if !settings.auto {
+        let State { settings, followed, dimmed, .. } = *brightness.lock();
+        let sampling = settings.auto || dimmed.is_some();
+        if !sampling {
             sampled = None;
-        } else if followed.is_none() || sampled.is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_EVERY) {
+        } else if (settings.auto && followed.is_none()) || sampled.is_none_or(|at| now.saturating_duration_since(at) >= SAMPLE_EVERY) {
             sampled = Some(now);
-            if let Some(lux) = device.illuminance() {
-                brightness.follow(perceived_level(lux), &device.backlight());
+            if let Some((lux, step)) = device.illuminance_reading() {
+                let near = device.presence.near() == Some(true);
+                brightness.observe(lux, step, near, now, &device.backlight());
             }
         }
-        let dark = device.dark_room.get() == Some(true);
+        let dark_room = device.dark_room.get() == Some(true);
         let mut state = brightness.lock();
-        let next = state.ramp(&device.backlight(), dark, now);
+        let next = state.ramp(&device.backlight(), dark_room, now);
         if let Some(duty) = next {
             device.write_brightness(duty);
             if now.saturating_duration_since(pushed) >= RAMP_PUSH_EVERY {
@@ -775,13 +956,20 @@ pub fn run(device: Device) {
                 crate::push::notify();
             }
         }
-        let moving = next.is_some() || state.moving();
+        device.backlight_sign_frame(now);
+        let moving = next.is_some() || state.moving() || device.backlight_sign_active();
         drop(state);
         if ramping && !moving {
             brightness.changed();
         }
         ramping = moving;
-        thread::park_timeout(if moving { FRAME } else { IDLE });
+        thread::park_timeout(if moving {
+            FRAME
+        } else if sampling {
+            SAMPLE_EVERY
+        } else {
+            IDLE
+        });
     }
 }
 
@@ -845,17 +1033,6 @@ mod tests {
     }
 
     #[test]
-    fn ramps_in_small_steps_and_lands_on_target() {
-        assert!((step_toward(0.2, 0.8) - (0.2 + RAMP_STEP)).abs() < 1e-9);
-        assert!((step_toward(0.8, 0.2) - (0.8 - RAMP_STEP)).abs() < 1e-9);
-        assert_eq!(step_toward(0.5, 0.505), 0.505);
-        assert_eq!(next_duty(100, 1.0, 255, Curve::Linear), 102);
-        assert_eq!(next_duty(255, 1.0, 255, Curve::Linear), 255);
-        assert_eq!(next_duty(1, 0.1, 255, Curve::Linear), 2);
-        assert_eq!(next_duty(2, 0.0, 255, Curve::Linear), 1);
-    }
-
-    #[test]
     fn reads_stored_settings_and_falls_back_to_defaults() {
         assert_eq!(Settings::parse(""), Settings::default());
         let stored = Settings { auto: true, minimum: 12, maximum: 80 };
@@ -865,6 +1042,10 @@ mod tests {
     }
 
     const MAX: u32 = 1666;
+
+    fn lux_of(level: f64) -> f64 {
+        (level * BRIGHT_LUX.ln()).exp()
+    }
 
     struct Panel {
         state: State,
@@ -911,8 +1092,19 @@ mod tests {
         }
 
         fn shine(&mut self, light: f64) {
-            self.state.light = None;
-            self.state.follow(light, &self.backlight);
+            self.state.light = Some(light);
+            self.state.follow_slowly(light, &self.backlight);
+        }
+
+        fn read(&mut self, lux: f64, near: bool) {
+            self.now += SAMPLE_EVERY;
+            self.state.observe(lux, 0.8, near, self.now, &self.backlight);
+        }
+
+        fn read_for(&mut self, duration: Duration, lux: f64, near: bool) {
+            for _ in 0..duration.as_millis() / SAMPLE_EVERY.as_millis() {
+                self.read(lux, near);
+            }
         }
 
         fn request(&mut self, level: Level, phase: Phase) -> bool {
@@ -968,14 +1160,46 @@ mod tests {
             duty.is_some()
         }
 
+        fn moves(&mut self) -> bool {
+            let before = self.backlight.duty;
+            for _ in 0..30 {
+                self.now += FRAME;
+                self.step();
+                if self.backlight.duty != before {
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn moves_once(&mut self) -> bool {
+            let before = self.backlight.duty;
+            self.now += FRAME;
+            self.step();
+            self.backlight.duty != before
+        }
+
+        fn perceived_now(&self) -> f64 {
+            self.backlight.perceived(self.backlight.duty)
+        }
+
         fn settle(&mut self) -> u32 {
             let mut before = self.backlight.perceived(self.backlight.duty);
-            while self.step() {
+            let mut direction = 0.0;
+            for _ in 0..2000 {
+                self.now += FRAME;
+                self.step();
                 let present = self.backlight.perceived(self.backlight.duty);
-                assert!((present - before).abs() < RAMP_STEP + 0.01, "{before} {present}");
+                if direction == 0.0 {
+                    direction = (present - before).signum() * f64::from(present != before);
+                }
+                assert!((present - before) * direction >= -1e-9, "{before} {present}");
                 before = present;
+                if self.state.motion.is_none() {
+                    return self.shown();
+                }
             }
-            self.shown()
+            panic!("the motion never ended");
         }
 
         fn shown(&self) -> u32 {
@@ -1091,7 +1315,7 @@ mod tests {
         let mut panel = Panel::at(30);
         panel.room(50);
         while panel.shown() < 40 {
-            assert!(panel.step());
+            assert!(panel.moves());
         }
         let shown = panel.shown();
         assert!(!panel.set(50));
@@ -1165,7 +1389,7 @@ mod tests {
         panel.state.set_maximum(100);
         assert!(!panel.step());
         panel.state.set_maximum(99);
-        assert!(panel.step());
+        assert!(panel.moves());
     }
 
     #[test]
@@ -1228,7 +1452,7 @@ mod tests {
         panel.set(70);
         assert!(panel.state.clear_adjustment());
         assert_eq!(panel.reads(), (70, "Auto"));
-        assert!(panel.step());
+        assert!(panel.moves());
         assert!(panel.shown() > 60);
         assert_eq!(panel.settle(), 30);
         assert!(!panel.state.clear_adjustment());
@@ -1517,7 +1741,7 @@ mod tests {
         panel.after(100).end(36);
         assert_eq!(panel.shown(), 36);
         panel.assert_adjustment(36, 25);
-        assert!(panel.step());
+        assert!(panel.moves());
         assert!(panel.shown() < 40);
         assert_eq!(panel.settle(), 64);
     }
@@ -1539,7 +1763,8 @@ mod tests {
         panel.room(49);
         panel.after(900).drag(36);
         assert!(!panel.after(999).step());
-        assert!(panel.after(1).step());
+        panel.after(1);
+        assert!(panel.moves());
         assert_eq!(panel.settle(), 64);
         panel.drag(81);
         panel.assert_adjustment(81, 49);
@@ -1551,7 +1776,7 @@ mod tests {
         panel.drag(36);
         panel.room(49);
         assert!(panel.state.clear_adjustment());
-        assert!(panel.step());
+        assert!(panel.moves());
         panel.drag(64);
         panel.assert_adjustment(64, 49);
     }
@@ -1669,12 +1894,13 @@ mod tests {
     #[test]
     fn the_light_is_smoothed() {
         let mut panel = Panel::new(1, 100, Curve::Perceptual, 1);
-        panel.state.follow(1.0, &panel.backlight);
-        assert!((panel.state.light.unwrap() - SMOOTHING).abs() < 0.001);
-        for _ in 0..60 {
-            panel.state.follow(1.0, &panel.backlight);
-        }
-        assert!(panel.settle() >= 97);
+        let lux = lux_of(0.14);
+        panel.read(lux, false);
+        let weight = 1.0 - (-SAMPLE_EVERY.as_secs_f64() / SMOOTHING_TIME).exp();
+        assert!((panel.state.light.unwrap() - 0.14 * weight).abs() < 0.001);
+        panel.read_for(Duration::from_secs(30), lux, false);
+        assert!((panel.state.light.unwrap() - 0.14).abs() < 0.001);
+        assert!(panel.settle() >= 13);
     }
 
     #[test]
@@ -1692,7 +1918,7 @@ mod tests {
             let mut panel = Panel::before_the_first_reading(80);
             panel.set(requested);
             let brightness = Brightness { shared: Arc::new(Shared { state: Mutex::new(panel.state), ..Default::default() }) };
-            brightness.follow(panel.light(30), &panel.backlight);
+            brightness.observe(lux_of(panel.light(30)), 0.8, false, Instant::now(), &panel.backlight);
             assert_eq!((brightness.changes(), brightness.effect()), (changes, effect));
         }
     }
@@ -1760,5 +1986,266 @@ mod tests {
         assert_eq!(read_wake_duty(&path), None);
         write_wake_duty(&path, None).unwrap();
         fs::remove_dir_all(&directory).unwrap();
+    }
+
+    fn lit_panel(minimum: u32, maximum: u32, followed: f64) -> Panel {
+        let mut panel = Panel::new(minimum, maximum, Curve::Perceptual, minimum);
+        panel.state.followed = Some(followed);
+        panel.state.light = Some(followed);
+        panel
+    }
+
+    #[test]
+    fn a_big_rise_is_followed_after_the_rise_confirmation_and_not_after_a_flash() {
+        let mut panel = lit_panel(1, 100, 0.0);
+        panel.read_for(Duration::from_millis(200), 12.0, false);
+        panel.read(0.0, false);
+        assert_eq!((panel.state.followed, panel.state.pending), (Some(0.0), None));
+        panel.read_for(Duration::from_millis(300), 12.0, false);
+        assert_eq!(panel.state.followed, Some(0.0));
+        panel.read(12.0, false);
+        assert_eq!(panel.state.followed, Some(perceived_level(12.0)));
+        assert_eq!(panel.state.light, Some(perceived_level(12.0)));
+    }
+
+    #[test]
+    fn a_big_fall_is_followed_only_after_the_fall_confirmation_and_the_filter_does_not_eat_it() {
+        let mut panel = lit_panel(1, 100, 0.8);
+        panel.read_for(FALL_CONFIRM, 3.0, false);
+        assert_eq!(panel.state.followed, Some(0.8));
+        assert!(panel.state.pending.is_some());
+        panel.read(3.0, false);
+        assert_eq!(panel.state.followed, Some(perceived_level(3.0)));
+        assert!(panel.state.pending.is_none());
+    }
+
+    #[test]
+    fn a_moderate_fall_waits_while_someone_is_near_and_for_the_confirmation_after_they_leave() {
+        let mut panel = lit_panel(1, 100, 0.6);
+        panel.read_for(Duration::from_secs(10), lux_of(0.4), true);
+        assert_eq!(panel.state.followed, Some(0.6));
+        panel.read_for(Duration::from_millis(2900), lux_of(0.4), false);
+        assert_eq!(panel.state.followed, Some(0.6));
+        panel.read(lux_of(0.4), false);
+        assert!(panel.state.followed.unwrap() < 0.45);
+    }
+
+    #[test]
+    fn a_moderate_fall_waits_after_a_touch() {
+        let mut panel = lit_panel(1, 100, 0.6);
+        panel.state.touch(panel.now);
+        panel.read_for(Duration::from_millis(4800), lux_of(0.4), false);
+        assert_eq!(panel.state.followed, Some(0.6));
+        panel.read_for(Duration::from_millis(200), lux_of(0.4), false);
+        assert!(panel.state.followed.unwrap() < 0.45);
+    }
+
+    #[test]
+    fn a_light_switched_off_is_followed_even_while_someone_is_near() {
+        let mut panel = lit_panel(1, 100, 0.8);
+        panel.state.touch(panel.now);
+        panel.read_for(FALL_CONFIRM, lux_of(0.2), true);
+        assert_eq!(panel.state.followed, Some(0.8));
+        panel.read(lux_of(0.2), true);
+        assert!(panel.state.followed.unwrap() < 0.25);
+    }
+
+    #[test]
+    fn a_few_counts_of_noise_near_darkness_never_jump() {
+        let mut panel = lit_panel(1, 100, 0.0);
+        for _ in 0..100 {
+            for lux in [0.8, 2.4, 1.6, 0.0] {
+                panel.read(lux, false);
+                assert!(panel.state.pending.is_none());
+            }
+        }
+        assert!(panel.state.followed.unwrap() < 0.1);
+        let mut panel = lit_panel(1, 100, 0.0);
+        panel.read_for(Duration::from_secs(1), 2.4, false);
+        assert!(panel.state.followed.unwrap() < 0.06);
+    }
+
+    #[test]
+    fn a_rise_right_after_a_fall_waits_for_the_reversal_confirmation() {
+        let mut panel = lit_panel(1, 100, 0.8);
+        panel.read_for(FALL_CONFIRM, 3.0, false);
+        panel.read(3.0, false);
+        assert_eq!(panel.state.followed, Some(perceived_level(3.0)));
+        panel.read_for(Duration::from_secs(3), 150.0, false);
+        assert_eq!(panel.state.followed, Some(perceived_level(3.0)));
+        panel.read(150.0, false);
+        assert_eq!(panel.state.followed, Some(perceived_level(150.0)));
+        panel.read_for(BACK_OFF, 150.0, false);
+        panel.read_for(FALL_CONFIRM, 3.0, false);
+        panel.read(3.0, false);
+        panel.read_for(BACK_OFF, 3.0, false);
+        panel.read_for(Duration::from_millis(300), 150.0, false);
+        assert_eq!(panel.state.followed, Some(perceived_level(3.0)));
+        panel.read(150.0, false);
+        assert_eq!(panel.state.followed, Some(perceived_level(150.0)));
+    }
+
+    #[test]
+    fn a_slow_drift_is_filtered_and_follows_past_the_hysteresis() {
+        let mut panel = lit_panel(1, 100, 0.5);
+        panel.read_for(Duration::from_secs(1), lux_of(0.6), false);
+        assert_eq!(panel.state.followed, Some(0.5));
+        assert!(panel.state.pending.is_none());
+        panel.read_for(Duration::from_secs(30), lux_of(0.6), false);
+        assert!((panel.state.followed.unwrap() - 0.6).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_pending_change_is_dropped_after_a_gap_in_the_readings() {
+        let mut panel = lit_panel(1, 100, 0.0);
+        panel.read_for(Duration::from_millis(200), 12.0, false);
+        assert!(panel.state.pending.is_some());
+        panel.now += Duration::from_secs(2);
+        panel.read(12.0, false);
+        assert_eq!(panel.state.followed, Some(0.0));
+        assert_eq!(panel.state.pending.map(|pending| pending.since), Some(panel.now));
+    }
+
+    #[test]
+    fn the_first_reading_is_followed_at_once() {
+        let mut panel = Panel::before_the_first_reading(50);
+        panel.read(12.0, false);
+        assert_eq!(panel.state.followed, Some(perceived_level(12.0)));
+        assert!(panel.state.pending.is_none());
+    }
+
+    #[test]
+    fn turning_auto_off_or_changing_a_limit_drops_a_pending_change() {
+        let mut panel = lit_panel(1, 100, 0.0);
+        panel.read(12.0, false);
+        assert!(panel.state.pending.is_some());
+        panel.state.set_maximum(90);
+        assert!(panel.state.pending.is_none());
+        panel.read(12.0, false);
+        panel.state.set_auto(false);
+        assert!(panel.state.pending.is_none());
+    }
+
+    #[test]
+    fn the_motion_starts_within_a_few_frames_and_lands_exactly() {
+        let mut panel = lit_panel(1, 100, 0.1);
+        panel.settle();
+        panel.shine(0.9);
+        let mut frames = 0;
+        while !panel.moves_once() {
+            frames += 1;
+            assert!(frames < 15);
+        }
+        assert_eq!(panel.settle(), 90);
+        assert!(panel.state.motion.is_none());
+        assert!(!panel.step());
+    }
+
+    #[test]
+    fn a_rise_takes_about_two_seconds_and_a_fall_about_three_and_a_half() {
+        for (from, to, low, high) in [(0.1, 0.9, 1.8, 2.0), (0.9, 0.1, 3.5, 3.8)] {
+            let mut panel = lit_panel(1, 100, from);
+            panel.settle();
+            let start = panel.perceived_now();
+            panel.shine(to);
+            let goal = panel.state.ramp_goal(&panel.backlight, false).unwrap();
+            let target = start + (goal - start) * 0.95;
+            let began = panel.now;
+            while (panel.perceived_now() - target) * (start - target).signum() > 0.0 {
+                panel.now += FRAME;
+                panel.step();
+            }
+            let seconds = (panel.now - began).as_secs_f64();
+            assert!(seconds > low && seconds < high, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn a_new_goal_keeps_the_velocity_and_an_external_write_restarts_from_rest() {
+        let mut panel = lit_panel(1, 100, 0.1);
+        panel.settle();
+        panel.shine(0.9);
+        for _ in 0..30 {
+            panel.now += FRAME;
+            panel.step();
+        }
+        let before = panel.state.motion.unwrap();
+        assert!(before.velocity > 0.0);
+        panel.shine(0.2);
+        panel.now += FRAME;
+        panel.step();
+        let after = panel.state.motion.unwrap();
+        assert!(after.velocity > 0.0 && after.position > before.position);
+        assert_eq!(after.speed, FALL_SPEED);
+        panel.backlight.duty = duty_of_percent(50, MAX);
+        panel.now += FRAME;
+        panel.step();
+        let restarted = panel.state.motion.unwrap();
+        assert!(restarted.velocity.abs() < 0.01);
+        assert!((restarted.position - panel.perceived(50)).abs() < 0.002);
+    }
+
+    #[test]
+    fn a_motion_without_a_goal_ends_so_that_the_loop_goes_idle() {
+        let mut panel = lit_panel(1, 100, 0.1);
+        panel.settle();
+        panel.shine(0.9);
+        panel.now += FRAME;
+        panel.step();
+        assert!(panel.state.moving());
+        panel.state.set_auto(false);
+        panel.step();
+        assert!(!panel.state.moving());
+    }
+
+    #[test]
+    fn the_clock_in_a_dark_room_rises_from_the_minimum_as_soon_as_a_lamp_is_on() {
+        let mut panel = Panel::at(50);
+        panel.dark = true;
+        panel.dim();
+        assert_eq!(panel.backlight.duty, duty_of_percent(5, MAX));
+        panel.read_for(Duration::from_millis(300), 12.0, false);
+        panel.read(12.0, false);
+        assert!(panel.moves());
+        assert!(panel.backlight.duty > duty_of_percent(5, MAX));
+    }
+
+    #[test]
+    fn the_clock_in_a_dark_room_leaves_the_minimum_after_light_stays_on_and_returns_after_the_dark() {
+        let mut panel = Panel::at(50);
+        panel.dark = true;
+        panel.dim();
+        assert_eq!(panel.shown(), 5);
+        panel.read_for(Duration::from_millis(300), 12.0, false);
+        assert!(panel.state.dark_for_clock(true));
+        panel.read(12.0, false);
+        assert!(!panel.state.dark_for_clock(true));
+        let day = panel.state.ramp_goal(&panel.backlight, true).unwrap();
+        assert_eq!(duty(day, MAX, Curve::Linear), duty_of_percent(35, MAX));
+        panel.read_for(Duration::from_millis(3000), 2.0, false);
+        assert!(!panel.state.dark_for_clock(true));
+        panel.read(2.0, false);
+        assert!(panel.state.dark_for_clock(true));
+        assert_eq!(panel.settle(), 5);
+    }
+
+    #[test]
+    fn a_flash_or_a_reading_between_the_thresholds_does_not_light_the_clock() {
+        let mut panel = Panel::at(50);
+        panel.read_for(Duration::from_millis(200), 12.0, false);
+        panel.read(1.0, false);
+        panel.read_for(Duration::from_secs(5), 3.0, false);
+        assert!(!panel.state.lit.on);
+    }
+
+    #[test]
+    fn a_stale_lit_clock_is_forgotten_after_a_gap_in_the_readings() {
+        let mut panel = Panel::at(50);
+        panel.read_for(Duration::from_secs(1), 12.0, false);
+        assert!(panel.state.lit.on);
+        panel.now += Duration::from_secs(2);
+        panel.dark = true;
+        assert_eq!(panel.dim(), 5);
+        assert!(!panel.state.lit.on);
     }
 }

@@ -18,6 +18,7 @@ from .const import (
     ESPHOME_DOMAIN,
 )
 from .pairing import action_name
+from .voice_fillers import DATA_FILLERS
 
 DIAGNOSTICS_TIMEOUT: Final = 25
 TO_REDACT: Final = {
@@ -77,6 +78,9 @@ async def async_get_config_entry_diagnostics(
                 "data": dict(entry.data),
             },
             "panel": await async_panel_diagnostics(hass, entry),
+            "voice_fillers": fillers.diagnostics(entry)
+            if (fillers := hass.data.get(DATA_FILLERS)) is not None
+            else {},
         },
         TO_REDACT,
     )

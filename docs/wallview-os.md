@@ -249,7 +249,8 @@ The agent writes every setting with a temporary file, `fsync`, rename and `fsync
 |---|---|
 | `/data/wallview/url` | dashboard URL (default `http://homeassistant.local:8123`) |
 | `/data/wallview/cog-args` | extra Cog arguments, e.g. `--ignore-tls-errors` when the URL is an IP address and the certificate is for a domain |
-| `/data/wallview/language` | locale for WebKit and the start screen, e.g. `cs_CZ.UTF-8` (default `en_US.UTF-8`) |
+| `/data/wallview/language` | locale of the panel's language for the kiosk, the on-panel UI and WebKit, e.g. `cs_CZ.UTF-8` (default `en_US.UTF-8`); written by the agent, see [Choosing the language](panel-ui.md#choosing-the-language) |
+| `/data/wallview/language-choice` | the Language select: `automatic` (default) or a language code |
 | `/data/wallview/wpa_supplicant.conf` | Wi-Fi network written by Improv (SSID in hex, PSK as hash) |
 | `/data/wallview/bluetooth-proxy` | `on` when the ESPHome Bluetooth proxy is on, see [Home Assistant integration](home-assistant.md#bluetooth-proxy) |
 | `/data/wallview/presence` | `sensitivity=<1–100>` of the Presence binary sensor, see [Home Assistant integration](home-assistant.md#presence) |

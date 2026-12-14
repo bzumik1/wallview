@@ -22,8 +22,8 @@ DROPPED_CLIENT = "ui: Resource temporarily unavailable"
 STORAGE_READY = "/run/wallview/storage-ready"
 MUTE_FILE = "/data/wallview/microphone-mute"
 VOICE_FILE = "/data/wallview/voice"
-DISPLAY_FACTS = {"on", "dark_room", "brightness", "auto", "auto_level", "adjustment", "minimum", "maximum", "curve"}
-VOICE_FACTS = {"streaming", "mode", "wake_word_mode", "muted", "status", "volume", "media_muted"}
+DISPLAY_FACTS = {"on", "dark_room", "brightness", "auto", "auto_level", "adjustment", "minimum", "maximum", "curve", "reduce_motion"}
+VOICE_FACTS = {"mode", "wake_word_mode", "muted", "status", "volume", "media_muted"}
 WAKE_WORD_IN_HA = "Wake word in Home Assistant"
 results = []
 
@@ -104,14 +104,19 @@ class Ui:
         return ui
 
     async def next(self, timeout):
-        line = await asyncio.wait_for(self.reader.readline(), timeout)
-        if not line:
-            raise EOFError
+        deadline = time.monotonic() + timeout
+        while True:
+            line = await asyncio.wait_for(self.reader.readline(), max(deadline - time.monotonic(), 0))
+            if not line:
+                raise EOFError
+            state = json.loads(line)
+            if state["type"] == "state":
+                break
         now = time.monotonic()
         if self.received is not None:
             self.gaps.append(now - self.received)
         self.received = now
-        self.state = json.loads(line)
+        self.state = state
         return self.state
 
     async def until(self, condition, timeout=4.0):
@@ -464,6 +469,15 @@ async def microphone_mute(panel, home_assistant, api):
     await until("the mute from Home Assistant closes the microphone", lambda: not live_recorders(), 2)
 
 
+async def reduce_motion(panel, home_assistant):
+    check("Reduce motion starts off", panel.state["display"]["reduce_motion"] is False and home_assistant.value("reduce_motion") is False, panel.state["display"])
+    home_assistant.switch("reduce_motion", True)
+    state = await panel.until(lambda state: state["display"]["reduce_motion"] is True, 2)
+    check("Reduce motion from Home Assistant reaches the panel at once", state is not None, panel.state["display"])
+    await home_assistant.until("the switch shows on", lambda: home_assistant.value("reduce_motion") is True)
+    check("it is stored", "reduce-motion=on" in (read(VOICE_FILE) or "").splitlines(), read(VOICE_FILE))
+
+
 async def run():
     key = await provision()
     write(f"{STUBS}/key", key)
@@ -479,6 +493,7 @@ async def run():
     await screens_and_switch(panel, home_assistant)
     await mute_during_listen(panel, home_assistant, api)
     await microphone_mute(panel, home_assistant, api)
+    await reduce_motion(panel, home_assistant)
     panel.close()
     await api.disconnect()
 
@@ -489,8 +504,10 @@ async def restarted():
     await home_assistant.until("the mute is back after a restart", lambda: home_assistant.value("microphone_mute") is True)
     check("the mode is kept over the restart", home_assistant.value("voice_assistant") == WAKE_WORD_IN_HA, home_assistant.value("voice_assistant"))
     await never("a muted panel opens no microphone after a restart", lambda: recorders_started() != started, 4)
+    await home_assistant.until("Reduce motion is back after a restart", lambda: home_assistant.value("reduce_motion") is True)
     panel = await Ui.open()
     check("the panel sees the mute after a restart", panel.state["voice"]["muted"] is True, panel.state["voice"])
+    check("and Reduce motion", panel.state["display"]["reduce_motion"] is True, panel.state["display"])
     panel.screen("control-centre")
     panel.set("microphone_mute", False)
     await until("unmuting from the panel opens the microphone", lambda: live_recorders(), 5)

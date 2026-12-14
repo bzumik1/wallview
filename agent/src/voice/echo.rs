@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, ChildStderr};
+use std::io::Read;
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 
 use super::aec::{low_pass, Canceller, Preset, BLOCK};
 use crate::media::Biquad;
@@ -120,17 +120,6 @@ pub fn read_reference(mut stdout: impl Read, mut conditioner: ReferenceCondition
     loopback.lock().unwrap().ended = true;
 }
 
-pub fn watch_overruns(stderr: ChildStderr, name: &'static str, overrun: Arc<AtomicBool>) -> std::io::Result<JoinHandle<()>> {
-    thread::Builder::new().name(name.into()).spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            eprintln!("{line}");
-            if line.contains("overrun") {
-                overrun.store(true, Ordering::SeqCst);
-            }
-        }
-    })
-}
-
 pub struct Reference {
     pub child: Child,
     pub threads: Vec<JoinHandle<()>>,
@@ -174,6 +163,10 @@ impl EchoPath {
             last_change: None,
             linear: None,
         }
+    }
+
+    pub fn held_samples(&self) -> usize {
+        self.microphone.len() + if self.holding { BLOCK } else { 0 }
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Echo {

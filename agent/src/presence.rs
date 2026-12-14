@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -198,7 +198,7 @@ impl Presence {
     }
 
     pub fn near(&self) -> Option<bool> {
-        self.shared.state.lock().unwrap().near
+        self.shared.state.lock().unwrap_or_else(PoisonError::into_inner).near
     }
 
     pub fn set_sensitivity(&self, sensitivity: u32) {

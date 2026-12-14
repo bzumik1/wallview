@@ -173,6 +173,10 @@ Animation (chosen 2026-11-27, "breathing"): the logo stands still while a blurre
 
 ![Boot screen](boot-screen.png)
 
+## Voice assistant screen
+
+Two glowing capsule eyes, cyan to violet, that appear over the dashboard while someone talks to the assistant: [`voice-assistant-screen.md`](voice-assistant-screen.md), prototype in [`panel-ui/voice-assistant.html`](panel-ui/voice-assistant.html).
+
 ## Design kit
 
 The first visual direction (2026-11), kept for its mood: components, cards and example screens. Its type scale and some colours are for a larger dashboard and are superseded by the tokens above.

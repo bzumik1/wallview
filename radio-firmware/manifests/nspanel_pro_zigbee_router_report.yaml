@@ -1,0 +1,49 @@
+name: WallView NSPanel Pro Zigbee Router Guard Report
+device: EFR32MG21A020F768IM32
+base_project: src/zigbee_router
+filename: "{manifest_name}_{sdk_version}"
+sdk: "simplicity_sdk:2026.6.1"
+toolchain: "14.2.1.20241119"
+
+gbl:
+  fw_type: zigbee_router_guard_report
+  baudrate: 115200
+
+sdk_extension:
+- id: wallview_router_guard
+  vendor: wallview
+  version: 1.0.0
+
+remove_components:
+- id: router_eui64_unique
+  vendor: nabucasa
+  package: router_eui64_unique
+
+add_components:
+- id: simple_led
+  instance: [pa3]
+- id: wallview_router_guard
+  vendor: wallview
+  package: wallview_router_guard
+
+c_defines:
+  WALLVIEW_ROUTER_GUARD_REPORT_ONLY:
+    type: c_flag
+    value: 1
+
+  SL_IOSTREAM_USART_VCOM_BAUDRATE: 115200
+  SL_IOSTREAM_USART_VCOM_PERIPHERAL: USART0
+  SL_IOSTREAM_USART_VCOM_PERIPHERAL_NO: 0
+  SL_IOSTREAM_USART_VCOM_FLOW_CONTROL_TYPE: usartHwFlowControlCtsAndRts
+  SL_IOSTREAM_USART_VCOM_TX_PORT: SL_GPIO_PORT_D
+  SL_IOSTREAM_USART_VCOM_TX_PIN:  1
+  SL_IOSTREAM_USART_VCOM_RX_PORT: SL_GPIO_PORT_D
+  SL_IOSTREAM_USART_VCOM_RX_PIN:  0
+  SL_IOSTREAM_USART_VCOM_CTS_PORT: SL_GPIO_PORT_C
+  SL_IOSTREAM_USART_VCOM_CTS_PIN:  3
+  SL_IOSTREAM_USART_VCOM_RTS_PORT: SL_GPIO_PORT_C
+  SL_IOSTREAM_USART_VCOM_RTS_PIN:  4
+
+  SL_SIMPLE_LED_PA3_PORT: SL_GPIO_PORT_A
+  SL_SIMPLE_LED_PA3_PIN: 3
+  SL_SIMPLE_LED_PA3_POLARITY: SL_SIMPLE_LED_POLARITY_ACTIVE_LOW

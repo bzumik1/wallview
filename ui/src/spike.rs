@@ -30,7 +30,7 @@ fn record(events: &[Event], who: &str) {
             Event::Frame => log(format_args!("{who} frame")),
             Event::Presented(at) => log(format_args!("{who} presented {at}")),
             Event::Discarded => log(format_args!("{who} discarded")),
-            Event::Released => {}
+            Event::Released | Event::Callback(_) | Event::Feedback { .. } => {}
             Event::Touch(Contact::Down { x, y, .. }) => log(format_args!("{who} touch-down {x:.0} {y:.0}")),
             Event::Touch(Contact::Up { .. }) => log(format_args!("{who} touch-up")),
             Event::Touch(_) => {}

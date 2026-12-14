@@ -207,6 +207,14 @@ impl Detector {
         &self.words
     }
 
+    pub fn set_cutoffs(&mut self, cutoff: impl Fn(&str) -> Option<u8>) {
+        for word in &mut self.words {
+            if let Some(cutoff) = cutoff(&word.id) {
+                word.set_cutoff(cutoff);
+            }
+        }
+    }
+
     pub fn take_highest(&mut self) -> Vec<f32> {
         self.words.iter_mut().map(|word| f32::from(std::mem::take(&mut word.smoother.highest)) / 255.0).collect()
     }

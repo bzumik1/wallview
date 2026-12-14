@@ -334,7 +334,7 @@ impl Frame {
     }
 }
 
-fn rounded_rect_path(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<tiny_skia::Path> {
+pub(crate) fn rounded_rect_path(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<tiny_skia::Path> {
     let radius = radius.min(width / 2.0).min(height / 2.0);
     let handle = radius * 0.447_715;
     let mut builder = PathBuilder::new();

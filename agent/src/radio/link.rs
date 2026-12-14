@@ -94,6 +94,10 @@ impl Serial {
         Ok(Serial { file: open_raw(&serial_path(), false)? })
     }
 
+    pub fn from_file(file: File) -> Serial {
+        Serial { file }
+    }
+
     pub fn file(&self) -> &File {
         &self.file
     }

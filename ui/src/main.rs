@@ -1,18 +1,26 @@
 mod facts;
 #[cfg(any(target_os = "linux", test))]
 mod fade;
+#[cfg(any(target_os = "linux", test))]
+mod indicator;
+mod motion;
 mod paint;
 mod screen;
 mod screens;
+mod sequence;
 #[cfg(target_os = "linux")]
 mod service;
 #[cfg(target_os = "linux")]
 mod spike;
+mod stage;
 mod strings;
 mod svgpath;
 mod text;
 #[cfg(any(target_os = "linux", test))]
 mod touch;
+mod voice;
+mod voice_render;
+mod voice_screen;
 #[cfg(target_os = "linux")]
 mod wayland;
 
@@ -28,8 +36,11 @@ use screen::{Screen, Situation};
 use screens::{Kind, LocalTime, View};
 use strings::Language;
 use text::Fonts;
+use voice::Overlay;
 
 const USAGE: &str = "usage: wallview-ui render <fonts> <output directory>
+       wallview-ui frames <fonts> <output directory> [interval ms]
+       wallview-ui bench <fonts>
        wallview-ui follow <fonts> <socket> <png> [en|cs]
        wallview-ui run <fonts> <socket> <heartbeat> [en|cs]
        wallview-ui spike-ui <fonts> <uid|-> <cycles> <shown ms> <hidden ms>
@@ -40,11 +51,13 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let result = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["render", fonts, output] => render_all(Path::new(fonts), Path::new(output)),
-        ["follow", fonts, socket, png] => follow(Path::new(fonts), Path::new(socket), Path::new(png), Language::English),
-        ["follow", fonts, socket, png, code] => match Language::from_code(code) {
-            Some(language) => follow(Path::new(fonts), Path::new(socket), Path::new(png), language),
-            None => Err(format!("unknown language {code}")),
-        },
+        ["frames", fonts, output] => sequence::frames(Path::new(fonts), Path::new(output), None),
+        ["frames", fonts, output, interval] => {
+            number(interval).and_then(|interval| sequence::frames(Path::new(fonts), Path::new(output), Some(interval)))
+        }
+        ["bench", fonts] => sequence::bench(Path::new(fonts)),
+        ["follow", fonts, socket, png] => follow(Path::new(fonts), Path::new(socket), Path::new(png), Language::ENGLISH),
+        ["follow", fonts, socket, png, code] => follow(Path::new(fonts), Path::new(socket), Path::new(png), chosen_language(code)),
         #[cfg(target_os = "linux")]
         ["run", fonts, socket, heartbeat] => run(fonts, socket, heartbeat, "en"),
         #[cfg(target_os = "linux")]
@@ -66,7 +79,13 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(target_os = "linux")]
+fn chosen_language(code: &str) -> Language {
+    Language::from_code(code).unwrap_or_else(|| {
+        eprintln!("wallview-ui: no strings for language {code}, English instead");
+        Language::ENGLISH
+    })
+}
+
 fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
     text.parse().map_err(|_| format!("not a number: {text}"))
 }
@@ -81,7 +100,7 @@ fn optional_uid(uid: &str) -> Result<Option<u32>, String> {
 
 #[cfg(target_os = "linux")]
 fn run(fonts: &str, socket: &str, heartbeat: &str, code: &str) -> Result<(), String> {
-    let language = Language::from_code(code).ok_or_else(|| format!("unknown language {code}"))?;
+    let language = chosen_language(code);
     service::run(service::Options { fonts: fonts.into(), socket: socket.into(), heartbeat: heartbeat.into(), language })
 }
 
@@ -89,7 +108,8 @@ fn run(fonts: &str, socket: &str, heartbeat: &str, code: &str) -> Result<(), Str
 fn spike_ui(fonts: &Path, uid: &str, cycles: &str, shown: &str, hidden: &str) -> Result<(), String> {
     let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
     let (name, kind, facts, time) = fixtures().swap_remove(7);
-    let view = View { kind, facts: &facts, strings: Language::English.strings(), time };
+    let overlay = Overlay::NONE;
+    let view = View { kind, facts: &facts, strings: Language::ENGLISH.strings(), time, overlay: &overlay };
     eprintln!("wallview-ui: spike shows {name}");
     let (pixmap, ..) = draw(&fonts, &view);
     spike::ui(&pixmap, optional_uid(uid)?, number(cycles)?, Duration::from_millis(number(shown)?), Duration::from_millis(number(hidden)?))
@@ -121,6 +141,7 @@ fn sample() -> Facts {
     Facts {
         name: "WallView A1B2".into(),
         version: "2026.12.1".into(),
+        language: None,
         wifi_configured: true,
         wifi_connected: true,
         ssid: Some("HomeNet".into()),
@@ -329,11 +350,14 @@ fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
     let fonts = Fonts::load(fonts).map_err(|error| format!("fonts: {error}"))?;
     let mut problems = Vec::new();
     let mut unused: Vec<&str> = LONG_VALUE_FIXTURES.to_vec();
-    for language in Language::ALL {
+    for language in Language::all() {
         let directory = output.join(language.code());
         std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
-        for (name, kind, facts, time) in fixtures() {
-            let view = View { kind, facts: &facts, strings: language.strings(), time };
+        let voice =
+            voice_screen::fixtures(language.code()).into_iter().map(|(name, kind, overlay, time)| (name, kind, sample(), time, overlay));
+        let others = fixtures().into_iter().map(|(name, kind, facts, time)| (name, kind, facts, time, Overlay::NONE));
+        for (name, kind, facts, time, overlay) in others.chain(voice) {
+            let view = View { kind, facts: &facts, strings: language.strings(), time, overlay: &overlay };
             let (pixmap, clipped, shortened) = draw(&fonts, &view);
             save(&pixmap, &directory.join(format!("{name}.png")))?;
             let at = |text: String, kind: &str| format!("{}/{name}: {kind}: {text}", language.code());
@@ -383,6 +407,7 @@ fn kind(screen: Screen, situation: &Situation) -> Option<Kind> {
         Screen::Info => Some(Kind::Info),
         Screen::SignedOut => Some(Kind::SignedOut { help: situation.signed_out_help }),
         Screen::DashboardProblem => Some(Kind::DashboardProblem),
+        Screen::Voice => Some(Kind::Voice),
         _ => None,
     }
 }
@@ -458,7 +483,7 @@ fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result
         }
         match surface {
             Surface::Frame(kind) => {
-                let view = View { kind, facts: current, strings: language.strings(), time };
+                let view = View { kind, facts: current, strings: current.language(language).strings(), time, overlay: &Overlay::NONE };
                 save(&draw(&fonts, &view).0, png)?;
             }
             Surface::Black => save(&black(), png)?,

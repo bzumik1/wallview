@@ -1,0 +1,7 @@
+regenerate_voice_fillers:
+  fields:
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: esphome

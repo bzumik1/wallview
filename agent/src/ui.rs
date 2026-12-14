@@ -21,6 +21,7 @@ use crate::esphome::{self, KeyStore};
 use crate::push;
 use crate::screensaver::Sleep;
 use crate::storage;
+use crate::voice::commands::{Command, Input};
 use crate::voice::Mode;
 use crate::wifi;
 
@@ -34,6 +35,7 @@ const POLL_MS: i32 = 1000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_CLIENTS: usize = 4;
+const MAX_QUEUED: usize = 64;
 const MAX_LINE: usize = 64 * 1024;
 const MAX_LINES_PER_SECOND: u32 = 60;
 const MAX_ORIGIN: usize = 255;
@@ -84,32 +86,103 @@ impl Wake {
     }
 }
 
+struct Queued {
+    line: String,
+    level: bool,
+}
+
+#[derive(Default)]
+struct Queue(Mutex<VecDeque<Queued>>);
+
+impl Queue {
+    fn push(&self, line: String, level: bool) {
+        let mut queued = self.0.lock().unwrap();
+        if queued.len() >= MAX_QUEUED {
+            match queued.iter().position(|queued| queued.level) {
+                Some(oldest) => {
+                    queued.remove(oldest);
+                }
+                None if level => return,
+                None => {
+                    queued.pop_front();
+                }
+            }
+        }
+        queued.push_back(Queued { line, level });
+    }
+
+    fn take(&self) -> Vec<String> {
+        self.0.lock().unwrap().drain(..).map(|queued| queued.line).collect()
+    }
+}
+
+struct Mailbox {
+    wake: Wake,
+    queue: Queue,
+}
+
+impl Mailbox {
+    fn new() -> io::Result<Mailbox> {
+        Ok(Mailbox { wake: Wake::new()?, queue: Queue::default() })
+    }
+}
+
 struct Client {
     id: u64,
+    ui: bool,
     stream: UnixStream,
-    wake: Arc<Wake>,
+    mailbox: Arc<Mailbox>,
 }
 
 type Clients = Arc<Mutex<VecDeque<Client>>>;
 
-fn publish(latest: &Latest, clients: &Clients, line: String) {
-    if latest.publish(line) {
-        for client in clients.lock().unwrap().iter() {
-            client.wake.signal();
+#[derive(Default)]
+struct Hub {
+    state: Latest,
+    voice: Latest,
+    clients: Clients,
+}
+
+#[derive(Clone, Default)]
+pub struct Link(Arc<Hub>);
+
+impl Link {
+    fn publish_state(&self, line: String) {
+        if self.0.state.publish(line) {
+            self.signal_all();
+        }
+    }
+
+    pub fn publish_voice(&self, line: String) {
+        if self.0.voice.publish(line) {
+            self.signal_all();
+        }
+    }
+
+    pub fn push_event(&self, line: String, level: bool) {
+        for client in self.0.clients.lock().unwrap().iter() {
+            client.mailbox.queue.push(line.clone(), level);
+            client.mailbox.wake.signal();
+        }
+    }
+
+    fn signal_all(&self) {
+        for client in self.0.clients.lock().unwrap().iter() {
+            client.mailbox.wake.signal();
         }
     }
 }
 
-fn publisher(device: Device, keys: KeyStore, latest: Arc<Latest>, clients: Clients) {
+fn publisher(device: Device, keys: KeyStore, link: Link) {
     let mut heat = Heat::default();
     let mut watch = wifi::Watch::start();
     let mut general: Option<(Instant, Value)> = None;
     let mut seen = push::current();
     loop {
         let now = Instant::now();
-        if clients.lock().unwrap().is_empty() {
+        if link.0.clients.lock().unwrap().is_empty() {
             general = None;
-            latest.publish(String::new());
+            link.0.state.publish(String::new());
             seen = push::wait(seen, now + TICK);
             continue;
         }
@@ -121,9 +194,9 @@ fn publisher(device: Device, keys: KeyStore, latest: Arc<Latest>, clients: Clien
             continue;
         };
         let mut line = general_state.clone();
-        line["display"] = display(device.backlight_on(), device.screensaver.sleep(), device.dark_room.get(), device.brightness_control.facts(&device.backlight()));
+        line["display"] = display(device.backlight_on(), device.screensaver.sleep(), device.dark_room.get(), device.voice.reduce_motion(), device.brightness_control.facts(&device.backlight()));
         line["voice"] = voice(&device);
-        publish(&latest, &clients, line.to_string());
+        link.publish_state(line.to_string());
         let published_at = Instant::now();
         let current = push::wait(seen, *built_at + TICK);
         if current != seen {
@@ -141,15 +214,16 @@ pub fn run(device: Device, keys: KeyStore) {
             return;
         }
     };
-    let latest = Arc::new(Latest::default());
-    let clients: Clients = Arc::default();
+    let link = Link::default();
+    device.voice.attach(link.clone());
+    let voice = device.voice.clone();
     let (events, received) = mpsc::channel();
     let (centre_device, centre_keys) = (device.clone(), keys.clone());
-    let (published, watched) = (latest.clone(), clients.clone());
+    let published = link.clone();
     let started = thread::Builder::new()
         .name("ui-settings".into())
         .spawn(move || control_centre::run(centre_device, centre_keys, received))
-        .and_then(|_| thread::Builder::new().name("ui-state".into()).spawn(move || publisher(device, keys, published, watched)));
+        .and_then(|_| thread::Builder::new().name("ui-state".into()).spawn(move || publisher(device, keys, published)));
     if let Err(error) = started {
         crate::log_warning!("ui: cannot start a thread: {error}");
         return;
@@ -164,8 +238,9 @@ pub fn run(device: Device, keys: KeyStore) {
                 continue;
             }
         };
-        match peer_uid(&stream) {
-            Ok(uid) if allowed(uid, ui_user().map(|(uid, _)| uid)) => {}
+        let ui_uid = ui_user().map(|(uid, _)| uid);
+        let uid = match peer_uid(&stream) {
+            Ok(uid) if allowed(uid, ui_uid) => uid,
             Ok(uid) => {
                 crate::log_notice!("ui: refused uid {uid}");
                 continue;
@@ -174,48 +249,79 @@ pub fn run(device: Device, keys: KeyStore) {
                 crate::log_notice!("ui: peer credentials: {error}");
                 continue;
             }
-        }
+        };
+        let ui = is_ui(uid, ui_uid);
         next_id += 1;
         let id = next_id;
-        let Some(wake) = register(&clients, id, &stream) else {
+        let Some(mailbox) = register(&link.0.clients, id, ui, &stream) else {
             continue;
         };
-        let (latest, clients_for_thread, events) = (latest.clone(), clients.clone(), events.clone());
+        let (link_for_thread, events, voice) = (link.clone(), events.clone(), voice.clone());
         let spawned = thread::Builder::new().name("ui-client".into()).spawn(move || {
-            if let Err(error) = serve(&stream, &latest, &wake, |message| {
-                let _ = events.send(Event::Message(id, message));
-            }) {
+            let served = serve(&stream, &link_for_thread, &mailbox, |message| {
+                if is_voice_message(&message) {
+                    if let Some(input) = voice_input(&message, id, ui) {
+                        voice.command(input);
+                    }
+                } else {
+                    if let Some(input) = ui.then(|| Command::screen(&message)).flatten().map(|command| Input::Command(id, command)) {
+                        voice.command(input);
+                    }
+                    let _ = events.send(Event::Message(id, message));
+                }
+            });
+            if let Err(error) = served {
                 crate::log_notice!("ui: {error}");
             }
-            unregister(&clients_for_thread, id);
+            unregister(&link_for_thread.0.clients, id);
+            if ui {
+                voice.command(Input::Closed(id));
+            }
             let _ = events.send(Event::Left(id));
         });
         if let Err(error) = spawned {
             crate::log_warning!("ui: cannot start a client thread: {error}");
-            unregister(&clients, id);
+            unregister(&link.0.clients, id);
         }
     }
 }
 
-fn register(clients: &Clients, id: u64, stream: &UnixStream) -> Option<Arc<Wake>> {
+fn is_ui(uid: u32, ui_uid: Option<u32>) -> bool {
+    Some(uid) == ui_uid
+}
+
+fn is_voice_message(message: &Value) -> bool {
+    message.get("type").and_then(Value::as_str).is_some_and(|kind| kind.starts_with("voice_"))
+}
+
+fn voice_input(message: &Value, connection: u64, ui: bool) -> Option<Input> {
+    ui.then(|| Command::parse(message)).flatten().map(|command| Input::Command(connection, command))
+}
+
+fn eviction(mut ui_clients: impl Iterator<Item = bool>, newcomer_ui: bool) -> Option<usize> {
+    ui_clients.position(|ui| !ui).or(newcomer_ui.then_some(0))
+}
+
+fn register(clients: &Clients, id: u64, ui: bool, stream: &UnixStream) -> Option<Arc<Mailbox>> {
     let stream = stream.try_clone().ok()?;
-    let wake = match Wake::new() {
-        Ok(wake) => Arc::new(wake),
+    let mailbox = match Mailbox::new() {
+        Ok(mailbox) => Arc::new(mailbox),
         Err(error) => {
-            crate::log_warning!("ui: cannot make a wake: {error}");
+            crate::log_warning!("ui: cannot make a mailbox: {error}");
             return None;
         }
     };
     let mut clients = clients.lock().unwrap();
     while clients.len() >= MAX_CLIENTS {
-        if let Some(oldest) = clients.pop_front() {
-            let _ = oldest.stream.shutdown(std::net::Shutdown::Both);
+        let index = eviction(clients.iter().map(|client| client.ui), ui)?;
+        if let Some(dropped) = clients.remove(index) {
+            let _ = dropped.stream.shutdown(std::net::Shutdown::Both);
         }
     }
-    clients.push_back(Client { id, stream, wake: wake.clone() });
+    clients.push_back(Client { id, ui, stream, mailbox: mailbox.clone() });
     drop(clients);
     push::notify();
-    Some(wake)
+    Some(mailbox)
 }
 
 fn unregister(clients: &Clients, id: u64) {
@@ -305,23 +411,39 @@ fn allowed(uid: u32, ui_uid: Option<u32>) -> bool {
     uid == 0 || Some(uid) == ui_uid
 }
 
-fn serve(stream: &UnixStream, latest: &Latest, wake: &Wake, mut received: impl FnMut(Value)) -> io::Result<()> {
+fn serve(stream: &UnixStream, link: &Link, mailbox: &Mailbox, mut received: impl FnMut(Value)) -> io::Result<()> {
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut writer = stream;
     let mut reader = stream;
     let mut incoming = Incoming::default();
-    let mut sent = None;
+    let mut sent_state = None;
+    let mut sent_voice = None;
     let mut buffer = [0u8; 8192];
     loop {
-        let (version, line) = latest.get();
-        if sent != Some(version) && !line.is_empty() {
-            writer.write_all(line.as_bytes())?;
-            writer.write_all(b"\n")?;
-            sent = Some(version);
+        let mut lines = String::new();
+        let (version, line) = link.0.state.get();
+        if sent_state != Some(version) && !line.is_empty() {
+            lines.push_str(&line);
+            lines.push('\n');
+            sent_state = Some(version);
+        }
+        let events = if sent_state.is_some() { mailbox.queue.take() } else { Vec::new() };
+        let (version, line) = link.0.voice.get();
+        if sent_state.is_some() && sent_voice != Some(version) && !line.is_empty() {
+            lines.push_str(&line);
+            lines.push('\n');
+            sent_voice = Some(version);
+        }
+        for line in events {
+            lines.push_str(&line);
+            lines.push('\n');
+        }
+        if !lines.is_empty() {
+            writer.write_all(lines.as_bytes())?;
         }
         let mut polls = [
             libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN | libc::POLLRDHUP, revents: 0 },
-            libc::pollfd { fd: wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: mailbox.wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
         let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, POLL_MS) };
         if ready < 0 {
@@ -332,7 +454,7 @@ fn serve(stream: &UnixStream, latest: &Latest, wake: &Wake, mut received: impl F
             return Err(error);
         }
         if polls[1].revents & libc::POLLIN != 0 {
-            wake.clear();
+            mailbox.wake.clear();
         }
         let socket = polls[0].revents;
         if socket & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
@@ -417,7 +539,7 @@ pub(crate) fn origin(url: &str) -> Option<String> {
     (!host.is_empty() && origin.len() <= MAX_ORIGIN).then_some(origin)
 }
 
-fn display(on: bool, sleep: Sleep, dark_room: Option<bool>, facts: Facts) -> Value {
+fn display(on: bool, sleep: Sleep, dark_room: Option<bool>, reduce_motion: bool, facts: Facts) -> Value {
     json!({
         "on": on,
         "sleep": sleep.key(),
@@ -429,13 +551,13 @@ fn display(on: bool, sleep: Sleep, dark_room: Option<bool>, facts: Facts) -> Val
         "minimum": facts.minimum,
         "maximum": facts.maximum,
         "curve": facts.curve.key(),
+        "reduce_motion": reduce_motion,
     })
 }
 
 fn voice(device: &Device) -> Value {
     let voice = &device.voice;
     json!({
-        "streaming": voice.streaming(),
         "mode": voice.mode().key(),
         "wake_word_mode": voice.wake_word_mode().map(Mode::key),
         "muted": voice.muted(),
@@ -459,6 +581,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
             "name": device.name,
             "node": device.node_name(),
             "version": crate::os_release::version_or_unknown(),
+            "language": device.language.code(),
         },
         "wifi": {
             "configured": wifi::configured(),
@@ -508,6 +631,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voice::Voice;
 
     const PASSWD_TEXT: &str = "root:x:0:0:root:/root:/bin/sh\nkiosk:x:1100:1100::/home/kiosk:/bin/false\ncompositor:x:1102:1101::/nonexistent:/bin/false\nwallview-ui:x:1104:1104::/nonexistent:/bin/false\n";
 
@@ -579,56 +703,72 @@ mod tests {
 
     #[test]
     fn sends_the_dark_room_as_true_false_or_null() {
-        assert_eq!(display(true, Sleep::None, Some(true), FACTS)["dark_room"], json!(true));
-        assert_eq!(display(true, Sleep::None, Some(false), FACTS)["dark_room"], json!(false));
-        assert_eq!(display(false, Sleep::Off, None, FACTS)["dark_room"], Value::Null);
+        assert_eq!(display(true, Sleep::None, Some(true), false, FACTS)["dark_room"], json!(true));
+        assert_eq!(display(true, Sleep::None, Some(false), false, FACTS)["dark_room"], json!(false));
+        assert_eq!(display(false, Sleep::Off, None, false, FACTS)["dark_room"], Value::Null);
     }
 
     #[test]
     fn sends_the_brightness_facts_the_control_centre_needs() {
         assert_eq!(
-            display(true, Sleep::None, None, FACTS).to_string(),
-            r#"{"adjustment":"up","auto":true,"auto_level":35,"brightness":42,"curve":"perceptual","dark_room":null,"maximum":70,"minimum":10,"on":true,"sleep":"none"}"#
+            display(true, Sleep::None, None, false, FACTS).to_string(),
+            r#"{"adjustment":"up","auto":true,"auto_level":35,"brightness":42,"curve":"perceptual","dark_room":null,"maximum":70,"minimum":10,"on":true,"reduce_motion":false,"sleep":"none"}"#
         );
         let before_a_reading = Facts { auto_level: None, adjustment: crate::brightness::Adjustment::None, curve: crate::brightness::Curve::Linear, ..FACTS };
         assert_eq!(
-            display(true, Sleep::Clock, Some(false), before_a_reading).to_string(),
-            r#"{"adjustment":"none","auto":true,"auto_level":null,"brightness":42,"curve":"linear","dark_room":false,"maximum":70,"minimum":10,"on":true,"sleep":"clock"}"#
+            display(true, Sleep::Clock, Some(false), true, before_a_reading).to_string(),
+            r#"{"adjustment":"none","auto":true,"auto_level":null,"brightness":42,"curve":"linear","dark_room":false,"maximum":70,"minimum":10,"on":true,"reduce_motion":true,"sleep":"clock"}"#
         );
     }
 
     #[test]
     fn sends_every_sleep_state() {
         for sleep in [Sleep::None, Sleep::Clock, Sleep::Black, Sleep::Off] {
-            assert_eq!(display(sleep != Sleep::Black && sleep != Sleep::Off, sleep, None, FACTS)["sleep"], json!(sleep.key()));
+            assert_eq!(display(sleep != Sleep::Black && sleep != Sleep::Off, sleep, None, false, FACTS)["sleep"], json!(sleep.key()));
+        }
+    }
+
+    struct Connected {
+        client: UnixStream,
+        reader: std::io::BufReader<UnixStream>,
+        messages: mpsc::Receiver<Value>,
+        worker: thread::JoinHandle<io::Result<()>>,
+    }
+
+    fn connect(link: &Link, id: u64, ui: bool) -> Connected {
+        let (server, client) = UnixStream::pair().unwrap();
+        let mailbox = register(&link.0.clients, id, ui, &server).unwrap();
+        let (sent, messages) = mpsc::channel();
+        let worker = {
+            let link = link.clone();
+            thread::spawn(move || serve(&server, &link, &mailbox, |message| sent.send(message).unwrap()))
+        };
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let reader = std::io::BufReader::new(client.try_clone().unwrap());
+        Connected { client, reader, messages, worker }
+    }
+
+    impl Connected {
+        fn line(&mut self) -> String {
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut self.reader, &mut line).unwrap();
+            line
         }
     }
 
     #[test]
     fn a_client_gets_each_new_state_at_once_and_its_thread_ends_when_it_leaves() {
-        let (server, client) = UnixStream::pair().unwrap();
-        let latest = Arc::new(Latest::default());
-        let wake = Arc::new(Wake::new().unwrap());
-        let clients: Clients = Arc::default();
-        clients.lock().unwrap().push_back(Client { id: 1, stream: server.try_clone().unwrap(), wake: wake.clone() });
-        latest.publish("{\"type\":\"state\"}".into());
-        let (sent, received) = mpsc::channel();
-        let worker = {
-            let latest = latest.clone();
-            thread::spawn(move || serve(&server, &latest, &wake, |message| sent.send(message).unwrap()))
-        };
-        let mut reader = std::io::BufReader::new(&client);
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
-        assert_eq!(line, "{\"type\":\"state\"}\n");
+        let link = Link::default();
+        link.0.state.publish("{\"type\":\"state\"}".into());
+        let mut connected = connect(&link, 1, false);
+        assert_eq!(connected.line(), "{\"type\":\"state\"}\n");
         let start = Instant::now();
-        publish(&latest, &clients, "{\"type\":\"state\",\"n\":2}".into());
-        line.clear();
-        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
-        assert_eq!(line, "{\"type\":\"state\",\"n\":2}\n");
+        link.publish_state("{\"type\":\"state\",\"n\":2}".into());
+        assert_eq!(connected.line(), "{\"type\":\"state\",\"n\":2}\n");
         assert!(start.elapsed() < Duration::from_millis(500));
-        (&client).write_all(b"{\"type\":\"screen\",\"name\":\"control-centre\"}\n").unwrap();
-        assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap()["name"], "control-centre");
+        (&connected.client).write_all(b"{\"type\":\"screen\",\"name\":\"control-centre\"}\n").unwrap();
+        assert_eq!(connected.messages.recv_timeout(Duration::from_secs(3)).unwrap()["name"], "control-centre");
+        let Connected { reader, client, worker, .. } = connected;
         drop(reader);
         drop(client);
         let start = Instant::now();
@@ -636,6 +776,217 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(3));
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_new_client_gets_the_state_and_then_the_voice_line_and_later_changes_of_either() {
+        let link = Link::default();
+        link.0.state.publish("{\"type\":\"state\"}".into());
+        link.publish_voice("{\"type\":\"voice\",\"phase\":\"idle\"}".into());
+        let mut connected = connect(&link, 1, false);
+        assert_eq!(connected.line(), "{\"type\":\"state\"}\n");
+        assert_eq!(connected.line(), "{\"type\":\"voice\",\"phase\":\"idle\"}\n");
+        link.publish_voice("{\"type\":\"voice\",\"phase\":\"waking\"}".into());
+        assert_eq!(connected.line(), "{\"type\":\"voice\",\"phase\":\"waking\"}\n");
+        link.publish_state("{\"type\":\"state\",\"n\":2}".into());
+        assert_eq!(connected.line(), "{\"type\":\"state\",\"n\":2}\n");
+    }
+
+    #[test]
+    fn the_voice_line_never_comes_before_the_first_state_line() {
+        let link = Link::default();
+        link.publish_voice("{\"type\":\"voice\"}".into());
+        let mut connected = connect(&link, 1, false);
+        thread::sleep(Duration::from_millis(50));
+        link.publish_state("{\"type\":\"state\"}".into());
+        assert_eq!(connected.line(), "{\"type\":\"state\"}\n");
+        assert_eq!(connected.line(), "{\"type\":\"voice\"}\n");
+    }
+
+    fn signalled(mailbox: &Mailbox) -> bool {
+        let mut ready = libc::pollfd { fd: mailbox.wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let signalled = unsafe { libc::poll(&mut ready, 1, 0) } == 1;
+        mailbox.wake.clear();
+        signalled
+    }
+
+    #[test]
+    fn the_voice_line_is_deduplicated_and_signals_every_client_at_once() {
+        let link = Link::default();
+        let (first, _first_peer) = UnixStream::pair().unwrap();
+        let (second, _second_peer) = UnixStream::pair().unwrap();
+        let mailboxes = [register(&link.0.clients, 1, false, &first).unwrap(), register(&link.0.clients, 2, true, &second).unwrap()];
+        assert!(mailboxes.iter().all(|mailbox| !signalled(mailbox)));
+        link.publish_voice("a".into());
+        assert!(mailboxes.iter().all(|mailbox| signalled(mailbox)));
+        link.publish_voice("a".into());
+        assert!(mailboxes.iter().all(|mailbox| !signalled(mailbox)));
+        link.publish_voice("b".into());
+        assert!(mailboxes.iter().all(|mailbox| signalled(mailbox)));
+        link.publish_state("state".into());
+        assert!(mailboxes.iter().all(|mailbox| signalled(mailbox)));
+        link.push_event("event".into(), false);
+        assert!(mailboxes.iter().all(|mailbox| signalled(mailbox)));
+    }
+
+    #[test]
+    fn the_voice_line_reaches_the_socket_within_ten_milliseconds_of_the_first_answer_block_being_written() {
+        use crate::voice::audio::FirstWritten;
+        use crate::voice::facts::Phase;
+        let link = Link::default();
+        let voice = Voice::unmuted();
+        voice.attach(link.clone());
+        link.publish_state("{\"type\":\"state\"}".into());
+        let mut connected = connect(&link, 1, true);
+        assert_eq!(connected.line(), "{\"type\":\"state\"}\n");
+        assert!(connected.line().contains("\"phase\":\"idle\""));
+        let (turns, worker_turns) = mpsc::channel::<Phase>();
+        let worker_voice = voice.clone();
+        let worker = thread::spawn(move || {
+            for phase in worker_turns {
+                worker_voice.update_facts(|facts| facts.phase = phase);
+            }
+        });
+        let mut delays = Vec::new();
+        for round in 0..100 {
+            let phase = if round % 2 == 0 { Phase::Speaking } else { Phase::Idle };
+            let turns = turns.clone();
+            let first = FirstWritten::new(move || turns.send(phase).unwrap());
+            let start = Instant::now();
+            first.set(start);
+            let line = connected.line();
+            delays.push(start.elapsed());
+            assert!(line.contains(&format!("\"phase\":\"{}\"", phase.key())), "{line}");
+        }
+        drop(turns);
+        worker.join().unwrap();
+        delays.sort();
+        eprintln!("first answer block written to the socket: median {:?}, 95th percentile {:?}, slowest {:?}", delays[49], delays[94], delays[99]);
+        assert!(delays[94] <= Duration::from_millis(10), "{:?}", delays[94]);
+        assert!(delays[99] <= Duration::from_millis(50), "{:?}", delays[99]);
+    }
+
+    #[test]
+    fn a_burst_of_audio_trouble_reaches_the_socket_as_a_few_voice_lines_ending_with_the_full_count() {
+        let link = Link::default();
+        let voice = Voice::unmuted();
+        voice.attach(link.clone());
+        link.publish_state("{\"type\":\"state\"}".into());
+        let mut connected = connect(&link, 1, true);
+        assert_eq!(connected.line(), "{\"type\":\"state\"}\n");
+        assert!(connected.line().contains("\"audio_trouble\":0"));
+        let notify = voice.trouble();
+        for _ in 0..200 {
+            notify();
+        }
+        let mut lines = 0;
+        loop {
+            let line = connected.line();
+            lines += 1;
+            if line.contains("\"audio_trouble\":200") {
+                break;
+            }
+            assert!(lines < 10, "{line}");
+        }
+        assert!(lines <= 3, "{lines}");
+        assert_eq!(voice.facts().audio_trouble, 200);
+    }
+
+    #[test]
+    fn events_wait_for_the_first_state_line_and_come_after_the_voice_line_that_has_their_outcome() {
+        let link = Link::default();
+        let voice = Voice::unmuted();
+        voice.attach(link.clone());
+        let mut connected = connect(&link, 1, true);
+        voice.report_outcome(crate::voice::facts::Outcome::ended(9, crate::voice::facts::Finish::Ok));
+        thread::sleep(Duration::from_millis(50));
+        link.publish_state("{\"type\":\"state\"}".into());
+        assert_eq!(connected.line(), "{\"type\":\"state\"}\n");
+        assert!(connected.line().contains("\"result\":\"ok\""));
+        assert!(connected.line().contains("voice_outcome"));
+    }
+
+    #[test]
+    fn events_follow_the_latest_lines_in_order_and_only_reach_clients_connected_when_pushed() {
+        let link = Link::default();
+        link.push_event("{\"type\":\"voice_outcome\",\"n\":0}".into(), false);
+        let mut connected = connect(&link, 1, true);
+        link.push_event("{\"type\":\"voice_outcome\",\"n\":1}".into(), false);
+        link.push_event("{\"type\":\"voice_refused\",\"n\":2}".into(), false);
+        link.publish_state("{\"type\":\"state\"}".into());
+        assert_eq!(connected.line(), "{\"type\":\"state\"}\n");
+        assert_eq!(connected.line(), "{\"type\":\"voice_outcome\",\"n\":1}\n");
+        assert_eq!(connected.line(), "{\"type\":\"voice_refused\",\"n\":2}\n");
+    }
+
+    #[test]
+    fn a_full_queue_drops_its_oldest_level_and_never_an_outcome() {
+        let queue = Queue::default();
+        queue.push("outcome-0".into(), false);
+        for index in 0..MAX_QUEUED - 1 {
+            queue.push(format!("level-{index}"), true);
+        }
+        queue.push("outcome-1".into(), false);
+        queue.push("level-new".into(), true);
+        let taken = queue.take();
+        assert_eq!(taken.len(), MAX_QUEUED);
+        assert_eq!(taken[0], "outcome-0");
+        assert!(!taken.contains(&"level-0".to_string()) && !taken.contains(&"level-1".to_string()));
+        assert!(taken.contains(&"level-2".to_string()));
+        assert_eq!(taken[MAX_QUEUED - 2], "outcome-1");
+        assert_eq!(taken[MAX_QUEUED - 1], "level-new");
+        assert!(queue.take().is_empty());
+    }
+
+    #[test]
+    fn a_queue_without_levels_stays_bounded_and_drops_the_new_level_or_the_oldest_event() {
+        let queue = Queue::default();
+        for index in 0..MAX_QUEUED {
+            queue.push(format!("outcome-{index}"), false);
+        }
+        queue.push("level".into(), true);
+        assert_eq!(queue.take().len(), MAX_QUEUED);
+        for index in 0..MAX_QUEUED + 1 {
+            queue.push(format!("outcome-{index}"), false);
+        }
+        let taken = queue.take();
+        assert_eq!((taken.len(), taken[0].as_str(), taken[MAX_QUEUED - 1].as_str()), (MAX_QUEUED, "outcome-1", "outcome-64"));
+    }
+
+    #[test]
+    fn only_the_ui_user_may_send_voice_commands() {
+        let levels = json!({"type": "voice_levels", "on": true});
+        assert!(is_ui(1104, Some(1104)));
+        assert!(!is_ui(0, Some(1104)));
+        assert!(!is_ui(1104, None));
+        assert!(!is_ui(0, None));
+        assert_eq!(voice_input(&levels, 7, is_ui(1104, Some(1104))), Some(Input::Command(7, Command::Levels(true))));
+        assert_eq!(voice_input(&levels, 7, is_ui(0, Some(1104))), None);
+        assert_eq!(voice_input(&json!({"type": "voice_levels"}), 7, true), None);
+        assert!(is_voice_message(&levels));
+        assert!(!is_voice_message(&json!({"type": "screen"})));
+        assert!(!is_voice_message(&json!({"type": 4})));
+    }
+
+    #[test]
+    fn a_fifth_client_replaces_the_oldest_that_is_not_the_ui_and_never_a_ui_for_a_plain_one() {
+        assert_eq!(eviction([false, false, false, false].into_iter(), false), Some(0));
+        assert_eq!(eviction([true, false, false, false].into_iter(), true), Some(1));
+        assert_eq!(eviction([true, true, false, true].into_iter(), false), Some(2));
+        assert_eq!(eviction([true, true, true, true].into_iter(), true), Some(0));
+        assert_eq!(eviction([true, true, true, true].into_iter(), false), None);
+        let link = Link::default();
+        let connections: Vec<Connected> = [(1, true), (2, false), (3, false), (4, true)].into_iter().map(|(id, ui)| connect(&link, id, ui)).collect();
+        let (server, _client) = UnixStream::pair().unwrap();
+        register(&link.0.clients, 5, false, &server).unwrap();
+        let ids: Vec<u64> = link.0.clients.lock().unwrap().iter().map(|client| client.id).collect();
+        assert_eq!(ids, [1, 3, 4, 5]);
+        drop(connections);
+        let full = Link::default();
+        let kept: Vec<Connected> = (1..=4).map(|id| connect(&full, id, true)).collect();
+        assert!(register(&full.0.clients, 5, false, &server).is_none());
+        assert_eq!(full.0.clients.lock().unwrap().len(), 4);
+        drop(kept);
     }
 
     #[test]

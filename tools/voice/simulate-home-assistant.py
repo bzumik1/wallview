@@ -144,7 +144,7 @@ async def main():
     check("feature flags 31", info.voice_assistant_feature_flags == 31)
     entities, _ = await cli.list_entities_services()
     names = {e.object_id: e for e in entities}
-    check("voice entities listed", {"voice_assistant", "microphone_gain", "listen", "wake_sound", "follow_up_listening", "wake_word_sensitivity", "speaker_volume", "voice_status"} <= names.keys())
+    check("voice entities listed", {"voice_assistant", "microphone_gain", "listen", "wake_sound", "follow_up_listening", "thinking_sound", "filler_words", "wake_word_sensitivity", "speaker_volume", "voice_status"} <= names.keys())
     cli.subscribe_states(handle_state)
     status = lambda: getattr(states.get(names["voice_status"].key), "state", None)
     unsubscribe = cli.subscribe_voice_assistant(

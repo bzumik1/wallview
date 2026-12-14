@@ -14,14 +14,20 @@ import time
 import tty
 import zlib
 
-from aioesphomeapi import APIClient
+from aioesphomeapi import APIClient, EntityCategory
 
-AGENT = sys.argv[1]
-WORK = sys.argv[2]
+PINS_ONLY = sys.argv[1:] == ["--pins"]
+if not PINS_ONLY and len(sys.argv) != 4:
+    print("usage: radio.py AGENT WORK RELEASE_AGENT | --pins", file=sys.stderr)
+    sys.exit(2)
+AGENT, WORK, RELEASE_AGENT = ("", "", "") if PINS_ONLY else sys.argv[1:4]
 IMAGES = os.path.join(WORK, "radio")
+UNPINNED_IMAGES = os.path.join(WORK, "radio-unpinned")
 SERIAL = os.path.join(WORK, "radio-tty")
 AGENT_LOG = os.path.join(WORK, "agent.log")
 EMPTY_IMAGES = os.path.join(WORK, "no-radio-images")
+FALLBACK_IMAGES = os.path.join(WORK, "radio-with-fallback")
+ROUTER_IMAGES = os.path.join(WORK, "radio-with-router")
 TOOLS = os.path.join(WORK, "bin")
 BOOT_LOG = os.path.join(WORK, "wallview-boot.log")
 REBOOT_LOG = os.path.join(WORK, "reboot.log")
@@ -29,11 +35,21 @@ NO_REBOOT = "/run/wallview/no-reboot"
 DO_NOT_POWER_OFF = "Do not restart or power off the panel."
 MODE_FILE = "/data/wallview/radio-mode"
 FLASH_FILE = "/data/wallview/radio-flash"
+THREAD_PREVIEW_FILE = "/data/wallview/radio-thread-preview"
+ROUTER_PREVIEW_FILE = "/data/wallview/radio-router-preview"
 FLOW_CONTROL_FILE = "/data/wallview/radio-flow-control"
 ZERO = base64.b64encode(bytes(32)).decode()
+GUARD_LINE = "wallview-guard family=80 swcapa0=00000002 swcapa1=00000000"
+ROUTER_GUARD_LINE = "wallview-guard family=80 swcapa0=00000002 swcapa1=00000001 boots=1"
+STEERING_DELAY = 1.5
+ROUTER_PROMPT = b"zigbee_router>"
 MENU = b"\r\nGecko Bootloader v1.12.00\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > "
 RCP_VERSION = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Oct 21 2024 14:40:57"
 NCP_VERSION = "9.1.1.2"
+NCP_NAME = "skyconnect_zigbee_ncp_test.gbl"
+RCP_NAME = "skyconnect_openthread_rcp_test.gbl"
+ROUTER_NAME = "nspanel_pro_zigbee_router_test.gbl"
+UNPINNED_NCP_VERSION = "9.1.1.3"
 BLOCK = 128
 BLOCK_WRITE = 0.09
 XMODEM_TIMEOUT = 2.5
@@ -149,11 +165,19 @@ def build_image(metadata):
 
 
 class Chip:
-    def __init__(self, image):
+    def __init__(self, image, rcp_image, router_image):
         self.master, self.slave = os.openpty()
         tty.setraw(self.slave)
         os.symlink(os.ttyname(self.slave), SERIAL)
         self.image = image
+        self.rcp_image = rcp_image
+        self.router_image = router_image
+        self.network = "none"
+        self.steering_due = None
+        self.commands = []
+        self.events = []
+        self.cli = b""
+        self.rejects = None
         self.state = "rcp"
         self.application = "rcp"
         self.flashed = None
@@ -185,6 +209,7 @@ class Chip:
             self.feed(data)
 
     def time_out(self):
+        self.settle_steering()
         if self.receiving is None or time.monotonic() - self.last_byte < XMODEM_TIMEOUT:
             return
         if self.receiving:
@@ -207,6 +232,9 @@ class Chip:
                 for frame in self.ash.push(data):
                     self.ncp(frame)
                 data = b""
+            elif self.state == "router":
+                self.router(data)
+                data = b""
             else:
                 data = b""
 
@@ -215,10 +243,17 @@ class Chip:
             self.partial_started = True
             self.state = "dead"
             return
+        if self.application == self.rejects:
+            self.emit(GUARD_LINE.encode() + b"\r\n" + MENU)
+            return
         self.state = self.application
         self.ash = Decoder(ash_valid)
         self.hdlc = Decoder(hdlc_valid)
         self.ncp_frame = 0
+        if self.application == "router":
+            self.network = "none"
+            self.cli = b""
+            self.emit(ROUTER_GUARD_LINE.encode() + b"\r\n" + ROUTER_PROMPT)
 
     def rcp(self, frame):
         if frame == b"\x81\x02\x02":
@@ -226,11 +261,48 @@ class Chip:
         elif frame == b"\x81\x01\x03":
             self.state = "bootloader"
 
+    def settle_steering(self):
+        if self.steering_due is None or time.monotonic() < self.steering_due:
+            return
+        self.steering_due = None
+        self.network = "joined"
+        self.emit(b"Network Steering Completed: Join Success (0x00)\r\n" + ROUTER_PROMPT)
+
+    def router(self, data):
+        self.cli += data
+        while b"\r\n" in self.cli:
+            line, self.cli = self.cli.split(b"\r\n", 1)
+            command = line.decode(errors="replace")
+            self.commands.append(command)
+            if command == "version":
+                self.emit(b"stack ver. [9.1.1.2 GA]\r\n" + ROUTER_PROMPT)
+            elif command == "info":
+                self.settle_steering()
+                joined = self.network == "joined"
+                channel, pan, node, node_type, state = (25, 0x1A2B, 0x3C4D, 1, 2) if joined else (0, 0xFFFF, 0xFFFF, 0, 1 if self.network == "joining" else 0)
+                self.emit(
+                    f"node [0000000000000000] chan [{channel}] pwr [3]\r\npanID [0x{pan:04X}] nodeID [0x{node:04X}] xpan [0x0000000000000000]\r\nnodeType [0x{node_type:02X}]\r\nnetwork state [{state:02X}]\r\n".encode() + ROUTER_PROMPT
+                )
+            elif command == "plugin network-steering start 0":
+                self.network = "joining"
+                self.steering_due = time.monotonic() + STEERING_DELAY
+                self.emit(b"\r\n" + ROUTER_PROMPT)
+            elif command == "network leave":
+                self.network = "none"
+                self.events.append("leave")
+                self.emit(b"leave 0x00\r\n" + ROUTER_PROMPT)
+            elif command == "bootloader reboot":
+                self.state = "bootloader"
+                self.emit(MENU)
+            else:
+                self.emit(b"\r\n" + ROUTER_PROMPT)
+
     def bootloader_byte(self, byte):
         if self.receiving is not None:
             self.xmodem(byte)
         elif byte == ord("1"):
             self.uploads += 1
+            self.events.append("upload")
             self.receiving = bytearray()
             self.packet = bytearray()
             self.emit(b"\r\nbegin upload\r\nC")
@@ -244,9 +316,13 @@ class Chip:
             received = bytes(self.receiving)
             self.receiving = None
             self.emit(b"\x06")
-            tail = received[len(self.image):]
-            if received[: len(self.image)] == self.image and tail == b"\xff" * len(tail):
-                self.application = "ncp"
+            application = None
+            for name, image in (("ncp", self.image), ("rcp", self.rcp_image), ("router", self.router_image)):
+                tail = received[len(image):]
+                if received[: len(image)] == image and tail == b"\xff" * len(tail):
+                    application = name
+            if application:
+                self.application = application
                 self.flashed = received
                 self.emit(b"\r\nSerial upload complete\r\n" + MENU)
             else:
@@ -313,6 +389,9 @@ class Chip:
             self.ncp_send(response + bytes([0, 0, 0, 0, 4, 0x04, 0x80, 0x00, self.flow_control]))
         elif frame_id == 0x0081:
             self.ncp_send(response + parameters)
+        elif frame_id == 0x008F and parameters:
+            self.ncp_send(response + bytes([0, 0, 0, 0]))
+            self.state = "bootloader"
 
     def hardware_flow(self):
         return bool(termios.tcgetattr(self.master)[2] & termios.CRTSCTS)
@@ -330,6 +409,7 @@ class HomeAssistant:
         self.states = {}
         self.progress = []
         self.statuses = []
+        self.networks = []
         api.subscribe_states(self.received)
 
     def received(self, state):
@@ -338,6 +418,8 @@ class HomeAssistant:
             self.progress.append(state.state)
         if state.key == self.keys.get("radio_status"):
             self.statuses.append(state.state)
+        if state.key == self.keys.get("zigbee_network"):
+            self.networks.append(state.state)
 
     def state(self, object_id):
         return self.states.get(self.keys[object_id])
@@ -387,6 +469,29 @@ def radio_check(*arguments):
     return finished.returncode, finished.stdout + finished.stderr
 
 
+def ncp_image(version):
+    return build_image({"metadata_version": 1, "fw_type": "zigbee_ncp", "ezsp_version": version, "baudrate": 115200})
+
+
+def rcp_test_image():
+    return build_image({"metadata_version": 1, "fw_type": "openthread_rcp", "ot_rcp_version": "SL-OPENTHREAD/3.1.1.0", "baudrate": 115200})
+
+
+def router_test_image():
+    return build_image({"metadata_version": 1, "fw_type": "zigbee_router", "sdk_version": "2026.6.1", "baudrate": 115200})
+
+
+def write_images(directory, image, rcp_image=None, router_image=None):
+    os.makedirs(directory)
+    files = [(NCP_NAME, image)] + ([(RCP_NAME, rcp_image)] if rcp_image else []) + ([(ROUTER_NAME, router_image)] if router_image else [])
+    for name, content in files:
+        with open(os.path.join(directory, name), "wb") as file:
+            file.write(content)
+    with open(os.path.join(directory, "SHA256SUMS"), "w") as file:
+        for name, content in files:
+            file.write(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
+
+
 def prepare():
     os.makedirs(TOOLS)
     write_tool("wallview-boot", f"""echo "$*" >> {BOOT_LOG}
@@ -398,14 +503,14 @@ esac
     write_tool("reboot", f'echo "$*" >> {REBOOT_LOG}\n')
     write_tool("wallview-log", "exit 0\n")
     os.makedirs(EMPTY_IMAGES)
-    os.makedirs(IMAGES)
-    image = build_image({"metadata_version": 1, "fw_type": "zigbee_ncp", "ezsp_version": NCP_VERSION, "baudrate": 115200})
-    name = "skyconnect_zigbee_ncp_test.gbl"
-    with open(os.path.join(IMAGES, name), "wb") as file:
-        file.write(image)
-    with open(os.path.join(IMAGES, "SHA256SUMS"), "w") as file:
-        file.write(f"{hashlib.sha256(image).hexdigest()}  {name}\n")
-    return image
+    image = ncp_image(NCP_VERSION)
+    rcp_image = rcp_test_image()
+    router_image = router_test_image()
+    write_images(IMAGES, image)
+    write_images(UNPINNED_IMAGES, ncp_image(UNPINNED_NCP_VERSION))
+    write_images(FALLBACK_IMAGES, image, rcp_image)
+    write_images(ROUTER_IMAGES, image, router_image=router_image)
+    return image, rcp_image, router_image
 
 
 async def bridge_answers():
@@ -432,7 +537,7 @@ async def run(chip, image):
     await api.connect(login=True)
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
-    wanted = ["radio_mode", "apply_radio_mode", "radio_firmware", "radio_status", "radio_flash_progress", "radio_last_error", "radio_running_firmware"]
+    wanted = ["radio_mode", "apply_radio_mode", "radio_firmware", "radio_status", "radio_flash_progress", "radio_last_error", "radio_running_firmware", "zigbee_network", "join_zigbee_network", "leave_zigbee_network"]
     missing = [name for name in wanted if name not in home_assistant.keys]
     check("the radio entities exist", not missing, missing)
     if missing:
@@ -442,6 +547,9 @@ async def run(chip, image):
 
     await home_assistant.until("the probe finds the OpenThread RCP", lambda: RCP_VERSION in (home_assistant.value("radio_running_firmware") or ""), 20)
     check("the radio mode starts Off", home_assistant.value("radio_mode") == "Off", home_assistant.value("radio_mode"))
+    check("the Zigbee network sensor is empty outside router mode", home_assistant.value("zigbee_network") == "", home_assistant.value("zigbee_network"))
+    categories = {name: home_assistant.entities[name].entity_category for name in ("join_zigbee_network", "leave_zigbee_network")}
+    check("Join and Leave are config buttons", all(category == EntityCategory.CONFIG for category in categories.values()), categories)
     update = home_assistant.state("radio_firmware")
     check("no update is offered for a firmware without an image", update is not None and update.latest_version == update.current_version, update)
 
@@ -516,6 +624,28 @@ async def run(chip, image):
     await api.disconnect()
 
 
+async def fall_back(chip):
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+    await api.connect(login=True)
+    entities, _ = await api.list_entities_services()
+    home_assistant = HomeAssistant(api, entities)
+    await home_assistant.until("the probe finds the OpenThread RCP", lambda: RCP_VERSION in (home_assistant.value("radio_running_firmware") or ""), 20)
+    api.select_command(home_assistant.keys["radio_mode"], "Zigbee coordinator")
+    await home_assistant.until("selecting the coordinator marks it pending", lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
+    api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until("a new image that starts into the bootloader is replaced by the previous firmware", lambda: "started into the bootloader" in (home_assistant.value("radio_last_error") or "") and RCP_VERSION in (home_assistant.value("radio_running_firmware") or ""), 120)
+    await home_assistant.until("the status returns to Ready", lambda: home_assistant.value("radio_status") == "Ready", 10)
+    last_error = home_assistant.value("radio_last_error") or ""
+    check("the error names the guard line and the firmware that runs again", GUARD_LINE in last_error and "OpenThread RCP" in last_error, last_error)
+    check("the agent log carries the guard line", GUARD_LINE in log_since(0))
+    check("the target was uploaded once and the fallback once", chip.uploads == 2, chip.uploads)
+    check("the fallback image is the one that runs", chip.flashed is not None and chip.flashed.rstrip(b"\xff") == chip.rcp_image.rstrip(b"\xff"))
+    check("the previous mode is kept", read(MODE_FILE) == "off" and home_assistant.value("radio_mode") == "Off", (read(MODE_FILE), home_assistant.value("radio_mode")))
+    check("the flash marker is removed after the fallback", not os.path.exists(FLASH_FILE))
+    check("no partial image was started by the fallback", not chip.partial_started)
+    await api.disconnect()
+
+
 def read_until(connection, wanted, seconds):
     received = b""
     deadline = time.monotonic() + seconds
@@ -552,6 +682,28 @@ async def recovery_connection():
         except OSError:
             await asyncio.sleep(0.2)
     return None
+
+
+async def resume_off_marker(chip, log_start):
+    deadline = time.monotonic() + 120
+    while "waiting for Apply radio mode" not in log_since(log_start) and time.monotonic() < deadline:
+        await asyncio.sleep(0.5)
+    check("the agent leaves the silent radio alone and waits for Apply", "waiting for Apply radio mode" in log_since(log_start))
+    check("nothing was uploaded while the radio was silent", chip.uploads == 0, chip.uploads)
+    chip.state = "bootloader"
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+    await api.connect(login=True)
+    entities, _ = await api.list_entities_services()
+    home_assistant = HomeAssistant(api, entities)
+    api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until("Apply installs the firmware the marker names", lambda: RCP_VERSION in (home_assistant.value("radio_running_firmware") or "") and home_assistant.value("radio_status") == "Ready", 120)
+    check("the marked image was uploaded once", chip.uploads == 1, chip.uploads)
+    check("the marked image is the one that runs", chip.flashed is not None and chip.flashed.rstrip(b"\xff") == chip.rcp_image.rstrip(b"\xff"))
+    check("the stored mode stays off", read(MODE_FILE) == "off" and home_assistant.value("radio_mode") == "Off", (read(MODE_FILE), home_assistant.value("radio_mode")))
+    check("the flash marker is removed", not os.path.exists(FLASH_FILE))
+    check("the last error is empty", (home_assistant.value("radio_last_error") or "") == "", home_assistant.value("radio_last_error"))
+    check("no partial image was started", not chip.partial_started)
+    await api.disconnect()
 
 
 async def recover(chip, log_start):
@@ -624,10 +776,100 @@ async def recover(chip, log_start):
     await api.disconnect()
 
 
-def start_agent(images):
+async def router_mode(chip):
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+    await api.connect(login=True)
+    entities, _ = await api.list_entities_services()
+    home_assistant = HomeAssistant(api, entities)
+    ncp_running = lambda: f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or "")
+    await home_assistant.until("the probe finds the coordinator firmware", ncp_running, 20)
+    options = home_assistant.entities["radio_mode"].options
+    check("the preview file makes the select offer Zigbee router", options == ["Off", "Zigbee coordinator", "Zigbee router"], options)
+    check("the Zigbee network sensor is empty in coordinator mode", home_assistant.value("zigbee_network") == "", home_assistant.value("zigbee_network"))
+
+    api.select_command(home_assistant.keys["radio_mode"], "Zigbee router")
+    await home_assistant.until("the router is pending until Apply", lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
+    api.button_command(home_assistant.keys["join_zigbee_network"])
+    await home_assistant.until("Join is refused outside router mode", lambda: "only in Zigbee router mode" in (home_assistant.value("radio_last_error") or ""))
+    api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until("Apply installs the router firmware and stores the mode", lambda: read(MODE_FILE) == "zigbee-router", 120)
+    not_joined = "Not joined: open Permit join in ZHA, then press Join Zigbee network"
+    await home_assistant.until("a router that is not on a network says how to join", lambda: home_assistant.value("radio_status") == not_joined, 30)
+    check("the router firmware runs", "Zigbee router 9.1.1.2 GA" in (home_assistant.value("radio_running_firmware") or ""), home_assistant.value("radio_running_firmware"))
+    check("the Zigbee network sensor says Not joined", home_assistant.value("zigbee_network") == "Not joined", home_assistant.value("zigbee_network"))
+    check("the router image was uploaded once", chip.uploads == 1 and chip.application == "router" and not chip.partial_started, (chip.uploads, chip.application))
+    check("the guard line of the starting router firmware is in the agent log", ROUTER_GUARD_LINE in log_since(0))
+    check("the flash marker is removed", not os.path.exists(FLASH_FILE))
+    check("no Zigbee bridge is offered in router mode", socket.socket().connect_ex(("127.0.0.1", 6638)) != 0)
+    update = home_assistant.state("radio_firmware")
+    check("the router has no update offer", update is not None and update.latest_version == update.current_version, update)
+
+    api.button_command(home_assistant.keys["join_zigbee_network"])
+    await home_assistant.until("Join starts network steering", lambda: "Joining…" in home_assistant.networks, 10)
+    await home_assistant.until("the router joins and the sensor shows the network", lambda: home_assistant.value("zigbee_network") == "Joined: channel 25, PAN 0x1A2B, node 0x3C4D", 30)
+    await home_assistant.until("a joined router is Ready", lambda: home_assistant.value("radio_status") == "Ready", 10)
+    check("Join sent the steering command", "plugin network-steering start 0" in chip.commands, chip.commands)
+    api.button_command(home_assistant.keys["join_zigbee_network"])
+    await home_assistant.until("Join is refused while the router is on a network", lambda: "already on a Zigbee network" in (home_assistant.value("radio_last_error") or ""))
+
+    api.button_command(home_assistant.keys["leave_zigbee_network"])
+    await home_assistant.until("Leave takes the router off its network", lambda: home_assistant.value("zigbee_network") == "Not joined" and chip.network == "none", 30)
+    await home_assistant.until("the status asks for a join again", lambda: home_assistant.value("radio_status") == not_joined, 10)
+    check("Leave sent network leave", chip.events.count("leave") == 1, chip.events)
+
+    api.button_command(home_assistant.keys["join_zigbee_network"])
+    await home_assistant.until("the router joins again", lambda: home_assistant.value("zigbee_network").startswith("Joined: channel 25"), 30)
+    api.select_command(home_assistant.keys["radio_mode"], "Off")
+    await home_assistant.until("Off leaves the network first and then stores the mode", lambda: read(MODE_FILE) == "off" and chip.network == "none" and chip.events.count("leave") == 2, 40)
+    await home_assistant.until("the sensor is empty in Off mode", lambda: home_assistant.value("zigbee_network") == "", 10)
+    check("the router firmware stays after Off", chip.application == "router" and chip.uploads == 1, (chip.application, chip.uploads))
+
+    api.select_command(home_assistant.keys["radio_mode"], "Zigbee router")
+    await home_assistant.until("selecting the router again needs no flash", lambda: read(MODE_FILE) == "zigbee-router" and home_assistant.value("radio_status") == not_joined, 30)
+    api.button_command(home_assistant.keys["join_zigbee_network"])
+    await home_assistant.until("the router joins a third time", lambda: (home_assistant.value("zigbee_network") or "").startswith("Joined: channel 25"), 30)
+    api.select_command(home_assistant.keys["radio_mode"], "Zigbee coordinator")
+    await home_assistant.until("the coordinator is pending", lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
+    api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until("Apply leaves the network and installs the coordinator firmware", lambda: read(MODE_FILE) == "zigbee-coordinator" and ncp_running(), 120)
+    check("the network was left before the upload", chip.events == ["upload", "leave", "leave", "leave", "upload"], chip.events)
+    check("the coordinator image is the one that runs", chip.flashed is not None and chip.flashed.rstrip(b"\xff") == chip.image.rstrip(b"\xff"))
+    check("no CLI reset was ever sent", not any("reset" in command for command in chip.commands), chip.commands)
+    check("no partial image was started", not chip.partial_started)
+    await home_assistant.until("the coordinator is Ready", lambda: home_assistant.value("radio_status") == "Ready", 10)
+    await api.disconnect()
+
+
+async def router_guard(chip):
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+    await api.connect(login=True)
+    entities, _ = await api.list_entities_services()
+    home_assistant = HomeAssistant(api, entities)
+    await home_assistant.until("the probe finds the coordinator firmware", lambda: f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or ""), 20)
+    api.select_command(home_assistant.keys["radio_mode"], "Zigbee router")
+    await home_assistant.until("the router is pending", lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
+    api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until(
+        "a router image that cannot run lands in the bootloader and the coordinator firmware comes back",
+        lambda: "started into the bootloader" in (home_assistant.value("radio_last_error") or "") and f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or ""),
+        120,
+    )
+    await home_assistant.until("the status returns to Ready", lambda: home_assistant.value("radio_status") == "Ready", 10)
+    last_error = home_assistant.value("radio_last_error") or ""
+    check("the error names the router and the guard line", "Zigbee router started into the bootloader" in last_error and GUARD_LINE in last_error, last_error)
+    check("the guard line is in the agent log", GUARD_LINE in log_since(0))
+    check("the router image was uploaded once and the coordinator image once", chip.uploads == 2, chip.uploads)
+    check("the coordinator image is the one that runs", chip.flashed is not None and chip.flashed.rstrip(b"\xff") == chip.image.rstrip(b"\xff"))
+    check("the stored mode stays the coordinator", read(MODE_FILE) == "zigbee-coordinator" and home_assistant.value("radio_mode") == "Zigbee coordinator", (read(MODE_FILE), home_assistant.value("radio_mode")))
+    check("the flash marker is removed after the fallback", not os.path.exists(FLASH_FILE))
+    check("the guard fallback started no partial image", not chip.partial_started)
+    await api.disconnect()
+
+
+def start_agent(images, agent=None):
     environment = dict(os.environ, WALLVIEW_RADIO_SERIAL=SERIAL, WALLVIEW_RADIO_IMAGES=images, PATH=TOOLS + os.pathsep + os.environ.get("PATH", ""))
     with open(AGENT_LOG, "a") as log:
-        agent = subprocess.Popen([AGENT], env=environment, stdout=log, stderr=subprocess.STDOUT)
+        agent = subprocess.Popen([agent or AGENT], env=environment, stdout=log, stderr=subprocess.STDOUT)
     for _ in range(50):
         time.sleep(0.2)
         try:
@@ -643,11 +885,48 @@ def stop_agent(agent):
     agent.wait(10)
 
 
+async def unpinned(chip, carries_test_pins, log_start):
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+    await api.connect(login=True)
+    entities, _ = await api.list_entities_services()
+    home_assistant = HomeAssistant(api, entities)
+    label = "an agent with test pins" if carries_test_pins else "an agent without test pins"
+    await home_assistant.until(f"{label} probes the OpenThread RCP", lambda: RCP_VERSION in (home_assistant.value("radio_running_firmware") or ""), 20)
+    running = home_assistant.value("radio_running_firmware") or ""
+    check(f"{label} says so in the running firmware", running.endswith("(test pins)") == carries_test_pins, running)
+    api.select_command(home_assistant.keys["radio_mode"], "Zigbee coordinator")
+    await home_assistant.until(f"{label} marks the mode pending", lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
+    api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until(f"{label} has no image for an unpinned file", lambda: "carries no" in (home_assistant.value("radio_last_error") or ""), 20)
+    log = log_since(log_start)
+    check(f"{label} logs that the image is not pinned", f"{NCP_NAME}: not pinned" in log, log[-1000:])
+    check(f"{label} logs its test pins only when it has them", ("radio image: test pin" in log) == carries_test_pins, log[-1000:])
+    check(f"{label} uploaded nothing", chip.uploads == 0 and chip.state == "rcp" and not chip.partial_started, (chip.uploads, chip.state))
+    await api.disconnect()
+
+
+def pins():
+    ncp = hashlib.sha256(ncp_image(NCP_VERSION)).hexdigest()
+    rcp = hashlib.sha256(rcp_test_image()).hexdigest()
+    router = hashlib.sha256(router_test_image()).hexdigest()
+    return f"{ncp}:{NCP_NAME} {rcp}:{RCP_NAME} {router}:{ROUTER_NAME}"
+
+
 def main():
-    image = prepare()
+    if PINS_ONLY:
+        print(pins())
+        return
+    image, rcp_image, router_image = prepare()
     status, output = radio_check("now")
     check("radio-check takes no argument", status == 2 and "usage" in output, (status, output))
-    chip = Chip(image)
+    chip = Chip(image, rcp_image, router_image)
+    for binary, carries_test_pins in ((RELEASE_AGENT, False), (AGENT, True)):
+        log_start = os.path.getsize(AGENT_LOG) if os.path.exists(AGENT_LOG) else 0
+        agent = start_agent(UNPINNED_IMAGES, binary)
+        try:
+            asyncio.run(unpinned(chip, carries_test_pins, log_start))
+        finally:
+            stop_agent(agent)
     agent = start_agent(IMAGES)
     try:
         asyncio.run(run(chip, image))
@@ -668,6 +947,65 @@ def main():
         asyncio.run(recover(chip, log_start))
     finally:
         stop_agent(agent)
+    chip.state = "rcp"
+    chip.application = "rcp"
+    chip.rejects = "ncp"
+    chip.uploads = 0
+    chip.flashed = None
+    with open(MODE_FILE, "w") as file:
+        file.write("off\n")
+    agent = start_agent(FALLBACK_IMAGES)
+    try:
+        asyncio.run(fall_back(chip))
+    finally:
+        stop_agent(agent)
+    chip.state = "dead"
+    chip.application = "rcp"
+    chip.rejects = None
+    chip.uploads = 0
+    chip.flashed = None
+    with open(MODE_FILE, "w") as file:
+        file.write("off\n")
+    with open(FLASH_FILE, "w") as file:
+        file.write("openthread_rcp off\n")
+    with open(THREAD_PREVIEW_FILE, "w"):
+        pass
+    log_start = os.path.getsize(AGENT_LOG)
+    agent = start_agent(FALLBACK_IMAGES)
+    try:
+        asyncio.run(resume_off_marker(chip, log_start))
+    finally:
+        stop_agent(agent)
+    chip.state = "ncp"
+    chip.application = "ncp"
+    chip.rejects = None
+    chip.uploads = 0
+    chip.flashed = None
+    with open(MODE_FILE, "w") as file:
+        file.write("zigbee-coordinator\n")
+    with open(ROUTER_PREVIEW_FILE, "w"):
+        pass
+    chip.events = []
+    chip.commands = []
+    chip.network = "none"
+    agent = start_agent(ROUTER_IMAGES)
+    try:
+        asyncio.run(router_mode(chip))
+    finally:
+        stop_agent(agent)
+    chip.state = "ncp"
+    chip.application = "ncp"
+    chip.rejects = "router"
+    chip.uploads = 0
+    chip.flashed = None
+    with open(MODE_FILE, "w") as file:
+        file.write("zigbee-coordinator\n")
+    agent = start_agent(ROUTER_IMAGES)
+    try:
+        asyncio.run(router_guard(chip))
+    finally:
+        stop_agent(agent)
+    os.remove(ROUTER_PREVIEW_FILE)
     sys.exit(0 if results and all(results) else 1)
 
 

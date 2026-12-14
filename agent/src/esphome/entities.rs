@@ -12,6 +12,7 @@ use crate::api::{
 use crate::brightness::{percent_of_duty, Level, Phase, EFFECTS};
 use crate::device::Device;
 use crate::incidents::{self, Reading, Sensor as IncidentSensor};
+use crate::language::Choice;
 use crate::media::{self, State as MediaState};
 use crate::presence::{MAXIMUM_SENSITIVITY, MINIMUM_SENSITIVITY};
 use crate::radio::Mode;
@@ -97,6 +98,18 @@ pub const SOUND_SENSOR: u32 = 70;
 pub const SOUND_THRESHOLD: u32 = 71;
 pub const SOUND_HOLD: u32 = 72;
 pub const WAKE_WORD_SENSITIVITY: u32 = 73;
+pub const ZIGBEE_NETWORK: u32 = 74;
+pub const JOIN_ZIGBEE_NETWORK: u32 = 75;
+pub const LEAVE_ZIGBEE_NETWORK: u32 = 76;
+pub const SOUND_SET: u32 = 77;
+pub const THINKING_SOUND: u32 = 78;
+pub const FILLER_WORDS: u32 = 79;
+pub const VOICE_FILLERS_USE: u32 = 80;
+pub const VOICE_FILLERS_PUT: u32 = 81;
+pub const VOICE_FILLERS_COMMIT: u32 = 82;
+pub const LANGUAGE: u32 = 83;
+pub const HOME_ASSISTANT_LANGUAGE: u32 = 84;
+pub const REDUCE_MOTION: u32 = 85;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -115,6 +128,21 @@ pub type Encoded = (u16, Vec<u8>);
 
 fn encode(message_type: u16, message: impl Message) -> Encoded {
     (message_type, message.encode_to_vec())
+}
+
+const STATE_LIMIT: usize = 255;
+
+fn bounded_state(state: String) -> String {
+    if state.chars().nth(STATE_LIMIT).is_none() {
+        return state;
+    }
+    state.chars().take(STATE_LIMIT - 1).chain(['…']).collect()
+}
+
+fn text_sensor_state(key: u32, state: Option<String>) -> Encoded {
+    let missing_state = state.is_none();
+    let state = state.map(bounded_state).unwrap_or_default();
+    encode(message_type::TEXT_SENSOR_STATE, TextSensorStateResponse { key, state, missing_state, ..Default::default() })
 }
 
 struct Sensor {
@@ -267,6 +295,7 @@ pub fn list(device: &Device) -> Vec<Encoded> {
         },
     ));
     messages.extend(screensaver_entities());
+    messages.push(language_entity());
     messages.extend(voice_entities());
     messages.extend(sound_entities());
     messages.push(media_player_entity());
@@ -346,13 +375,42 @@ pub fn list(device: &Device) -> Vec<Encoded> {
             ..Default::default()
         },
     ));
+    messages.push(encode(
+        message_type::LIST_ENTITIES_SERVICES,
+        ListEntitiesServicesResponse {
+            name: "home_assistant_language".into(),
+            key: HOME_ASSISTANT_LANGUAGE,
+            args: vec![ListEntitiesServicesArgument { name: "language".into(), r#type: ServiceArgType::String as i32, ..Default::default() }],
+            ..Default::default()
+        },
+    ));
     for (name, key, supports_response) in [("diagnostics", DIAGNOSTICS, SupportsResponseType::SupportsResponseOnly), ("replay_incidents", REPLAY_INCIDENTS, SupportsResponseType::SupportsResponseStatus)] {
         messages.push(encode(
             message_type::LIST_ENTITIES_SERVICES,
             ListEntitiesServicesResponse { name: name.into(), key, args: Vec::new(), supports_response: supports_response as i32, ..Default::default() },
         ));
     }
+    messages.extend(voice_filler_services());
     messages
+}
+
+fn voice_filler_services() -> Vec<Encoded> {
+    use ServiceArgType::{Int, String as Text};
+    let status = SupportsResponseType::SupportsResponseStatus;
+    [
+        ("voice_fillers_use", VOICE_FILLERS_USE, &[("key", Text), ("key_2", Text), ("wake_word", Text), ("wake_word_2", Text)][..], SupportsResponseType::SupportsResponseOnly),
+        ("voice_fillers_put", VOICE_FILLERS_PUT, &[("key", Text), ("index", Int), ("count", Int), ("text", Text), ("audio", Text)][..], status),
+        ("voice_fillers_commit", VOICE_FILLERS_COMMIT, &[("key", Text), ("count", Int), ("language", Text)][..], status),
+    ]
+    .into_iter()
+    .map(|(name, key, arguments, supports_response)| {
+        let args = arguments.iter().map(|&(name, kind)| ListEntitiesServicesArgument { name: name.into(), r#type: kind as i32, ..Default::default() }).collect();
+        encode(
+            message_type::LIST_ENTITIES_SERVICES,
+            ListEntitiesServicesResponse { name: name.into(), key, args, supports_response: supports_response as i32, ..Default::default() },
+        )
+    })
+    .collect()
 }
 
 fn incident_entities() -> Vec<Encoded> {
@@ -429,10 +487,7 @@ fn sensor_key(sensor: IncidentSensor) -> u32 {
 pub fn reading_state(sensor: IncidentSensor, reading: &Reading) -> Encoded {
     let key = sensor_key(sensor);
     match reading {
-        Reading::Text(value) => encode(
-            message_type::TEXT_SENSOR_STATE,
-            TextSensorStateResponse { key, state: value.clone().unwrap_or_default(), missing_state: value.is_none(), ..Default::default() },
-        ),
+        Reading::Text(value) => text_sensor_state(key, value.clone()),
         Reading::Count(value) => encode(
             message_type::SENSOR_STATE,
             SensorStateResponse { key, state: value.map_or(f32::NAN, |count| count as f32), missing_state: value.is_none(), ..Default::default() },
@@ -565,14 +620,8 @@ pub fn update_states(device: &Device) -> Vec<Encoded> {
         ),
         encode(message_type::TEXT_STATE, TextStateResponse { key: UPDATE_SOURCE, state: settings.source, missing_state: false, ..Default::default() }),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: AUTOMATIC_UPDATE_CHECK, state: settings.automatic, ..Default::default() }),
-        encode(
-            message_type::TEXT_SENSOR_STATE,
-            TextSensorStateResponse { key: LAST_UPDATE, state: last_update.phase.text().into(), missing_state: false, ..Default::default() },
-        ),
-        encode(
-            message_type::TEXT_SENSOR_STATE,
-            TextSensorStateResponse { key: LAST_UPDATE_DETAIL, state: last_update.detail, missing_state: false, ..Default::default() },
-        ),
+        text_sensor_state(LAST_UPDATE, Some(last_update.phase.text().into())),
+        text_sensor_state(LAST_UPDATE_DETAIL, Some(last_update.detail)),
     ]
 }
 
@@ -665,10 +714,7 @@ pub fn screensaver_states(device: &Device) -> Vec<Encoded> {
             NumberStateResponse { key: SCREENSAVER_DELAY, state: settings.delay as f32, missing_state: false, ..Default::default() },
         ),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: WAKE_ON_PRESENCE, state: settings.wake_on_presence, ..Default::default() }),
-        encode(
-            message_type::TEXT_SENSOR_STATE,
-            TextSensorStateResponse { key: SCREEN, state: screen.unwrap_or_default().into(), missing_state: screen.is_none(), ..Default::default() },
-        ),
+        text_sensor_state(SCREEN, screen.map(Into::into)),
     ]
 }
 
@@ -687,6 +733,52 @@ fn change_screensaver(device: &Device, keyed: bool, change: Result<Change, &'sta
             crate::log_notice!("screensaver: a setting from Home Assistant was refused: {reason}");
             device.screensaver.refused();
         }
+    }
+}
+
+fn language_entity() -> Encoded {
+    encode(
+        message_type::LIST_ENTITIES_SELECT,
+        ListEntitiesSelectResponse {
+            object_id: "language".into(),
+            key: LANGUAGE,
+            name: "Language".into(),
+            icon: "mdi:translate".into(),
+            options: Choice::all().into_iter().map(|choice| choice.label().to_string()).collect(),
+            entity_category: EntityCategory::Config as i32,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn language_state(device: &Device) -> Encoded {
+    encode(
+        message_type::SELECT_STATE,
+        SelectStateResponse { key: LANGUAGE, state: device.language.choice().label().into(), missing_state: false, ..Default::default() },
+    )
+}
+
+fn choose_language(device: &Device, keyed: bool, label: &str) {
+    match (keyed, Choice::from_label(label)) {
+        (true, Some(choice)) => device.choose_language(choice),
+        (false, _) => {
+            crate::log_notice!("language: a choice from Home Assistant was refused: no API key is provisioned");
+            device.language.refused();
+        }
+        (true, None) => {
+            crate::log_notice!("language: a choice from Home Assistant was refused: an unknown option");
+            device.language.refused();
+        }
+    }
+}
+
+pub fn home_assistant_language(device: &Device, request: &ExecuteServiceRequest, keyed: bool) {
+    if !keyed {
+        crate::log_notice!("language: Home Assistant's language was refused: no API key is provisioned");
+        return;
+    }
+    if let Some(argument) = request.args.first() {
+        device.home_assistant_language(&argument.string);
     }
 }
 
@@ -786,6 +878,10 @@ pub fn sound_states(device: &Device) -> Vec<Encoded> {
 }
 
 fn voice_entities() -> Vec<Encoded> {
+    voice_entities_with(voice::sound_set_labels())
+}
+
+fn voice_entities_with(sound_sets: Vec<String>) -> Vec<Encoded> {
     vec![
         encode(
             message_type::LIST_ENTITIES_SELECT,
@@ -843,6 +939,51 @@ fn voice_entities() -> Vec<Encoded> {
                 name: "Wake word sensitivity".into(),
                 icon: "mdi:ear-hearing".into(),
                 options: voice::Sensitivity::ALL.iter().map(|sensitivity| sensitivity.label().to_string()).collect(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SELECT,
+            ListEntitiesSelectResponse {
+                object_id: "sound_set".into(),
+                key: SOUND_SET,
+                name: "Sound set".into(),
+                icon: "mdi:music-note".into(),
+                options: sound_sets,
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "thinking_sound".into(),
+                key: THINKING_SOUND,
+                name: "Thinking sound".into(),
+                icon: "mdi:head-dots-horizontal".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "filler_words".into(),
+                key: FILLER_WORDS,
+                name: "Filler words".into(),
+                icon: "mdi:comment-processing-outline".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_SWITCH,
+            ListEntitiesSwitchResponse {
+                object_id: "reduce_motion".into(),
+                key: REDUCE_MOTION,
+                name: "Reduce motion".into(),
+                icon: "mdi:motion-pause-outline".into(),
                 entity_category: EntityCategory::Config as i32,
                 ..Default::default()
             },
@@ -989,6 +1130,13 @@ pub fn voice_states(device: &Device) -> Vec<Encoded> {
             message_type::SELECT_STATE,
             SelectStateResponse { key: WAKE_WORD_SENSITIVITY, state: device.voice.wake_sensitivity().label().into(), missing_state: false, ..Default::default() },
         ),
+        encode(
+            message_type::SELECT_STATE,
+            SelectStateResponse { key: SOUND_SET, state: device.voice.sound_set().label().into(), missing_state: false, ..Default::default() },
+        ),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: THINKING_SOUND, state: device.voice.thinking_sound(), ..Default::default() }),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: FILLER_WORDS, state: device.voice.filler_words(), ..Default::default() }),
+        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: REDUCE_MOTION, state: device.voice.reduce_motion(), ..Default::default() }),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: SPEAKER_TUNING, state: device.voice.speaker_tuning(), ..Default::default() }),
         encode(
             message_type::NUMBER_STATE,
@@ -998,10 +1146,7 @@ pub fn voice_states(device: &Device) -> Vec<Encoded> {
             message_type::NUMBER_STATE,
             NumberStateResponse { key: MICROPHONE_GAIN, state: device.voice.gain() as f32, missing_state: false, ..Default::default() },
         ),
-        encode(
-            message_type::TEXT_SENSOR_STATE,
-            TextSensorStateResponse { key: VOICE_STATUS, state: device.voice.status().into(), missing_state: false, ..Default::default() },
-        ),
+        text_sensor_state(VOICE_STATUS, Some(device.voice.status().into())),
         media_player_state(device),
     ]
 }
@@ -1092,20 +1237,12 @@ pub fn sensor_states(device: &Device) -> Vec<Encoded> {
 pub fn text_sensor_states(device: &Device) -> Vec<Encoded> {
     [(IP_ADDRESS, device.ip_address()), (VERSION, os_release::version_or_unknown().to_string()), (SIGN_IN, device.tokens.status())]
         .into_iter()
-        .map(|(key, state)| {
-            encode(
-                message_type::TEXT_SENSOR_STATE,
-                TextSensorStateResponse { key, state, missing_state: false, ..Default::default() },
-            )
-        })
+        .map(|(key, state)| text_sensor_state(key, Some(state)))
         .collect()
 }
 
 pub fn sign_in_state(device: &Device) -> Encoded {
-    encode(
-        message_type::TEXT_SENSOR_STATE,
-        TextSensorStateResponse { key: SIGN_IN, state: device.tokens.status(), missing_state: false, ..Default::default() },
-    )
+    text_sensor_state(SIGN_IN, Some(device.tokens.status()))
 }
 
 fn radio_entities() -> Vec<Encoded> {
@@ -1161,6 +1298,29 @@ fn radio_entities() -> Vec<Encoded> {
         ),
         text_sensor("radio_last_error", RADIO_LAST_ERROR, "Radio last error", "mdi:alert-circle-outline"),
         text_sensor("radio_running_firmware", RADIO_RUNNING_FIRMWARE, "Radio running firmware", "mdi:chip"),
+        text_sensor("zigbee_network", ZIGBEE_NETWORK, "Zigbee network", "mdi:zigbee"),
+        encode(
+            message_type::LIST_ENTITIES_BUTTON,
+            ListEntitiesButtonResponse {
+                object_id: "join_zigbee_network".into(),
+                key: JOIN_ZIGBEE_NETWORK,
+                name: "Join Zigbee network".into(),
+                icon: "mdi:lan-connect".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
+            message_type::LIST_ENTITIES_BUTTON,
+            ListEntitiesButtonResponse {
+                object_id: "leave_zigbee_network".into(),
+                key: LEAVE_ZIGBEE_NETWORK,
+                name: "Leave Zigbee network".into(),
+                icon: "mdi:lan-disconnect".into(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
     ]
 }
 
@@ -1168,7 +1328,7 @@ pub fn radio_states(device: &Device) -> Vec<Encoded> {
     let radio = &device.radio;
     let report = radio.update_report();
     let progress = radio.progress();
-    let text = |key, state: String| encode(message_type::TEXT_SENSOR_STATE, TextSensorStateResponse { key, state, missing_state: false, ..Default::default() });
+    let text = |key, state: String| text_sensor_state(key, Some(state));
     vec![
         encode(
             message_type::SELECT_STATE,
@@ -1196,6 +1356,7 @@ pub fn radio_states(device: &Device) -> Vec<Encoded> {
         ),
         text(RADIO_LAST_ERROR, radio.last_error()),
         text(RADIO_RUNNING_FIRMWARE, radio.running()),
+        text(ZIGBEE_NETWORK, radio.zigbee_network()),
         encode(
             message_type::BINARY_SENSOR_STATE,
             BinarySensorStateResponse {
@@ -1244,6 +1405,7 @@ pub fn all_states(device: &Device) -> Vec<Encoded> {
     states.extend([url_state(device), bluetooth_proxy_state(device)]);
     states.push(presence_sensitivity_state(device));
     states.extend(screensaver_states(device));
+    states.push(language_state(device));
     states.extend(radio_states(device));
     states.extend(voice_states(device));
     states.extend(sound_states(device));
@@ -1287,6 +1449,8 @@ pub fn handle_button(device: &Device, data: &[u8]) {
         CHECK_FOR_UPDATES => device.update.check_now(true),
         PREVIOUS_VERSION => device.update.previous_version(),
         APPLY_RADIO_MODE => device.radio.apply(),
+        JOIN_ZIGBEE_NETWORK => device.radio.join_network(),
+        LEAVE_ZIGBEE_NETWORK => device.radio.leave_network(),
         _ => {}
     }
 }
@@ -1295,6 +1459,10 @@ pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
     let Ok(command) = SelectCommandRequest::decode(data) else {
         return;
     };
+    if command.key == LANGUAGE {
+        choose_language(device, keyed, &command.state);
+        return;
+    }
     if command.key == SCREENSAVER {
         let mode = screensaver::Mode::from_label(&command.state).ok_or("an unknown screensaver option");
         change_screensaver(device, keyed, mode.map(Change::Mode));
@@ -1314,6 +1482,11 @@ pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
     if command.key == WAKE_WORD_SENSITIVITY {
         if let Some(sensitivity) = voice::Sensitivity::from_label(&command.state) {
             device.voice.set_wake_sensitivity(sensitivity);
+        }
+    }
+    if command.key == SOUND_SET {
+        if let Some(set) = voice::SoundSet::from_label(&command.state) {
+            device.voice.choose_sound_set(set);
         }
     }
 }
@@ -1355,6 +1528,9 @@ pub fn handle_switch(device: &Device, data: &[u8], keyed: bool) {
         WAKE_SOUND => device.voice.set_wake_sound(command.state),
         SOUND_SENSOR => device.sound.set_enabled(command.state),
         FOLLOW_UP => device.voice.set_follow_up(command.state),
+        THINKING_SOUND => device.voice.set_thinking_sound(command.state),
+        REDUCE_MOTION => device.voice.set_reduce_motion(command.state),
+        FILLER_WORDS => device.voice.set_filler_words(command.state),
         SPEAKER_TUNING => {
             device.voice.set_speaker_tuning(command.state);
             device.media.speaker().set_tuned(device.voice.speaker_tuning());
@@ -1440,6 +1616,23 @@ mod tests {
     use crate::control_centre;
     use serde_json::json;
 
+    fn sent(state: &str) -> String {
+        let (kind, bytes) = text_sensor_state(RADIO_LAST_ERROR, Some(state.into()));
+        assert_eq!(kind, message_type::TEXT_SENSOR_STATE);
+        TextSensorStateResponse::decode(bytes.as_slice()).unwrap().state
+    }
+
+    #[test]
+    fn a_text_sensor_state_fits_what_home_assistant_accepts() {
+        for short in [String::new(), "The radio does not answer.".into(), "é".repeat(STATE_LIMIT)] {
+            assert_eq!(sent(&short), short);
+        }
+        let long = format!("installing failed: {}", "é".repeat(STATE_LIMIT));
+        let cut = sent(&long);
+        assert_eq!(cut.chars().count(), STATE_LIMIT);
+        assert_eq!(cut.strip_suffix('…'), Some(long.chars().take(STATE_LIMIT - 1).collect::<String>().as_str()));
+    }
+
     #[test]
     fn home_assistant_and_the_control_centre_give_the_same_setting() {
         let off = LightCommandRequest { key: DISPLAY, has_state: true, state: false, ..Default::default() };
@@ -1495,6 +1688,95 @@ mod tests {
     }
 
     #[test]
+    fn the_sound_set_is_a_config_select_that_lists_the_sets_in_order() {
+        let select = voice_entities()
+            .into_iter()
+            .filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_SELECT)
+            .filter_map(|(_, bytes)| ListEntitiesSelectResponse::decode(bytes.as_slice()).ok())
+            .find(|entity| entity.key == SOUND_SET)
+            .unwrap();
+        assert_eq!((select.object_id.as_str(), select.name.as_str()), ("sound_set", "Sound set"));
+        assert_eq!(select.options, ["Wood", "Glass", "Air", "Classic"]);
+        assert_eq!(select.entity_category, EntityCategory::Config as i32);
+        assert_eq!(select_setting(SOUND_SET, "Wood"), None);
+    }
+
+    #[test]
+    fn the_thinking_sound_is_a_config_switch() {
+        let switches: Vec<ListEntitiesSwitchResponse> = voice_entities()
+            .into_iter()
+            .filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_SWITCH)
+            .filter_map(|(_, bytes)| ListEntitiesSwitchResponse::decode(bytes.as_slice()).ok())
+            .collect();
+        let thinking = switches.iter().find(|entity| entity.key == THINKING_SOUND).unwrap();
+        assert_eq!((thinking.object_id.as_str(), thinking.name.as_str()), ("thinking_sound", "Thinking sound"));
+        assert_eq!(thinking.entity_category, EntityCategory::Config as i32);
+        assert_eq!(switch_setting(THINKING_SOUND, true), None);
+    }
+
+    #[test]
+    fn reduce_motion_is_a_config_switch() {
+        let switch = voice_entities()
+            .into_iter()
+            .filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_SWITCH)
+            .filter_map(|(_, bytes)| ListEntitiesSwitchResponse::decode(bytes.as_slice()).ok())
+            .find(|entity| entity.key == REDUCE_MOTION)
+            .unwrap();
+        assert_eq!((switch.object_id.as_str(), switch.name.as_str()), ("reduce_motion", "Reduce motion"));
+        assert_eq!(switch.entity_category, EntityCategory::Config as i32);
+        assert_eq!(switch_setting(REDUCE_MOTION, true), None);
+    }
+
+    #[test]
+    fn filler_words_are_a_config_switch_and_three_actions() {
+        let switch = voice_entities()
+            .into_iter()
+            .filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_SWITCH)
+            .filter_map(|(_, bytes)| ListEntitiesSwitchResponse::decode(bytes.as_slice()).ok())
+            .find(|entity| entity.key == FILLER_WORDS)
+            .unwrap();
+        assert_eq!((switch.object_id.as_str(), switch.name.as_str()), ("filler_words", "Filler words"));
+        assert_eq!(switch.entity_category, EntityCategory::Config as i32);
+        assert_eq!(switch_setting(FILLER_WORDS, true), None);
+        let shape: Vec<String> = voice_filler_services()
+            .into_iter()
+            .map(|(_, bytes)| ListEntitiesServicesResponse::decode(bytes.as_slice()).unwrap())
+            .map(|service| {
+                let arguments: Vec<String> = service.args.iter().map(|argument| format!("{}:{}", argument.name, argument.r#type)).collect();
+                format!("{}({}) {}", service.name, arguments.join(","), service.supports_response)
+            })
+            .collect();
+        let only = SupportsResponseType::SupportsResponseOnly as i32;
+        let status = SupportsResponseType::SupportsResponseStatus as i32;
+        assert_eq!(
+            shape,
+            [
+                format!("voice_fillers_use(key:3,key_2:3,wake_word:3,wake_word_2:3) {only}"),
+                format!("voice_fillers_put(key:3,index:1,count:1,text:3,audio:3) {status}"),
+                format!("voice_fillers_commit(key:3,count:1,language:3) {status}"),
+            ]
+        );
+    }
+
+    fn sound_set_options(custom_valid: bool) -> Vec<String> {
+        let labels = voice::SoundSet::listed(custom_valid).into_iter().map(|set| set.label().to_string()).collect();
+        voice_entities_with(labels)
+            .into_iter()
+            .filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_SELECT)
+            .filter_map(|(_, bytes)| ListEntitiesSelectResponse::decode(bytes.as_slice()).ok())
+            .find(|entity| entity.key == SOUND_SET)
+            .unwrap()
+            .options
+    }
+
+    #[test]
+    fn the_sound_set_lists_custom_only_while_a_valid_set_is_on_disk() {
+        assert_eq!(sound_set_options(false), ["Wood", "Glass", "Air", "Classic"]);
+        assert_eq!(sound_set_options(true), ["Wood", "Glass", "Air", "Classic", "Custom"]);
+        assert_eq!(voice::SoundSet::from_label("Custom"), Some(voice::SoundSet::Custom));
+    }
+
+    #[test]
     fn the_screensaver_settings_are_config_entities_and_the_screen_a_diagnostic_one() {
         let entities = screensaver_entities();
         let select = entities.iter().find_map(|(kind, bytes)| (*kind == message_type::LIST_ENTITIES_SELECT).then(|| ListEntitiesSelectResponse::decode(bytes.as_slice()).unwrap())).unwrap();
@@ -1522,6 +1804,34 @@ mod tests {
         assert_eq!(screensaver_change(true, screensaver::delay_from(f32::NAN).map(Change::Delay)), Err("a delay that is not a number"));
         assert_eq!(screensaver::Mode::from_label("Photos"), None);
         assert_eq!(screensaver::Mode::from_label("Black").map(Change::Mode), Some(Change::Mode(screensaver::Mode::Black)));
+    }
+
+    #[test]
+    fn the_language_is_a_config_select_with_automatic_and_every_language() {
+        let (kind, bytes) = language_entity();
+        assert_eq!(kind, message_type::LIST_ENTITIES_SELECT);
+        let select = ListEntitiesSelectResponse::decode(bytes.as_slice()).unwrap();
+        assert_eq!((select.key, select.object_id.as_str(), select.name.as_str()), (LANGUAGE, "language", "Language"));
+        assert_eq!(select.options, ["Automatic", "English", "Čeština"]);
+        assert_eq!(select.entity_category, EntityCategory::Config as i32);
+        assert_eq!([LANGUAGE, HOME_ASSISTANT_LANGUAGE], [VOICE_FILLERS_COMMIT + 1, VOICE_FILLERS_COMMIT + 2]);
+    }
+
+    #[test]
+    fn the_zigbee_router_entities_are_appended_after_the_highest_key() {
+        let entities = radio_entities();
+        let buttons: Vec<ListEntitiesButtonResponse> =
+            entities.iter().filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_BUTTON).map(|(_, bytes)| ListEntitiesButtonResponse::decode(bytes.as_slice()).unwrap()).collect();
+        let button = |object_id: &str| buttons.iter().find(|button| button.object_id == object_id).unwrap();
+        assert_eq!((button("join_zigbee_network").key, button("join_zigbee_network").name.as_str()), (JOIN_ZIGBEE_NETWORK, "Join Zigbee network"));
+        assert_eq!((button("leave_zigbee_network").key, button("leave_zigbee_network").name.as_str()), (LEAVE_ZIGBEE_NETWORK, "Leave Zigbee network"));
+        assert!(buttons.iter().filter(|button| button.object_id.ends_with("zigbee_network")).all(|button| button.entity_category == EntityCategory::Config as i32));
+        let sensors: Vec<ListEntitiesTextSensorResponse> =
+            entities.iter().filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_TEXT_SENSOR).map(|(_, bytes)| ListEntitiesTextSensorResponse::decode(bytes.as_slice()).unwrap()).collect();
+        let network = sensors.iter().find(|sensor| sensor.object_id == "zigbee_network").unwrap();
+        assert_eq!((network.key, network.name.as_str()), (ZIGBEE_NETWORK, "Zigbee network"));
+        assert_eq!([ZIGBEE_NETWORK, JOIN_ZIGBEE_NETWORK, LEAVE_ZIGBEE_NETWORK], [74, 75, 76]);
+        assert_eq!(ZIGBEE_NETWORK, WAKE_WORD_SENSITIVITY + 1);
     }
 
     #[test]

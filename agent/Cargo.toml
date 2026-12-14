@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT"
 description = "Home Assistant integration of the WallView panel: ESPHome native API, optional MQTT"
 
+[features]
+radio-test-pins = []
+
 [dependencies]
 base64 = "0.22"
 libc = "0.2"

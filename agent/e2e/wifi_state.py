@@ -70,7 +70,10 @@ class Client:
                 return None
             self.buffer += chunk
         line, _, self.buffer = self.buffer.partition(b"\n")
-        return json.loads(line)
+        message = json.loads(line)
+        if message["type"] != "state":
+            return self.next_state(deadline)
+        return message
 
     def wait_for(self, condition, timeout=8.0):
         deadline = time.monotonic() + timeout

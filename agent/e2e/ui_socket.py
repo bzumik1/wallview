@@ -43,8 +43,11 @@ def oldest_closed_beyond_four_clients():
         clients.append((client, reader))
     extra, _, _ = first_state()
     clients[0][0].settimeout(3)
+    closed = False
+    deadline = time.time() + 3
     try:
-        closed = clients[0][1].readline() == b""
+        while not closed and time.time() < deadline:
+            closed = clients[0][1].readline() == b""
     except OSError:
         closed = True
     for client, _ in clients[1:]:
@@ -76,9 +79,62 @@ def wait_for(reader, condition, timeout=4.0):
         if not line:
             return None
         state = json.loads(line)
-        if condition(state):
+        if state["type"] == "state" and condition(state):
             return state
     return None
+
+
+def next_line(reader, kind, condition=lambda line: True, timeout=4.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        line = reader.readline()
+        if not line:
+            return None
+        message = json.loads(line)
+        if message["type"] == kind and condition(message):
+            return message
+    return None
+
+
+async def voice_facts_and_refusals():
+    client, reader, state = first_state()
+    client.settimeout(4)
+    first = next_line(reader, "voice")
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+    await api.connect(login=True)
+    entities, _ = await api.list_entities_services()
+    keys = {entity.object_id: entity.key for entity in entities}
+    results = [
+        (
+            "a new client gets the voice line after the state line",
+            first is not None and first["mode"] == "off" and first["muted"] is False and first["microphone"] is None and first["phase"] == "idle" and first["outcome"] is None,
+        ),
+        ("the voice line starts with an audio trouble counter of 0", first is not None and first["audio_trouble"] == 0 and "streaming" not in first),
+        ("the state line keeps its voice object without streaming", "streaming" not in state["voice"] and {"mode", "muted", "status", "volume"} <= state["voice"].keys()),
+    ]
+    api.button_command(keys["listen"])
+    refused = next_line(reader, "voice_refused")
+    results.append(("a Listen press while off is refused:off", refused is not None and refused["result"] == "refused:off" and refused["at"] > 0))
+    api.select_command(keys["voice_assistant"], "Button only")
+    results.append(("the voice line follows the mode", next_line(reader, "voice", lambda line: line["mode"] == "button") is not None))
+    api.button_command(keys["listen"])
+    refused = next_line(reader, "voice_refused")
+    results.append(("a Listen press without a session is refused:no-session", refused is not None and refused["result"] == "refused:no-session"))
+    api.switch_command(keys["microphone_mute"], True)
+    results.append(("the voice line follows the mute", next_line(reader, "voice", lambda line: line["muted"] is True) is not None))
+    api.button_command(keys["listen"])
+    refused = next_line(reader, "voice_refused")
+    results.append(("a Listen press while muted is refused:muted", refused is not None and refused["result"] == "refused:muted"))
+    api.switch_command(keys["microphone_mute"], False)
+    api.select_command(keys["voice_assistant"], "Off")
+    results.append(("the voice line follows the unmute and Off", next_line(reader, "voice", lambda line: line["mode"] == "off" and line["muted"] is False) is not None))
+    other, other_reader, _ = first_state()
+    api.button_command(keys["listen"])
+    results.append(("an event reaches every client connected when it happens", next_line(other_reader, "voice_refused") is not None))
+    other.close()
+    client.close()
+    await api.disconnect()
+    return results
 
 
 def time_event(action, stratum):
@@ -139,6 +195,7 @@ def main():
     synced = wait_for(reader, lambda state: state["time"]["synchronized"])
     client.close()
     results.append(("state pushed after the time event", synced is not None))
+    results.extend(asyncio.run(voice_facts_and_refusals()))
     before, keyed, key = asyncio.run(provision_and_watch())
     results.append(("no key before provisioning", before["api_key"] is False))
     results.append(("state pushed when a key is stored", keyed is not None))

@@ -3,12 +3,14 @@ use std::time::Duration;
 pub const WIFI_GRACE: Duration = Duration::from_secs(20);
 pub const HOME_ASSISTANT_GRACE: Duration = Duration::from_secs(45);
 pub const SIGNED_OUT_HELP: Duration = Duration::from_secs(120);
+const UPDATE_DRAWS: bool = false;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Prompt,
     Update,
     Restart,
+    Voice,
     Identify,
     Info,
     Setup,
@@ -28,6 +30,7 @@ impl Screen {
             Screen::Prompt => "prompt",
             Screen::Update => "update",
             Screen::Restart => "restart",
+            Screen::Voice => "voice",
             Screen::Identify => "identify",
             Screen::Info => "info",
             Screen::Setup => "setup",
@@ -73,6 +76,7 @@ pub struct Situation {
     pub prompt_due: bool,
     pub updating: bool,
     pub restarting: bool,
+    pub voice: bool,
     pub identify: bool,
     pub info_open: bool,
     pub setup: bool,
@@ -106,10 +110,12 @@ pub fn service_screen(situation: &Situation) -> Screen {
 }
 
 pub fn choose(situation: &Situation) -> Screen {
+    let voice = situation.voice && !situation.asleep();
     let ordered = [
         (situation.prompt_due, Screen::Prompt),
-        (situation.updating && !situation.asleep(), Screen::Update),
+        (situation.updating && !situation.asleep() && (UPDATE_DRAWS || !voice), Screen::Update),
         (situation.restarting, Screen::Restart),
+        (voice, Screen::Voice),
         (situation.identify, Screen::Identify),
         (situation.info_open, Screen::Info),
         (situation.setup, Screen::Setup),
@@ -145,6 +151,7 @@ mod tests {
             prompt_due: true,
             updating: true,
             restarting: true,
+            voice: true,
             identify: true,
             info_open: true,
             setup: true,
@@ -158,10 +165,11 @@ mod tests {
             dashboard_loaded: false,
             page_over_setup: true,
         };
-        let steps: [Step; 14] = [
-            (|s| s.prompt_due = false, Screen::Update),
-            (|s| s.updating = false, Screen::Restart),
-            (|s| s.restarting = false, Screen::Identify),
+        let steps: [Step; 15] = [
+            (|s| s.prompt_due = false, Screen::Restart),
+            (|s| s.restarting = false, Screen::Voice),
+            (|s| s.voice = false, Screen::Update),
+            (|s| s.updating = false, Screen::Identify),
             (|s| s.identify = false, Screen::Info),
             (|s| s.info_open = false, Screen::Setup),
             (|s| (s.setup, s.sleep) = (false, Sleep::Clock), Screen::Screensaver),
@@ -211,6 +219,24 @@ mod tests {
             ("dashboard problem", Situation { dashboard_problem: true, ..Situation::default() }, Screen::DashboardProblem),
             ("setup over dashboard problem", Situation { setup: true, dashboard_problem: true, ..Situation::default() }, Screen::Setup),
             ("browser restarting", Situation::default(), Screen::Boot),
+            ("voice", Situation { voice: true, ..loaded() }, Screen::Voice),
+            ("voice over boot", Situation { voice: true, ..Situation::default() }, Screen::Voice),
+            ("voice over setup", Situation { voice: true, setup: true, ..loaded() }, Screen::Voice),
+            ("voice over info", Situation { voice: true, info_open: true, ..loaded() }, Screen::Voice),
+            ("voice over identify", Situation { voice: true, identify: true, ..loaded() }, Screen::Voice),
+            ("voice over Wi-Fi changed", Situation { voice: true, wifi_changed: true, ..loaded() }, Screen::Voice),
+            ("voice over offline", Situation { voice: true, wifi_down_for: seconds(60), ..loaded() }, Screen::Voice),
+            ("voice over signed out", Situation { voice: true, signed_out: true, ..loaded() }, Screen::Voice),
+            ("voice over dashboard problem", Situation { voice: true, dashboard_problem: true, ..loaded() }, Screen::Voice),
+            ("voice over update (no native update screen)", Situation { voice: true, updating: true, ..loaded() }, Screen::Voice),
+            ("update without voice", Situation { updating: true, ..loaded() }, Screen::Update),
+            (
+                "the screensaver keeps voice and update waiting",
+                Situation { voice: true, updating: true, sleep: Sleep::Clock, ..loaded() },
+                Screen::Screensaver,
+            ),
+            ("restart over voice", Situation { voice: true, restarting: true, ..loaded() }, Screen::Restart),
+            ("prompt over voice", Situation { voice: true, prompt_due: true, ..loaded() }, Screen::Prompt),
         ];
         for (name, situation, expected) in rows {
             assert_eq!(choose(&situation), expected, "{name}");
@@ -249,6 +275,17 @@ mod tests {
             assert_eq!(choose(&Situation { updating: true, sleep, ..loaded() }), asleep, "{sleep:?} keeps an update dark");
         }
         assert_eq!(choose(&Situation { updating: true, ..loaded() }), Screen::Update);
+    }
+
+    #[test]
+    fn voice_waits_for_an_awake_display() {
+        for sleep in [Sleep::Clock, Sleep::Black, Sleep::Off] {
+            let asleep = choose(&Situation { sleep, ..loaded() });
+            assert_eq!(choose(&Situation { voice: true, sleep, ..loaded() }), asleep, "{sleep:?}");
+        }
+        assert_eq!(choose(&Situation { voice: true, sleep: Sleep::None, ..loaded() }), Screen::Voice);
+        assert_eq!(Screen::Voice.name(), "voice");
+        assert!(!Screen::Voice.asleep());
     }
 
     #[test]

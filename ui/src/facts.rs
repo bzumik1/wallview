@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::screen::{Situation, Sleep, SIGNED_OUT_HELP};
+use crate::strings::Language;
 
 const MAX_SSID: usize = 32;
 const MAX_SHOWN: usize = 64;
@@ -22,6 +23,7 @@ pub struct Network {
 pub struct Facts {
     pub name: String,
     pub version: String,
+    pub language: Option<String>,
     pub wifi_configured: bool,
     pub wifi_connected: bool,
     pub ssid: Option<String>,
@@ -116,6 +118,7 @@ impl Facts {
         Some(Facts {
             name: shown(&value, "/panel/name", MAX_SHOWN).unwrap_or_default(),
             version: shown(&value, "/panel/version", MAX_SHOWN).unwrap_or_default(),
+            language: keyword(&value, "/panel/language"),
             wifi_configured: flag(&value, "/wifi/configured"),
             wifi_connected: flag(&value, "/wifi/connected"),
             ssid: shown(&value, "/wifi/ssid", MAX_SSID).or_else(|| shown(&value, "/wifi/network", MAX_SSID)),
@@ -140,6 +143,10 @@ impl Facts {
             browser_stalled: flag(&value, "/browser/stalled"),
             browser_certificate: flag(&value, "/browser/certificate"),
         })
+    }
+
+    pub fn language(&self, chosen: Language) -> Language {
+        self.language.as_deref().and_then(Language::from_code).unwrap_or(chosen)
     }
 
     pub fn signal(&self) -> Option<Signal> {
@@ -580,6 +587,19 @@ mod tests {
     fn a_cut_drops_the_space_before_its_ellipsis() {
         let name = format!("{} {}", "a".repeat(62), "b".repeat(10));
         assert_eq!(Facts::parse(&STATE.replace("WallView A1B2", &name)).unwrap().name, format!("{}\u{2026}", "a".repeat(62)));
+    }
+
+    #[test]
+    fn the_language_of_the_agent_wins_over_the_chosen_one() {
+        let czech = Language::from_code("cs").unwrap();
+        let parsed = |language: &str| {
+            Facts::parse(&STATE.replace(r#""version":"2026.12.1""#, &format!(r#""version":"2026.12.1","language":{language}"#))).unwrap()
+        };
+        assert_eq!(parsed(r#""cs""#).language(Language::ENGLISH), czech);
+        assert_eq!(parsed(r#""en""#).language(czech), Language::ENGLISH);
+        assert_eq!(parsed(r#""xx""#).language(czech), czech);
+        assert_eq!(parsed("null").language(czech), czech);
+        assert_eq!(Facts::parse(STATE).unwrap().language(czech), czech);
     }
 
     #[test]

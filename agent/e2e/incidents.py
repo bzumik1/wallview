@@ -129,7 +129,8 @@ async def incident_session(results):
         received.append(("state", time.monotonic(), state))
 
     def on_service(call):
-        received.append(("service", time.monotonic(), call))
+        if call.service not in ("esphome.wallview_voice_fillers_wanted", "esphome.wallview_language_requested"):
+            received.append(("service", time.monotonic(), call))
 
     api.subscribe_home_assistant_states_and_services(on_state, on_service, lambda entity, attribute: None)
     await asyncio.sleep(3)

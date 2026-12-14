@@ -184,7 +184,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/dev-signing.key"
 
       - name: Upload the bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wallview-bundle
           path: |
