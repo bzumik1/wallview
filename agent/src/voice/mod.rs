@@ -1,12 +1,23 @@
 mod aec;
 mod announce;
-mod audio;
+mod badge;
+pub(crate) mod audio;
+pub mod commands;
+mod custom;
 mod echo;
+pub(crate) mod facts;
+pub mod filler_store;
+mod fillers;
+mod gate;
+mod levels;
 mod listener;
 mod measure;
 mod microphone;
 mod pipeline;
+mod prelude;
 mod session;
+mod sounds;
+mod trouble;
 mod wake;
 
 use std::fs;
@@ -14,24 +25,34 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use prost::Message;
 
 use crate::api::{VoiceAssistantConfigurationResponse, VoiceAssistantSetConfiguration, VoiceAssistantWakeWord};
+use crate::clock;
 use crate::device::Device;
 use crate::storage;
+use crate::ui::Link;
 
 use aec::Preset;
 
+use commands::{Input, Ui};
+use facts::{Facts, Outcome, Refusal};
+
+use filler_store::Fillers;
 use listener::{installed_wake_words, InstalledWakeWord, MAX_ACTIVE_WAKE_WORDS};
 use session::Control;
+use trouble::Notify;
+pub use sounds::SoundSet;
 pub use session::Session;
 
 const SETTINGS_FILE: &str = "/data/wallview/voice";
 const MUTE_FILE: &str = "/data/wallview/microphone-mute";
 const MUTE_WARNING_EVERY: Duration = Duration::from_secs(60);
+const TROUBLE_GAP: Duration = Duration::from_millis(100);
+const TROUBLE_IDLE: Duration = Duration::from_secs(1);
 pub const MINIMUM_GAIN: i32 = 0;
 pub const MAXIMUM_GAIN: i32 = 30;
 pub const DEFAULT_GAIN: i32 = 12;
@@ -53,6 +74,8 @@ pub const STATUS_CONVERSATION: &str = "In conversation";
 pub const STATUS_NO_WAKE_WORD: &str = "Wake word not working in Home Assistant";
 pub const STATUS_WAKE_WORD: &str = "Listening for the wake word";
 pub const STATUS_NO_PANEL_WAKE_WORD: &str = "No wake word chosen on the panel";
+pub const STATUS_NO_SCREEN: &str = "Wake word in Home Assistant needs the panel's screen";
+pub const STATUS_DISPLAY_OFF: &str = "Wake word paused while the display is off";
 pub const STATUS_BUTTON: &str = "Waiting for the Listen button";
 pub const STATUS_MUTED: &str = "Microphone off";
 pub const STATUS_MUTE_NOT_SAVED: &str = "Mute not saved";
@@ -154,6 +177,9 @@ struct Settings {
     wake_words: Vec<String>,
     wake_word_mode: Option<Mode>,
     wake_sensitivity: Sensitivity,
+    sound_set: SoundSet,
+    thinking_sound: bool,
+    filler_words: bool,
 }
 
 impl Default for Settings {
@@ -169,6 +195,9 @@ impl Default for Settings {
             wake_words: vec![DEFAULT_WAKE_WORD.to_string()],
             wake_word_mode: None,
             wake_sensitivity: DEFAULT_SENSITIVITY,
+            sound_set: SoundSet::DEFAULT,
+            thinking_sound: true,
+            filler_words: true,
         }
     }
 }
@@ -222,6 +251,9 @@ fn parse_settings(text: &str) -> Settings {
             "wake-words" => settings.wake_words = clean_wake_words(value.split(',')),
             "wake-word-mode" => settings.wake_word_mode = Mode::from_key(value.trim()).filter(|mode| mode.listens_continuously()),
             "wake-sensitivity" => settings.wake_sensitivity = Sensitivity::from_key(value.trim()).unwrap_or(DEFAULT_SENSITIVITY),
+            "sound-set" => settings.sound_set = SoundSet::parse(value.trim()).unwrap_or(SoundSet::DEFAULT),
+            "thinking-sound" => settings.thinking_sound = value.trim() != "off",
+            "filler-words" => settings.filler_words = value.trim() != "off",
             _ => {}
         }
     }
@@ -236,7 +268,7 @@ fn parse_settings(text: &str) -> Settings {
 
 fn format_settings(settings: &Settings) -> String {
     format!(
-        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\necho-cancellation={}\nfollow-up={}\nwake-words={}\nwake-word-mode={}\nwake-sensitivity={}\n",
+        "version={}\nmode={}\ngain={}\nwake-sound={}\nvolume={}\nspeaker-tuning={}\necho-cancellation={}\nfollow-up={}\nwake-words={}\nwake-word-mode={}\nwake-sensitivity={}\nsound-set={}\nthinking-sound={}\nfiller-words={}\n",
         SETTINGS_VERSION,
         settings.mode.key(),
         settings.gain,
@@ -247,8 +279,15 @@ fn format_settings(settings: &Settings) -> String {
         if settings.follow_up { "on" } else { "off" },
         settings.wake_words.join(","),
         settings.wake_word_mode.map_or("", Mode::key),
-        settings.wake_sensitivity.key()
+        settings.wake_sensitivity.key(),
+        settings.sound_set.as_str(),
+        if settings.thinking_sound { "on" } else { "off" },
+        if settings.filler_words { "on" } else { "off" }
     )
+}
+
+pub fn sound_set_labels() -> Vec<String> {
+    SoundSet::listed(sounds::custom_valid()).into_iter().map(|set| set.label().to_string()).collect()
 }
 
 fn parse_mute(read: io::Result<String>) -> bool {
@@ -286,9 +325,23 @@ struct Shared {
     panel_wake_word: OnceLock<bool>,
     status: Mutex<&'static str>,
     changes: AtomicU64,
+    previews: AtomicU64,
     presses: Mutex<Presses>,
-    streaming: AtomicBool,
     session: Mutex<Option<Arc<Control>>>,
+    fillers: Fillers,
+    facts: Mutex<Slot>,
+    trouble_changed: Condvar,
+    trouble_thread: OnceLock<bool>,
+    link: OnceLock<Link>,
+    ui: Mutex<Ui>,
+    levels: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Slot {
+    facts: Facts,
+    published: Option<(Facts, Mode, bool)>,
+    trouble: u64,
 }
 
 #[derive(Clone)]
@@ -298,6 +351,29 @@ pub struct Voice {
 
 impl Voice {
     pub fn load() -> Self {
+        let voice = Voice::open();
+        voice.follow_sounds();
+        voice.fillers().start();
+        voice
+    }
+
+    pub fn fillers(&self) -> &Fillers {
+        &self.shared.fillers
+    }
+
+    fn follow_sounds(&self) {
+        let wanting = self.clone();
+        let notifying = self.clone();
+        let restored = self.stored_sound_set();
+        let spawned = thread::Builder::new()
+            .name("voice-sounds".into())
+            .spawn(move || sounds::follow_custom_directory(restored, move || wanting.stored_sound_set() == SoundSet::Custom, move || notifying.changed()));
+        if let Err(error) = spawned {
+            crate::log_warning!("voice: cannot prepare the sound sets, the Classic sounds play: {error}");
+        }
+    }
+
+    fn open() -> Self {
         let settings = fs::read_to_string(SETTINGS_FILE).map_or_else(|_| Settings::default(), |text| parse_settings(&text));
         if !storage::ready() {
             crate::log_notice!("voice: the microphone counts as muted until storage is ready");
@@ -340,9 +416,16 @@ impl Voice {
                 panel_wake_word: OnceLock::new(),
                 status: Mutex::new(STATUS_DISCONNECTED),
                 changes: AtomicU64::new(0),
+                previews: AtomicU64::new(0),
                 presses: Mutex::new(Presses::default()),
-                streaming: AtomicBool::new(false),
                 session: Mutex::new(None),
+                fillers: Fillers::default(),
+                facts: Mutex::new(Slot::default()),
+                trouble_changed: Condvar::new(),
+                trouble_thread: OnceLock::new(),
+                link: OnceLock::new(),
+                ui: Mutex::new(Ui::default()),
+                levels: Arc::new(AtomicBool::new(false)),
             }),
         }
     }
@@ -351,6 +434,7 @@ impl Voice {
         self.shared.settings.lock().unwrap().mode
     }
 
+    #[cfg(test)]
     pub fn active_mode(&self) -> Mode {
         if self.muted() {
             Mode::Off
@@ -466,6 +550,10 @@ impl Voice {
         self.shared.settings.lock().unwrap().wake_sound
     }
 
+    pub fn thinking_sound(&self) -> bool {
+        self.shared.settings.lock().unwrap().thinking_sound
+    }
+
     pub fn follow_up(&self) -> bool {
         self.shared.settings.lock().unwrap().follow_up
     }
@@ -490,6 +578,36 @@ impl Voice {
         self.shared.settings.lock().unwrap().wake_sensitivity
     }
 
+    fn stored_sound_set(&self) -> SoundSet {
+        self.shared.settings.lock().unwrap().sound_set
+    }
+
+    pub fn sound_set(&self) -> SoundSet {
+        self.stored_sound_set().resolved(sounds::custom_valid())
+    }
+
+    pub fn custom_sound_set_valid(&self) -> bool {
+        sounds::custom_valid()
+    }
+
+    pub fn choose_sound_set(&self, set: SoundSet) {
+        let listed = sounds::custom_valid();
+        sounds::prepare(set);
+        if sounds::custom_valid() != listed {
+            self.changed();
+        }
+        if set == SoundSet::Custom && !sounds::custom_valid() {
+            crate::log_notice!("voice: the Custom sound set was not chosen, it has no valid files");
+            return;
+        }
+        self.update(|settings| settings.sound_set = set);
+        self.shared.previews.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn preview_requests(&self) -> u64 {
+        self.shared.previews.load(Ordering::SeqCst)
+    }
+
     pub fn set_wake_sensitivity(&self, sensitivity: Sensitivity) {
         self.update(|settings| settings.wake_sensitivity = sensitivity);
     }
@@ -499,14 +617,152 @@ impl Voice {
         self.update(|settings| settings.wake_words = wake_words.clone());
     }
 
-    pub fn streaming(&self) -> bool {
-        self.shared.streaming.load(Ordering::SeqCst)
+    pub fn attach(&self, link: Link) {
+        let mut slot = self.shared.facts.lock().unwrap();
+        if self.shared.link.set(link).is_ok() {
+            self.publish(&mut slot);
+        }
     }
 
-    fn set_streaming(&self, streaming: bool) {
-        if self.shared.streaming.swap(streaming, Ordering::SeqCst) != streaming {
-            crate::push::notify();
+    fn publish(&self, slot: &mut Slot) {
+        let Some(link) = self.shared.link.get() else {
+            return;
+        };
+        let current = (slot.facts, self.mode(), self.muted());
+        if slot.published != Some(current) {
+            link.publish_voice(slot.facts.line(current.1, current.2));
+            slot.published = Some(current);
         }
+    }
+
+    fn event(&self, line: String) {
+        self.push(line, false);
+    }
+
+    fn push(&self, line: String, level: bool) {
+        if let Some(link) = self.shared.link.get() {
+            link.push_event(line, level);
+        }
+    }
+
+    pub(crate) fn trouble(&self) -> Notify {
+        let voice = self.clone();
+        Arc::new(move || voice.count_audio_trouble())
+    }
+
+    fn count_audio_trouble(&self) {
+        let mut slot = self.shared.facts.lock().unwrap();
+        slot.trouble += 1;
+        if *self.shared.trouble_thread.get_or_init(|| self.start_trouble_publisher()) {
+            self.shared.trouble_changed.notify_one();
+        } else {
+            slot.facts.audio_trouble = slot.trouble;
+            self.publish(&mut slot);
+        }
+    }
+
+    fn start_trouble_publisher(&self) -> bool {
+        let shared = Arc::downgrade(&self.shared);
+        let spawned = thread::Builder::new().name("voice-trouble".into()).spawn(move || {
+            while let Some(shared) = shared.upgrade() {
+                let voice = Voice { shared };
+                voice.publish_audio_trouble();
+                thread::sleep(TROUBLE_GAP);
+            }
+        });
+        match spawned {
+            Ok(_) => true,
+            Err(error) => {
+                crate::log_warning!("voice: cannot start the audio trouble publisher, every count is published at once: {error}");
+                false
+            }
+        }
+    }
+
+    fn publish_audio_trouble(&self) {
+        let mut slot = self.shared.facts.lock().unwrap();
+        while slot.facts.audio_trouble == slot.trouble {
+            let (waited, _) = self.shared.trouble_changed.wait_timeout(slot, TROUBLE_IDLE).unwrap();
+            slot = waited;
+            if Arc::strong_count(&self.shared) == 1 {
+                return;
+            }
+        }
+        slot.facts.audio_trouble = slot.trouble;
+        self.publish(&mut slot);
+    }
+
+    pub(crate) fn facts(&self) -> Facts {
+        self.shared.facts.lock().unwrap().facts
+    }
+
+    pub(crate) fn levels_flag(&self) -> Arc<AtomicBool> {
+        self.shared.levels.clone()
+    }
+
+    pub(crate) fn levels_wanted(&self) -> bool {
+        self.shared.levels.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn report_in_level(&self, level: u8) {
+        self.push(levels::level_line(self.facts().run, Some(level), None, clock::monotonic_ms()), true);
+    }
+
+    pub(crate) fn report_out_level(&self, level: u8, at: Instant) {
+        self.push(levels::level_line(self.facts().run, None, Some(level), levels::monotonic_ms(at)), true);
+    }
+
+    pub(crate) fn report_filler(&self, at: Instant, until: Instant, envelope: Vec<u8>) {
+        self.event(levels::filler_line(self.facts().run, levels::monotonic_ms(at), levels::monotonic_ms(until), &envelope));
+    }
+
+    pub(crate) fn report_heard(&self, run: u64, text: &str) {
+        if self.shared.ui.lock().unwrap().screen {
+            self.event(levels::heard_line(run, text));
+        }
+    }
+
+    pub(crate) fn update_facts<T>(&self, change: impl FnOnce(&mut Facts) -> T) -> T {
+        let mut slot = self.shared.facts.lock().unwrap();
+        let changed = change(&mut slot.facts);
+        self.publish(&mut slot);
+        changed
+    }
+
+    fn reset_facts(&self, control: &Arc<Control>) {
+        let current = self.shared.session.lock().unwrap();
+        if current.as_ref().is_none_or(|current| Arc::ptr_eq(current, control)) {
+            self.update_facts(|facts| *facts = facts.resting());
+        }
+    }
+
+    pub(crate) fn report_outcome(&self, outcome: Outcome) {
+        self.update_facts(|facts| facts.outcome = Some(outcome));
+        self.event(outcome.event());
+    }
+
+    pub(crate) fn refuse(&self, refusal: Refusal) {
+        self.event(refusal.event());
+    }
+
+    pub(crate) fn indicator(&self, run: u64) -> (Option<Instant>, u64) {
+        let ui = self.shared.ui.lock().unwrap();
+        (ui.confirmed(run), ui.left)
+    }
+
+    pub(crate) fn wake_badge(&self) -> (Option<(Instant, u64)>, Option<Instant>, u64, u64) {
+        let ui = self.shared.ui.lock().unwrap();
+        (ui.wake_confirmed(), ui.connected_at(), ui.left, ui.screens)
+    }
+
+    pub(crate) fn take_stops(&self) -> Vec<(u64, Option<u64>)> {
+        self.shared.ui.lock().unwrap().take_stops()
+    }
+
+    pub fn command(&self, input: Input) {
+        let mut ui = self.shared.ui.lock().unwrap();
+        ui.apply(input);
+        self.shared.levels.store(ui.levels, Ordering::SeqCst);
     }
 
     pub fn status(&self) -> &'static str {
@@ -530,10 +786,23 @@ impl Voice {
     fn changed(&self) {
         self.shared.changes.fetch_add(1, Ordering::SeqCst);
         crate::push::notify();
+        self.publish(&mut self.shared.facts.lock().unwrap());
     }
 
     pub fn set_wake_sound(&self, on: bool) {
         self.update(|settings| settings.wake_sound = on);
+    }
+
+    pub fn set_thinking_sound(&self, on: bool) {
+        self.update(|settings| settings.thinking_sound = on);
+    }
+
+    pub fn filler_words(&self) -> bool {
+        self.shared.settings.lock().unwrap().filler_words
+    }
+
+    pub fn set_filler_words(&self, on: bool) {
+        self.update(|settings| settings.filler_words = on);
     }
 
     pub fn set_follow_up(&self, on: bool) {
@@ -595,11 +864,10 @@ impl Voice {
         }
     }
 
-    fn report_session(&self, control: &Arc<Control>, status: &'static str, streaming: bool) {
+    fn report_session(&self, control: &Arc<Control>, status: &'static str) {
         let current = self.shared.session.lock().unwrap();
         if current.as_ref().is_some_and(|current| Arc::ptr_eq(current, control)) {
             self.set_status(status);
-            self.set_streaming(streaming);
         }
     }
 
@@ -672,9 +940,13 @@ pub fn listen(device: &Device) {
     }
     if device.voice.muted() {
         crate::log_notice!("voice: Listen refused while muted");
+        device.voice.refuse(Refusal::Muted);
         session::play_error_tone(device);
-    } else if device.voice.mode() != Mode::Off {
+    } else if device.voice.mode() == Mode::Off {
+        device.voice.refuse(Refusal::Off);
+    } else {
         crate::log_notice!("voice: Listen while Home Assistant has no voice session, playing the error tone");
+        device.voice.refuse(Refusal::NoSession);
         session::play_error_tone(device);
     }
 }
@@ -682,7 +954,7 @@ pub fn listen(device: &Device) {
 pub fn play_volume_tick(device: &Device) {
     let media_playing = matches!(device.media.state(), crate::media::State::Playing | crate::media::State::Announcing);
     if !media_playing && !device.media.speaker().voice_active() {
-        session::play_aside(device, audio::tick());
+        session::play_aside(device, sounds::pcm(device.voice.sound_set(), sounds::Sound::Tick));
     }
 }
 
@@ -731,6 +1003,40 @@ mod tests {
     use std::thread;
 
     #[test]
+    fn the_audio_trouble_count_never_falls_while_readers_count_at_once_and_ends_complete() {
+        let voice = Voice::unmuted();
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let notify = voice.trouble();
+                thread::spawn(move || (0..500).for_each(|_| notify()))
+            })
+            .collect();
+        let mut last = 0;
+        while readers.iter().any(|reader| !reader.is_finished()) {
+            let seen = voice.facts().audio_trouble;
+            assert!(seen >= last, "{seen} after {last}");
+            last = seen;
+        }
+        readers.into_iter().for_each(|reader| reader.join().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while voice.facts().audio_trouble != 2000 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(voice.facts().audio_trouble, 2000);
+    }
+
+    #[test]
+    fn ui_commands_and_closes_are_applied_without_a_session() {
+        use super::commands::Command;
+        let voice = Voice::unmuted();
+        for connection in 0..200 {
+            voice.command(Input::Command(connection, Command::Levels(true)));
+            voice.command(Input::Closed(connection));
+        }
+        assert_eq!(voice.shared.ui.lock().unwrap().connection, None);
+    }
+
+    #[test]
     fn volume_follows_the_vendor_speaker_curve() {
         assert_eq!(master_level(0), 0);
         assert_eq!(master_level(1), 116);
@@ -759,12 +1065,25 @@ mod tests {
                 wake_words: vec!["okay_nabu".to_string()],
                 wake_word_mode: None,
                 wake_sensitivity: Sensitivity::Moderately,
+                sound_set: SoundSet::Classic,
+                thinking_sound: true,
+                filler_words: true,
             }
         );
         assert_eq!(parse_settings("mode=wake-word\ngain=12\n"), Settings { mode: Mode::WakeWord, gain: 12, wake_word_mode: Some(Mode::WakeWord), ..defaults.clone() });
         assert_eq!(parse_settings("mode=button\ngain=99\nvolume=150\n"), Settings { mode: Mode::Button, gain: MAXIMUM_GAIN, volume: 100, ..defaults.clone() });
         assert_eq!(parse_settings("mode=loud\ngain=x\nwake-sound=off\n"), Settings { mode: Mode::Off, gain: DEFAULT_GAIN, wake_sound: false, ..defaults.clone() });
         assert_eq!(parse_settings("speaker-tuning=off\n"), Settings { speaker_tuning: false, ..defaults.clone() });
+        assert_eq!(parse_settings("thinking-sound=off\n"), Settings { thinking_sound: false, ..defaults.clone() });
+        assert_eq!(parse_settings("thinking-sound=maybe\n"), defaults);
+        assert_eq!(parse_settings("filler-words=off\n"), Settings { filler_words: false, ..defaults.clone() });
+    }
+
+    #[test]
+    fn a_stored_reduce_motion_line_is_ignored() {
+        let settings = Settings { mode: Mode::Button, gain: 7, ..Settings::default() };
+        let stored = format!("{}reduce-motion=on\n", format_settings(&settings));
+        assert_eq!(parse_settings(&stored), settings);
     }
 
     #[test]
@@ -785,7 +1104,7 @@ mod tests {
         for mode in Mode::ALL {
             for wake_word_mode in [Some(Mode::WakeWord), Some(Mode::PanelWakeWord)] {
                 let wake_words = vec!["hey_jarvis".into(), "okay_nabu".into()];
-                let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None, follow_up: true, wake_words, wake_word_mode, wake_sensitivity: Sensitivity::Very };
+                let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None, follow_up: true, wake_words, wake_word_mode, wake_sensitivity: Sensitivity::Very, sound_set: SoundSet::Glass, thinking_sound: false, filler_words: false };
                 assert_eq!(parse_settings(&format_settings(&settings)), settings);
             }
         }
@@ -874,6 +1193,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_custom_set_without_files_reads_as_classic_and_stays_stored() {
+        let voice = Voice::new(Settings { sound_set: SoundSet::Custom, ..Settings::default() }, false, MuteFile::Read);
+        assert_eq!(voice.stored_sound_set(), SoundSet::Custom);
+        assert_eq!(voice.sound_set(), SoundSet::Classic);
+        assert!(format_settings(&voice.shared.settings.lock().unwrap()).contains("\nsound-set=custom\n"));
+        assert!(!sound_set_labels().contains(&"Custom".to_string()));
+    }
+
+    #[test]
+    fn choosing_custom_without_files_changes_nothing() {
+        let voice = Voice::new(Settings { sound_set: SoundSet::Wood, ..Settings::default() }, false, MuteFile::Read);
+        let previews = voice.preview_requests();
+        voice.choose_sound_set(SoundSet::Custom);
+        assert_eq!(voice.sound_set(), SoundSet::Wood);
+        assert_eq!(voice.preview_requests(), previews);
+    }
+
+    #[test]
     fn unsaved_settings_show_in_the_status_after_the_mute() {
         let voice = Voice::unmuted();
         voice.shared.settings_unsaved.store(true, Ordering::SeqCst);
@@ -894,6 +1231,23 @@ mod tests {
             assert_eq!(voice.muted(), chosen);
             assert!(voice.changes() > changes);
         }
+    }
+
+    #[test]
+    fn the_sound_set_defaults_to_classic_and_unknown_values_fall_back_to_it() {
+        assert_eq!(Settings::default().sound_set, SoundSet::Classic);
+        assert_eq!(parse_settings("").sound_set, SoundSet::Classic);
+        assert_eq!(parse_settings("sound-set=bell\n").sound_set, SoundSet::Classic);
+        assert_eq!(parse_settings("sound-set=Wood\n").sound_set, SoundSet::Classic);
+        assert_eq!(parse_settings("sound-set=\n").sound_set, SoundSet::Classic);
+        assert!(format_settings(&Settings::default()).contains("\nsound-set=classic\n"));
+        for set in SoundSet::ALL {
+            let settings = Settings { sound_set: set, ..Settings::default() };
+            assert_eq!(parse_settings(&format_settings(&settings)).sound_set, set);
+            assert_eq!(parse_settings(&format!("sound-set={}\n", set.as_str())).sound_set, set);
+        }
+        assert_eq!(parse_settings("sound-set=custom\n").sound_set, SoundSet::Custom);
+        assert!(format_settings(&Settings { sound_set: SoundSet::Custom, ..Settings::default() }).contains("\nsound-set=custom\n"));
     }
 
     #[test]

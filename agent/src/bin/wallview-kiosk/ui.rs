@@ -20,12 +20,12 @@ pub fn enabled(switch: &Path) -> bool {
     fs::read_to_string(switch).map_or(true, |text| text.trim() != "off")
 }
 
-pub fn language(setting: Option<&str>) -> &'static str {
-    let lower = setting.unwrap_or_default().to_ascii_lowercase();
-    if lower == "cs" || lower.starts_with("cs-") || lower.starts_with("cs_") {
-        "cs"
+pub fn language(setting: Option<&str>) -> String {
+    let primary = setting.unwrap_or_default().split(['-', '_', '.', '@']).next().unwrap_or_default().to_ascii_lowercase();
+    if (2..=3).contains(&primary.len()) && primary.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        primary
     } else {
-        "en"
+        "en".into()
     }
 }
 
@@ -117,12 +117,17 @@ mod tests {
     }
 
     #[test]
-    fn picks_czech_or_english() {
+    fn takes_the_language_code_of_the_setting() {
         assert_eq!(language(Some("cs")), "cs");
         assert_eq!(language(Some("cs-CZ")), "cs");
         assert_eq!(language(Some("CS_cz")), "cs");
+        assert_eq!(language(Some("cs_CZ.UTF-8")), "cs");
+        assert_eq!(language(Some("de_DE.UTF-8@euro")), "de");
         assert_eq!(language(Some("en-GB")), "en");
-        assert_eq!(language(Some("csb")), "en");
+        assert_eq!(language(Some("csb")), "csb");
+        assert_eq!(language(Some("czech")), "en");
+        assert_eq!(language(Some("C.UTF-8")), "en");
+        assert_eq!(language(Some("")), "en");
         assert_eq!(language(None), "en");
     }
 

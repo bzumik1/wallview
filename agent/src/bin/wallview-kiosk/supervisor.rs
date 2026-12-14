@@ -367,7 +367,7 @@ impl Supervisor {
         self.ui_off = false;
         let setting = fs::read_to_string(self.paths.data.join("language")).ok();
         let language = ui::language(setting.as_deref().map(str::trim));
-        let started = ui::prepare_directory(&self.paths.ui.directory).and_then(|()| ui::spawn(&self.paths.ui, &cage::socket(&self.paths.cage), language));
+        let started = ui::prepare_directory(&self.paths.ui.directory).and_then(|()| ui::spawn(&self.paths.ui, &cage::socket(&self.paths.cage), &language));
         match started {
             Ok(pid) => {
                 log(format!("wallview-ui {pid} started"));
@@ -446,7 +446,8 @@ impl Supervisor {
         if preload.is_none() {
             log(format!("no {}, the GPU process cannot start its sandbox", self.paths.preload.display()));
         }
-        let mut environment = flags::environment(Display::Wayland, read("language").as_deref(), preload.is_some());
+        let language = ui::language(read("language").as_deref());
+        let mut environment = flags::environment(Display::Wayland, Some(&language), preload.is_some());
         if let Some(zone) = read("timezone").filter(|zone| valid_time_zone(zone)) {
             environment.push(format!("TZ={zone}"));
         }

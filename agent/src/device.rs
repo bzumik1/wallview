@@ -4,12 +4,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::bluetooth::Bluetooth;
 use crate::command;
 use crate::dark_room::DarkRoom;
 use crate::engine::Engine;
 use crate::kiosk::{self, Restart, Running};
+use crate::language::{Choice, Language};
+use crate::backlight_sign::{forget_level, remember_level, restore_level, Sign, LEVEL_FILE};
 use crate::brightness::{Backlight, Brightness, Curve};
 use crate::presence::Presence;
 use crate::radio::Radio;
@@ -81,9 +84,11 @@ pub struct Device {
     pub radio: Radio,
     pub bluetooth: Bluetooth,
     pub brightness_control: Brightness,
+    backlight_sign: Sign,
     pub presence: Presence,
     pub dark_room: DarkRoom,
     pub screensaver: Screensaver,
+    pub language: Language,
     pub voice: Voice,
     pub sound: Sound,
     pub media: Media,
@@ -128,6 +133,20 @@ fn light_step(scale: f64, integration_s: f64) -> Option<f64> {
     (integration_s > 0.0).then(|| scale * LONGEST_LIGHT_INTEGRATION_S / integration_s.min(LONGEST_LIGHT_INTEGRATION_S))
 }
 
+fn write_duty(duty: u32) -> bool {
+    fs::write(Path::new(BACKLIGHT).join("brightness"), duty.to_string()).is_ok()
+}
+
+fn remember_sign_level(level: u32) {
+    if let Err(error) = remember_level(Path::new(LEVEL_FILE), level) {
+        crate::log_notice!("voice: cannot keep the backlight level in {LEVEL_FILE}: {error}");
+    }
+}
+
+fn set_duty(duty: u32) {
+    write_duty(duty);
+}
+
 fn write_backlight(on: bool) {
     let value = if on { BL_POWER_ON } else { BL_POWER_OFF };
     let _ = fs::write(Path::new(BACKLIGHT).join("bl_power"), value);
@@ -135,6 +154,9 @@ fn write_backlight(on: bool) {
 
 impl Device {
     pub fn detect() -> Self {
+        if let Some(level) = restore_level(Path::new(LEVEL_FILE), set_duty) {
+            crate::log_notice!("voice: the agent died during the backlight sign, the level {level} is written back");
+        }
         let mac = read("/sys/class/net/wlan0/address").unwrap_or_default().to_uppercase();
         let compact = mac.replace(':', "").to_lowercase();
         let id = if compact.is_empty() { "unknown".to_string() } else { compact };
@@ -156,9 +178,11 @@ impl Device {
             radio: Radio::load(update.clone()),
             bluetooth: Bluetooth::load(),
             brightness_control: Brightness::load(),
+            backlight_sign: Sign::default(),
             presence: Presence::load(),
             dark_room: DarkRoom::default(),
             screensaver: Screensaver::load(read(Path::new(BACKLIGHT).join("bl_power")).as_deref() != Some(BL_POWER_OFF)),
+            language: Language::load(),
             voice: Voice::load(),
             sound: Sound::load(),
             media: Media::new(),
@@ -222,6 +246,18 @@ impl Device {
 
     pub fn restart_kiosk(&self) {
         self.restart(kiosk::running(), false);
+    }
+
+    pub fn choose_language(&self, choice: Choice) {
+        if self.language.select(choice) {
+            self.restart_kiosk();
+        }
+    }
+
+    pub fn home_assistant_language(&self, tag: &str) {
+        if self.language.home_assistant(tag) {
+            self.restart_kiosk();
+        }
     }
 
     pub fn restart_kiosk_signed_out(&self) {
@@ -294,7 +330,7 @@ impl Device {
     }
 
     pub fn brightness(&self) -> u32 {
-        read_number(Path::new(BACKLIGHT).join("brightness")).unwrap_or(0.0) as u32
+        self.backlight_sign.read_level(|| read_number(Path::new(BACKLIGHT).join("brightness")).unwrap_or(0.0) as u32)
     }
 
     pub fn backlight_on(&self) -> bool {
@@ -314,8 +350,16 @@ impl Device {
         self.brightness_control.shown_duty(&self.backlight())
     }
 
+    fn backlight_reads_on(&self) -> bool {
+        read(Path::new(BACKLIGHT).join("bl_power")).as_deref() == Some(BL_POWER_ON)
+    }
+
     pub fn display_awake(&self) -> bool {
-        self.backlight_on() && self.screensaver.sleep() == Sleep::None
+        self.backlight_reads_on() && self.screensaver.sleep() == Sleep::None
+    }
+
+    pub fn display_lit(&self) -> bool {
+        self.backlight_reads_on() && self.screensaver.sleep().lit()
     }
 
     pub fn turn_display_off(&self) {
@@ -328,8 +372,36 @@ impl Device {
     }
 
     pub fn write_brightness(&self, value: u32) {
-        let value = value.clamp(1, self.max_brightness().max(1));
-        let _ = fs::write(Path::new(BACKLIGHT).join("brightness"), value.to_string());
+        let max_brightness = self.max_brightness().max(1);
+        self.backlight_sign.write_level(value, max_brightness, Instant::now(), set_duty, remember_sign_level);
+    }
+
+    pub fn start_backlight_sign(&self) -> bool {
+        let read = || read_number(Path::new(BACKLIGHT).join("brightness")).unwrap_or(0.0) as u32;
+        let started = self.backlight_sign.start(self.max_brightness().max(1), Instant::now(), read, remember_sign_level, write_duty);
+        if !started && !self.backlight_sign.active() {
+            forget_level(Path::new(LEVEL_FILE));
+        }
+        if started {
+            self.brightness_control.kick();
+        }
+        started
+    }
+
+    pub fn stop_backlight_sign(&self) -> bool {
+        let stopped = self.backlight_sign.stop(set_duty, || forget_level(Path::new(LEVEL_FILE)));
+        if stopped {
+            self.brightness_control.kick();
+        }
+        stopped
+    }
+
+    pub fn backlight_sign_active(&self) -> bool {
+        self.backlight_sign.active()
+    }
+
+    pub fn backlight_sign_frame(&self, now: Instant) {
+        self.backlight_sign.frame(self.max_brightness().max(1), now, set_duty);
     }
 
     pub fn set_backlight(&self, on: bool) {
@@ -341,8 +413,13 @@ impl Device {
     }
 
     pub fn illuminance(&self) -> Option<f64> {
+        self.illuminance_reading().map(|(lux, _)| lux)
+    }
+
+    pub fn illuminance_reading(&self) -> Option<(f64, f64)> {
         let sensor = self.light_sensor.as_ref()?;
-        Some(read_number(sensor.join("in_illuminance_raw"))? * self.illuminance_step()?)
+        let step = self.illuminance_step()?;
+        Some((read_number(sensor.join("in_illuminance_raw"))? * step, step))
     }
 
     pub fn illuminance_step(&self) -> Option<f64> {

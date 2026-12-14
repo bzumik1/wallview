@@ -1,0 +1,5 @@
+id: wallview_router_guard
+vendor: wallview
+version: "1.0.0"
+component_path:
+  - path: "./"

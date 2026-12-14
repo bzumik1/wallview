@@ -77,6 +77,12 @@ pub fn uptime() -> f64 {
     time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
 }
 
+pub fn monotonic_ms() -> u64 {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
+}
+
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs() as i64).unwrap_or(0)
 }
@@ -150,6 +156,10 @@ pub fn source() -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub fn known() -> bool {
+    source().is_some() && zone().is_some()
 }
 
 pub fn apply_home_assistant(response: &GetTimeResponse, round_trip: Duration) {

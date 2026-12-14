@@ -18,6 +18,9 @@
     },
     "esphome_missing": {
       "message": "Nejdřív přidej {name} v ESPHome."
+    },
+    "not_a_panel": {
+      "message": "Toto zařízení není panel WallView."
     }
   },
   "issues": {
@@ -68,6 +71,18 @@
       "cannot_set_dashboard_url": "Panel novou Dashboard URL nepřijal. Zkontroluj, že je připojený, a zkus to znovu.",
       "dashboard_url_not_applied": "Panel novou Dashboard URL do 10 sekund nepotvrdil. Zkontroluj, že je připojený, a zkus to znovu.",
       "no_previous_url": "Pro tento panel není uložená předchozí Dashboard URL. Nastav místo toho Dashboard URL na zařízení panelu v ESPHome."
+    }
+  },
+  "services": {
+    "regenerate_voice_fillers": {
+      "name": "Znovu vygenerovat výplňová slova",
+      "description": "Znovu namluví výplňová slova panelu hlasem z jeho Assist pipeline a pošle je do panelu.",
+      "fields": {
+        "device_id": {
+          "name": "Panel",
+          "description": "Panel; když zůstane prázdné, všechny panely WallView."
+        }
+      }
     }
   }
 }

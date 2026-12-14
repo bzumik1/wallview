@@ -29,6 +29,7 @@ use crate::incidents::{self, Incidents, Message as IncidentMessage, ReplayClaim,
 use crate::tokens::ApiLink;
 use crate::update::outcome::Outcome as UpdateResult;
 use crate::voice;
+use crate::voice::filler_store;
 
 use frame::Connection;
 pub use frame::Sender;
@@ -45,6 +46,8 @@ const ADVERTISEMENT_BATCH: usize = 16;
 const PROXY_PASSIVE_SCAN: u32 = 1;
 const PROXY_RAW_ADVERTISEMENTS: u32 = 1 << 5;
 const SIGN_IN_REQUESTED_EVENT: &str = "esphome.wallview_sign_in_requested";
+const VOICE_FILLERS_WANTED_EVENT: &str = "esphome.wallview_voice_fillers_wanted";
+const LANGUAGE_REQUESTED_EVENT: &str = "esphome.wallview_language_requested";
 const UPDATE_RESULT_EVENT: &str = "esphome.wallview_update_result";
 const TIME_REQUEST_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const TIME_REQUEST_RETRY: Duration = Duration::from_secs(30);
@@ -266,6 +269,7 @@ pub fn serve(device: Device, keys: KeyStore, services: Services) {
 struct Subscriptions {
     states: bool,
     actions: bool,
+    fillers_wanted_sent: bool,
     advertisements: Option<Subscription>,
     voice: Option<voice::Session>,
     next_time_request: Option<Instant>,
@@ -277,6 +281,7 @@ struct Subscriptions {
     replay_pending: bool,
     resend_result: bool,
     diagnostics: Arc<DiagnosticsCalls>,
+    rest_session: Option<crate::radio::RestClientSession>,
 }
 
 #[derive(Default)]
@@ -318,6 +323,7 @@ fn handle_client(
     let mut session = incidents.session(peer, Instant::now());
     let result = serve_client(connection, &sender, device, keys, key_session, advertisement, services, &mut session, link);
     device.tokens.api_closed(link.id);
+    device.voice.fillers().closed(link.id);
     sender.close();
     let timed_out = sender.write_timed_out()
         || match &result {
@@ -414,8 +420,10 @@ fn serve_client(
     let mut brightness_changes = device.brightness_control.changes();
     let proxy_at_connect = device.bluetooth.proxy_enabled();
     let mut voice_changes = device.voice.changes();
+    let custom_sounds_at_connect = device.voice.custom_sound_set_valid();
     let mut sound_changes = device.sound.changes();
     let mut screensaver_changes = device.screensaver.changes();
+    let mut language_changes = device.language.changes();
     let mut media_changes = device.media.changes();
     let mut update_changes = device.update.changes();
     let mut sign_in_changes = device.tokens.changes();
@@ -483,6 +491,9 @@ fn serve_client(
                 )?;
             }
         }
+        if subscriptions.actions && !std::mem::replace(&mut subscriptions.fillers_wanted_sent, true) {
+            send_message(sender, message_type::HOMEASSISTANT_ACTION_REQUEST, HomeassistantActionRequest { service: VOICE_FILLERS_WANTED_EVENT.into(), is_event: true, ..Default::default() })?;
+        }
         let resend = subscriptions.actions && std::mem::take(&mut subscriptions.resend_result);
         if resend || (subscriptions.actions && result_checked != Some(device.update.changes())) {
             result_checked = Some(device.update.changes());
@@ -514,6 +525,10 @@ fn serve_client(
                 return Ok(Ending::Closed);
             }
         }
+        if custom_sounds_listing_stale(custom_sounds_at_connect, device.voice.custom_sound_set_valid()) {
+            sender.close();
+            return Ok(Ending::Closed);
+        }
         if device.voice.changes() != voice_changes {
             voice_changes = device.voice.changes();
             if subscriptions.states {
@@ -536,6 +551,13 @@ fn serve_client(
                 for (message_type, data) in entities::screensaver_states(device) {
                     sender.send(message_type, &data)?;
                 }
+            }
+        }
+        if device.language.changes() != language_changes {
+            language_changes = device.language.changes();
+            if subscriptions.states {
+                let (message_type, data) = entities::language_state(device);
+                sender.send(message_type, &data)?;
             }
         }
         if device.media.changes() != media_changes {
@@ -744,6 +766,41 @@ fn run_diagnostics(context: &ClientContext, request: &ExecuteServiceRequest, sub
     Ok(())
 }
 
+fn voice_fillers(context: &ClientContext, request: &ExecuteServiceRequest) -> io::Result<()> {
+    let (sender, call_id, with_data) = (context.sender.clone(), request.call_id, request.return_response);
+    if !sender.keyed() {
+        return match call_id {
+            0 => Ok(()),
+            _ => refuse(&sender, call_id, "the filler words need a connection with the panel's API key"),
+        };
+    }
+    let reply: filler_store::Reply = Box::new(move |result| {
+        if let Err(error) = &result {
+            crate::log_notice!("voice: filler words refused: {error}");
+        }
+        if call_id == 0 {
+            return;
+        }
+        let response = service_response(call_id, result.map(|data| if with_data { data } else { Vec::new() }));
+        if let Err(error) = send_message(&sender, message_type::EXECUTE_SERVICE_RESPONSE, response) {
+            crate::log_notice!("voice: filler word answer not sent, closing the connection: {error}");
+            sender.close();
+        }
+    });
+    let text = |index: usize| request.args.get(index).map_or("", |argument| argument.string.as_str());
+    let number = |index: usize| request.args.get(index).map_or(-1, |argument| argument.int);
+    let fillers = context.device.voice.fillers();
+    match request.key {
+        entities::VOICE_FILLERS_USE => fillers.use_keys(
+            filler_store::Keys { link: context.link.id, key: text(0).into(), key_2: text(1).into(), wake_word: text(2).into(), wake_word_2: text(3).into() },
+            reply,
+        ),
+        entities::VOICE_FILLERS_PUT => fillers.put(filler_store::parse_put(text(0), number(1), number(2), text(3), text(4)), reply),
+        _ => fillers.commit(filler_store::parse_commit(text(0), number(1), text(2)), reply),
+    }
+    Ok(())
+}
+
 fn start_replay(sender: &Sender, incidents: &Incidents, claimed: ReplayClaim) {
     let (sender, incidents) = (sender.clone(), incidents.clone());
     thread::spawn(move || {
@@ -793,7 +850,12 @@ fn execute_service(context: &ClientContext, data: &[u8], subscriptions: &mut Sub
     };
     match request.key {
         entities::DIAGNOSTICS => run_diagnostics(context, &request, subscriptions),
+        entities::VOICE_FILLERS_USE | entities::VOICE_FILLERS_PUT | entities::VOICE_FILLERS_COMMIT => voice_fillers(context, &request),
         entities::REPLAY_INCIDENTS => replay_incidents(context, &request, subscriptions, session),
+        entities::HOME_ASSISTANT_LANGUAGE => {
+            entities::home_assistant_language(context.device, &request, context.sender.keyed());
+            Ok(())
+        }
         _ => {
             entities::handle_service(context.device, &request, context.link);
             Ok(())
@@ -806,17 +868,22 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
     let ClientContext { sender, device, keys, key_session, advertisement, services, .. } = *context;
     let incidents = &services.incidents;
     match message_type {
-        HELLO_REQUEST => send_message(
-            sender,
-            HELLO_RESPONSE,
-            HelloResponse {
-                api_version_major: 1,
-                api_version_minor: 10,
-                server_info: format!("WallView {}", env!("CARGO_PKG_VERSION")),
-                name: device.node_name(),
-                ..Default::default()
-            },
-        )?,
+        HELLO_REQUEST => {
+            send_message(
+                sender,
+                HELLO_RESPONSE,
+                HelloResponse {
+                    api_version_major: 1,
+                    api_version_minor: 10,
+                    server_info: format!("WallView {}", env!("CARGO_PKG_VERSION")),
+                    name: device.node_name(),
+                    ..Default::default()
+                },
+            )?;
+            if key_session.key.is_some() && subscriptions.rest_session.is_none() {
+                subscriptions.rest_session = crate::radio::open_rest_client(session.peer());
+            }
+        }
         GET_TIME_RESPONSE if key_session.key.is_some() => {
             if let Some(requested) = subscriptions.pending_time_request.take() {
                 if let Ok(response) = GetTimeResponse::decode(data) {
@@ -855,7 +922,10 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
             send_message(sender, LIST_ENTITIES_DONE, ListEntitiesDoneResponse::default())?;
         }
         SUBSCRIBE_HOMEASSISTANT_SERVICES_REQUEST => {
-            subscriptions.actions = true;
+            let first = !std::mem::replace(&mut subscriptions.actions, true);
+            if first && key_session.key.is_some() {
+                send_message(sender, HOMEASSISTANT_ACTION_REQUEST, HomeassistantActionRequest { service: LANGUAGE_REQUESTED_EVENT.into(), is_event: true, ..Default::default() })?;
+            }
             let now = Instant::now();
             incidents.subscribe(session, false, true, now);
             if std::mem::take(&mut subscriptions.replay_pending) {
@@ -947,6 +1017,7 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 KeyChange::Clear => {
                     let cleared = device.invalidate_sign_in().and_then(|()| keys.clear(key_session)).is_ok();
                     if cleared {
+                        crate::radio::forget_rest_client();
                         device.tokens.sign_out();
                     }
                     cleared
@@ -970,10 +1041,22 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
     Ok(true)
 }
 
+fn custom_sounds_listing_stale(at_connect: bool, now: bool) -> bool {
+    at_connect != now
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bluetooth::Advertisement;
+
+    #[test]
+    fn the_connection_closes_when_the_custom_sound_set_appears_or_disappears() {
+        assert!(!custom_sounds_listing_stale(false, false));
+        assert!(!custom_sounds_listing_stale(true, true));
+        assert!(custom_sounds_listing_stale(false, true));
+        assert!(custom_sounds_listing_stale(true, false));
+    }
 
     #[test]
     fn batches_advertisements_by_sixteen() {

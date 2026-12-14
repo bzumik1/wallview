@@ -14,7 +14,7 @@ const LIGHT_HOLD: Duration = Duration::from_secs(5);
 const MISSING: Duration = Duration::from_secs(10);
 const STUCK: Duration = Duration::from_secs(24 * 60 * 60);
 
-fn usable(lux: f64, step: f64) -> Option<f64> {
+pub(crate) fn usable(lux: f64, step: f64) -> Option<f64> {
     let sees_darkness = step > 0.0 && step <= DARK_LUX;
     (sees_darkness && lux.is_finite() && lux >= 0.0).then_some(lux)
 }

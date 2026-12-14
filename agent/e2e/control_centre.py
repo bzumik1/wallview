@@ -23,7 +23,7 @@ STORAGE_READY = "/run/wallview/storage-ready"
 MUTE_FILE = "/data/wallview/microphone-mute"
 VOICE_FILE = "/data/wallview/voice"
 DISPLAY_FACTS = {"on", "dark_room", "brightness", "auto", "auto_level", "adjustment", "minimum", "maximum", "curve"}
-VOICE_FACTS = {"streaming", "mode", "wake_word_mode", "muted", "status", "volume", "media_muted"}
+VOICE_FACTS = {"mode", "wake_word_mode", "muted", "status", "volume", "media_muted"}
 WAKE_WORD_IN_HA = "Wake word in Home Assistant"
 results = []
 
@@ -104,14 +104,19 @@ class Ui:
         return ui
 
     async def next(self, timeout):
-        line = await asyncio.wait_for(self.reader.readline(), timeout)
-        if not line:
-            raise EOFError
+        deadline = time.monotonic() + timeout
+        while True:
+            line = await asyncio.wait_for(self.reader.readline(), max(deadline - time.monotonic(), 0))
+            if not line:
+                raise EOFError
+            state = json.loads(line)
+            if state["type"] == "state":
+                break
         now = time.monotonic()
         if self.received is not None:
             self.gaps.append(now - self.received)
         self.received = now
-        self.state = json.loads(line)
+        self.state = state
         return self.state
 
     async def until(self, condition, timeout=4.0):

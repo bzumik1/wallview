@@ -1,0 +1,33 @@
+id: wallview_router_guard
+label: WallView Router Guard
+package: custom
+description: Reboots into the bootloader instead of starting the Zigbee stack on a chip whose DEVINFO the stack library would reject, and after repeated restarts
+category: Zigbee|Router
+quality: production
+source:
+  - path: src/wallview_router_guard.c
+provides:
+  - name: wallview_router_guard
+requires:
+  - name: zigbee_pro_stack
+  - name: bootloader_interface
+  - name: iostream
+  - name: udelay
+  - name: zigbee_system_common
+template_contribution:
+  - name: zigbee_af_callback
+    value:
+      callback_type: event_init
+      function_name: wallview_router_guard_init
+toolchain_settings:
+  - option: gcc_linker_option
+    value: "-Wl,--wrap=sli_zigbee_stack_init"
+  - option: llvm_linker_option
+    value: "-Wl,--wrap=sli_zigbee_stack_init"
+
+metadata:
+  nabucasa:
+    wrap_definitions:
+      sli_zigbee_stack_init: "libzigbee-pro-stack.a:zigbee-stack.c.obj"
+    required_wraps:
+      - sli_zigbee_stack_init

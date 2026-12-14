@@ -11,6 +11,8 @@ const LAUNCH_DELAY: Duration = if cfg!(test) { Duration::from_millis(20) } else 
 const BOOTLOADER_PROBES: usize = 4;
 const UPLOAD_ATTEMPTS: usize = 2;
 const VERIFY_WINDOW: Duration = Duration::from_secs(15);
+pub(super) const GUARD_PREFIX: &str = "wallview-guard";
+const GUARD_LIMIT: usize = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Running {
@@ -62,12 +64,28 @@ pub enum Outcome {
     FellBack { running: Running, error: String },
     NotStarted { running: Running, error: String },
     Stuck { running: Running, error: String },
+    Rejected { running: Running, error: String },
+}
+
+enum Verdict {
+    Started(Running),
+    Unanswered(Running),
+    Bootloader { version: String, guard: Option<String> },
 }
 
 pub enum Step<'a> {
     Entering,
     Uploading(&'a str, u8),
     Starting,
+    Guard(&'a str),
+}
+
+pub fn guard_line(output: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(output)
+        .lines()
+        .map(str::trim)
+        .rfind(|line| line.starts_with(GUARD_PREFIX))
+        .map(|line| line.chars().take(GUARD_LIMIT).collect())
 }
 
 pub fn probe_firmware(link: &mut dyn Link, firmware: Firmware) -> io::Result<Option<Running>> {
@@ -120,26 +138,46 @@ fn enter(link: &mut dyn Link, running: &Running) -> io::Result<Result<String, St
     Ok(Err("the bootloader did not start".into()))
 }
 
-fn verify(link: &mut dyn Link, payload: &Payload, version: &str) -> io::Result<Result<Running, Outcome>> {
-    if !bootloader::run(link)? {
-        let error = format!("the bootloader found no application after uploading {}", payload.name);
-        return Ok(Err(Outcome::Stuck { running: Running::Bootloader(version.to_string()), error }));
+fn verify(link: &mut dyn Link, payload: &Payload, version: &str, progress: &mut dyn FnMut(Step)) -> io::Result<Verdict> {
+    let launch = bootloader::run(link)?;
+    let guard = guard_line(&launch.output);
+    if let Some(line) = &guard {
+        crate::log_notice!("radio: {} printed: {line}", payload.name);
+        progress(Step::Guard(line));
+    }
+    if !launch.started {
+        let version = bootloader::menu_version(&launch.output).unwrap_or_else(|| version.to_string());
+        return Ok(Verdict::Bootloader { version, guard });
     }
     let deadline = Instant::now() + VERIFY_WINDOW;
     while Instant::now() < deadline {
         if let Some(running) = probe_firmware(link, payload.firmware)? {
-            return Ok(Ok(running));
+            return Ok(Verdict::Started(running));
         }
     }
-    let running = probe(link, Some(payload.firmware))?;
-    if running.firmware() == Some(payload.firmware) {
-        return Ok(Ok(running));
-    }
-    let error = format!("{} was installed but does not answer", payload.name);
-    Ok(Err(Outcome::Stuck { running, error }))
+    Ok(match probe(link, Some(payload.firmware))? {
+        running if running.firmware() == Some(payload.firmware) => Verdict::Started(running),
+        Running::Bootloader(version) => Verdict::Bootloader { version, guard },
+        running => Verdict::Unanswered(running),
+    })
 }
 
-pub fn install(link: &mut dyn Link, target: &Payload, fallback: Option<&Payload>, running: &Running, progress: &mut dyn FnMut(Step)) -> io::Result<Outcome> {
+fn rejection(payload: &Payload, guard: Option<String>) -> String {
+    let reason = format!("{} started into the bootloader (the chip cannot run it)", payload.firmware.title());
+    match guard {
+        Some(line) => format!("{reason}: {line}"),
+        None => reason,
+    }
+}
+
+pub fn install(
+    link: &mut dyn Link,
+    target: &Payload,
+    fallback: Option<&Payload>,
+    running: &Running,
+    before_fallback: &mut dyn FnMut(&Payload) -> Result<(), String>,
+    progress: &mut dyn FnMut(Step),
+) -> io::Result<Outcome> {
     progress(Step::Entering);
     let version = match enter(link, running)? {
         Ok(version) => version,
@@ -153,16 +191,34 @@ pub fn install(link: &mut dyn Link, target: &Payload, fallback: Option<&Payload>
     };
     let fallback = fallback.filter(|fallback| fallback.data != target.data);
     let mut errors: Vec<String> = Vec::new();
-    for payload in std::iter::once(target).chain(fallback) {
+    let mut rejected: Option<String> = None;
+    'payloads: for payload in std::iter::once(target).chain(fallback) {
+        if !std::ptr::eq(payload, target) {
+            if let Err(error) = before_fallback(payload) {
+                errors.push(error);
+                break;
+            }
+        }
+        rejected = None;
         for _ in 0..UPLOAD_ATTEMPTS {
             match bootloader::upload(link, &payload.data, &mut |percent| progress(Step::Uploading(&payload.name, percent)))? {
                 Upload::Complete => {
                     progress(Step::Starting);
-                    return Ok(match verify(link, payload, &version)? {
-                        Err(outcome) => outcome,
-                        Ok(running) if std::ptr::eq(payload, target) => Outcome::Installed(running),
-                        Ok(running) => Outcome::FellBack { running, error: errors.join("; ") },
-                    });
+                    match verify(link, payload, &version, progress)? {
+                        Verdict::Started(running) if std::ptr::eq(payload, target) => return Ok(Outcome::Installed(running)),
+                        Verdict::Started(running) => return Ok(Outcome::FellBack { running, error: errors.join("; ") }),
+                        Verdict::Unanswered(running) => {
+                            let error = format!("{} was installed but does not answer", payload.name);
+                            return Ok(Outcome::Stuck { running, error });
+                        }
+                        Verdict::Bootloader { version, guard } => {
+                            let error = rejection(payload, guard);
+                            crate::log_warning!("radio: {error}");
+                            errors.push(error);
+                            rejected = Some(version);
+                            continue 'payloads;
+                        }
+                    }
                 }
                 Upload::Failed(error) => {
                     crate::log_warning!("radio: uploading {} failed: {error}", payload.name);
@@ -170,6 +226,9 @@ pub fn install(link: &mut dyn Link, target: &Payload, fallback: Option<&Payload>
                 }
             }
         }
+    }
+    if let Some(version) = rejected {
+        return Ok(Outcome::Rejected { running: Running::Bootloader(version), error: errors.join("; ") });
     }
     let error = format!("{}; the radio waits in the bootloader", errors.join("; "));
     Ok(Outcome::Stuck { running: Running::Bootloader(version), error })

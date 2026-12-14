@@ -1,0 +1,4 @@
+[
+  { "code": "en", "name": "English", "locale": "en_US.UTF-8" },
+  { "code": "cs", "name": "Čeština", "locale": "cs_CZ.UTF-8" }
+]

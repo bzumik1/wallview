@@ -2,7 +2,7 @@ import { html, render } from "lit";
 import type { WallViewCard } from "./cards/base";
 import { hasDetails } from "./cards/tile";
 import { loadDetails } from "./lazy";
-import { formatTime, numberFormat } from "./fmt";
+import { formatTime, numberFormat, useHomeTimeZone } from "./fmt";
 import { domainOf, type HomeAssistant, type PanelInfo } from "./hass";
 import { t } from "./i18n";
 import { icon } from "./icons";
@@ -261,6 +261,7 @@ export class WallViewPanel extends HTMLElement {
   set narrow(_narrow: boolean) {}
 
   connectedCallback(): void {
+    useHomeTimeZone(true);
     window.clearTimeout(this.timers.unmount);
     this.unmountTouch?.();
     this.unmountTouch = undefined;
@@ -289,6 +290,7 @@ export class WallViewPanel extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    useHomeTimeZone(false);
     window.removeEventListener("pointerdown", this.windowDown, { capture: true });
     window.removeEventListener("pointerup", this.windowUp, { capture: true });
     window.removeEventListener("pointercancel", this.windowUp, { capture: true });

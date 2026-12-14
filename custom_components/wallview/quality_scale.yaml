@@ -1,8 +1,6 @@
 rules:
   # Bronze
-  action-setup:
-    status: exempt
-    comment: The integration registers no actions.
+  action-setup: done
   appropriate-polling:
     status: exempt
     comment: The integration does not poll.
@@ -13,9 +11,7 @@ rules:
   dependency-transparency:
     status: exempt
     comment: No third-party library is used; the panel is reached through the ESPHome integration.
-  docs-actions:
-    status: exempt
-    comment: The integration registers no actions.
+  docs-actions: done
   docs-conditions:
     status: exempt
     comment: The integration provides no conditions.
@@ -52,9 +48,7 @@ rules:
   unique-config-entry: done
 
   # Silver
-  action-exceptions:
-    status: exempt
-    comment: The integration registers no actions.
+  action-exceptions: done
   config-entry-unloading: done
   docs-configuration-parameters: done
   docs-installation-parameters:

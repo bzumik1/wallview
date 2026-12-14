@@ -65,6 +65,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 - [Speaker acoustics](speaker-acoustics.md): speaker measurements with the panel's microphones and the evidence behind the tuning chain.
 - [Acoustic echo cancellation](aec.md): removing the panel's own speaker from the microphone signal (design and offline bench; in the agent behind a setting that is off by default).
 - [AEC night test](aec-night-test.md): an unattended recording run for the echo canceller work (procedure).
+- [Voice calibration and room tests](voice-calibration.md): measuring the wake word, end of speech, latency, the Sound level and the echo canceller in a room with a calibrated talker (procedure and `tools/voice-room/`).
 
 ## Radio
 

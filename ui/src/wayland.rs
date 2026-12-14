@@ -26,6 +26,8 @@ pub enum Event {
     Frame,
     Presented(u64),
     Discarded,
+    Callback(u64),
+    Feedback { serial: u64, presented: bool },
     Released,
     Touch(Contact),
     Closed,
@@ -78,6 +80,12 @@ impl Drop for Memory {
 
 struct Solid;
 
+#[derive(Clone, Copy)]
+enum Content {
+    Buffer(usize),
+    Solid(u8),
+}
+
 pub struct Presenter {
     queue: EventQueue<State>,
     handle: QueueHandle<State>,
@@ -91,6 +99,9 @@ pub struct Presenter {
     solids: Vec<wl_buffer::WlBuffer>,
     _solid_memory: Memory,
     window: Option<Window>,
+    serial: u64,
+    damage: Option<(i32, i32, i32, i32)>,
+    last: Option<Content>,
     pub globals: Vec<String>,
 }
 
@@ -156,6 +167,9 @@ impl Presenter {
             solids,
             _solid_memory: solid_memory,
             window: None,
+            serial: 0,
+            damage: None,
+            last: None,
             globals: names,
         };
         presenter.roundtrip()?;
@@ -262,6 +276,10 @@ impl Presenter {
         self.window.is_some()
     }
 
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
     pub fn has_feedback(&self) -> bool {
         self.presentation.is_some()
     }
@@ -274,6 +292,7 @@ impl Presenter {
         if let Some(window) = self.window.take() {
             destroy(window);
         }
+        self.last = None;
         self.queue.flush().map_err(|error| format!("wayland: {error}"))
     }
 
@@ -286,9 +305,33 @@ impl Presenter {
         };
         fill(self.memory.buffer(index));
         self.state.busy[index] = true;
+        self.last = Some(Content::Buffer(index));
         let buffer = self.buffers[index].clone();
         self.commit(&buffer, false, opaque)?;
         Ok(true)
+    }
+
+    pub fn present_part(&mut self, fill: impl FnOnce(usize, &mut [u8]) -> (i32, i32, i32, i32), opaque: bool) -> Result<bool, String> {
+        if self.window.is_none() {
+            return Ok(false);
+        }
+        let Some(index) = self.state.busy.iter().position(|busy| !busy) else {
+            return Ok(false);
+        };
+        self.damage = Some(fill(index, self.memory.buffer(index)));
+        self.state.busy[index] = true;
+        self.last = Some(Content::Buffer(index));
+        let buffer = self.buffers[index].clone();
+        self.commit(&buffer, false, opaque)?;
+        Ok(true)
+    }
+
+    pub fn snapshot(&mut self) -> Option<Vec<u8>> {
+        self.window.as_ref()?;
+        match self.last? {
+            Content::Buffer(index) => Some(self.memory.buffer(index).to_vec()),
+            Content::Solid(alpha) => Some([0, 0, 0, alpha].repeat(BUFFER_BYTES / 4)),
+        }
     }
 
     pub fn present_solid(&mut self, alpha: u8, opaque: bool) -> Result<bool, String> {
@@ -301,6 +344,7 @@ impl Presenter {
             return self.present(|target| target.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| *pixel = [0, 0, 0, alpha]), opaque);
         }
         let buffer = self.solids[level].clone();
+        self.last = Some(Content::Solid(fade::level_alpha(level)));
         self.commit(&buffer, true, opaque)?;
         Ok(true)
     }
@@ -321,8 +365,8 @@ impl Presenter {
         }
         let surface = &window.surface;
         surface.attach(Some(buffer), 0, 0);
-        let (width, height) = if solid { (1, 1) } else { (WIDTH, HEIGHT) };
-        surface.damage_buffer(0, 0, width, height);
+        let (x, y, width, height) = self.damage.take().unwrap_or(if solid { (0, 0, 1, 1) } else { (0, 0, WIDTH, HEIGHT) });
+        surface.damage_buffer(x, y, width, height);
         let region = self.compositor.create_region(&self.handle, ());
         if opaque {
             let (width, height) = self.surface_size();
@@ -330,9 +374,10 @@ impl Presenter {
         }
         surface.set_opaque_region(Some(&region));
         region.destroy();
-        surface.frame(&self.handle, ());
+        self.serial += 1;
+        surface.frame(&self.handle, self.serial);
         if let Some(presentation) = &self.presentation {
-            presentation.feedback(surface, &self.handle, ());
+            presentation.feedback(surface, &self.handle, self.serial);
         }
         surface.commit();
         self.window = Some(window);
@@ -437,20 +482,28 @@ impl Dispatch<wl_buffer::WlBuffer, Solid> for State {
     fn event(_: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, _: &Solid, _: &Connection, _: &QueueHandle<Self>) {}
 }
 
-impl Dispatch<wl_callback::WlCallback, ()> for State {
-    fn event(state: &mut Self, _: &wl_callback::WlCallback, event: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+impl Dispatch<wl_callback::WlCallback, u64> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        serial: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         if let wl_callback::Event::Done { .. } = event {
             state.events.push(Event::Frame);
+            state.events.push(Event::Callback(*serial));
         }
     }
 }
 
-impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, ()> for State {
+impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, u64> for State {
     fn event(
         state: &mut Self,
         _: &wp_presentation_feedback::WpPresentationFeedback,
         event: wp_presentation_feedback::Event,
-        _: &(),
+        serial: &u64,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -458,8 +511,12 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, ()> for State {
             wp_presentation_feedback::Event::Presented { tv_sec_hi, tv_sec_lo, tv_nsec, .. } => {
                 let seconds = ((tv_sec_hi as u64) << 32) | tv_sec_lo as u64;
                 state.events.push(Event::Presented(seconds * 1_000_000_000 + tv_nsec as u64));
+                state.events.push(Event::Feedback { serial: *serial, presented: true });
             }
-            wp_presentation_feedback::Event::Discarded => state.events.push(Event::Discarded),
+            wp_presentation_feedback::Event::Discarded => {
+                state.events.push(Event::Discarded);
+                state.events.push(Event::Feedback { serial: *serial, presented: false });
+            }
             _ => {}
         }
     }

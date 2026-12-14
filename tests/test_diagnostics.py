@@ -75,6 +75,14 @@ async def test_diagnostics(
             },
         },
         "panel": PANEL_ANSWER,
+        "voice_fillers": {
+            "key": "",
+            "key_2": "",
+            "held": [],
+            "generation": {},
+            "attempts": 0,
+            "push_error": None,
+        },
     }
     assert len(calls) == 1
     assert calls[0].return_response

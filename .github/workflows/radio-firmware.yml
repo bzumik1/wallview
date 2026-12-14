@@ -51,6 +51,7 @@ jobs:
         manifest:
           - nspanel_pro_zigbee_ncp
           - nspanel_pro_zigbee_router
+          - nspanel_pro_zigbee_router_report
           - nspanel_pro_openthread_rcp
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -62,8 +63,10 @@ jobs:
           git init -q "$builder"
           git -C "$builder" fetch -q --depth 1 "https://github.com/$BUILDER_REPO" "$BUILDER_REF"
           git -C "$builder" checkout -q FETCH_HEAD
-          mkdir -p "$builder/manifests/wallview" "$builder/artifacts"
+          mkdir -p "$builder/manifests/wallview" "$builder/src/zigbee_router/extension" "$builder/artifacts"
           cp radio-firmware/manifests/*.yaml "$builder/manifests/wallview/"
+          [ -z "$(find radio-firmware/extension -type l -print)" ]
+          cp -R radio-firmware/extension/. "$builder/src/zigbee_router/extension/"
       - name: Revoke the write token on branch builds
         if: needs.draft.outputs.tag == ''
         env:

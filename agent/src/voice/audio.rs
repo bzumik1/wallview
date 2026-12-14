@@ -1,7 +1,8 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -10,8 +11,12 @@ use std::thread::{self, JoinHandle};
 
 use super::aec::Preset;
 use super::echo::{self, EchoPath, Reference, ReferenceConditioner, SharedLoopback};
+use super::levels::{OutMeter, Tap};
 use super::measure::{self, InjectedInput};
 use super::microphone::{high_pass, Chunk, Conditioner, Meter, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SETTLE_SAMPLES};
+use super::prelude::{self, Depth, Ended, Feed, Outlet, Report, Shared, Status, Writer};
+use super::sounds::Thinking;
+use super::trouble::{self, Notify};
 use crate::media::{Claim, Format, Speaker, Tuning, CEILING_DBFS};
 
 pub use super::microphone::{CHUNK_SAMPLES, SAMPLE_RATE};
@@ -21,6 +26,8 @@ pub const VOICE_FORMAT: Format = Format { rate: SAMPLE_RATE, channels: 1 };
 const CAPTURE_DEVICE: &str = "hw:CARD=PDM,DEV=0";
 const PLAYBACK_DEVICE: &str = "plughw:CARD=Pro,DEV=0";
 const PLAYBACK_START_MICROSECONDS: &str = "100000";
+const PRELUDE_PERIOD_MICROSECONDS: &str = "10000";
+const PRELUDE_START_MICROSECONDS: &str = "30000";
 const REAP_POLL: Duration = Duration::from_millis(20);
 const FULL_SCALE: f64 = 32_768.0;
 const LEVEL_BINS: usize = 120;
@@ -221,6 +228,7 @@ fn spawn_reader(
     mut source: impl Read + Send + 'static,
     mut conditioner: Conditioner,
     gain: impl Fn() -> i32 + Send + 'static,
+    backlog: impl Fn() -> usize + Send + 'static,
     deliver: impl Fn(Chunk) -> bool + Send + 'static,
     ended: impl FnOnce(&AtomicBool) + Send + 'static,
     stopping: Arc<AtomicBool>,
@@ -231,7 +239,7 @@ fn spawn_reader(
             match source.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(length) => {
-                    for chunk in conditioner.push(&buffer[..length], gain()) {
+                    for chunk in conditioner.push_with_backlog(&buffer[..length], gain(), backlog()) {
                         if !deliver(chunk) {
                             return;
                         }
@@ -267,6 +275,7 @@ impl Capture {
         echo_cancellation: Option<Preset>,
         injection: Option<measure::Injection>,
         meter: Meter,
+        trouble: Notify,
         deliver: impl Fn(Chunk) -> bool + Send + 'static,
         ended: impl FnOnce(&AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
@@ -275,7 +284,7 @@ impl Capture {
             let stopping = Arc::new(AtomicBool::new(false));
             let feeding = Arc::new(AtomicBool::new(injection == measure::Injection::WakeWord));
             let input = InjectedInput::new(file, feeding.clone(), stopping.clone());
-            let reader = spawn_reader(input, Conditioner::new().metered(meter), gain, deliver, ended, stopping.clone())?;
+            let reader = spawn_reader(input, Conditioner::new().metered(meter), gain, || 0, deliver, ended, stopping.clone())?;
             return Ok(Capture { child: None, reader: Some(reader), stopping, reference: None, watcher: None, test_input: Some(feeding) });
         }
         let (rate, channels) = (SAMPLE_RATE.to_string(), CAPTURE_CHANNELS.to_string());
@@ -284,7 +293,7 @@ impl Capture {
             .args(&arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(if echo_cancellation.is_some() { Stdio::piped() } else { Stdio::inherit() })
+            .stderr(Stdio::piped())
             .spawn()?;
         let Some(stdout) = child.stdout.take() else {
             stop(&mut child);
@@ -292,19 +301,16 @@ impl Capture {
         };
         let mut conditioner = Conditioner::new();
         let mut reference = None;
-        let mut watcher = None;
-        if let Some(preset) = echo_cancellation {
-            let microphone_overrun = Arc::new(AtomicBool::new(false));
-            if let Some(stderr) = child.stderr.take() {
-                match echo::watch_overruns(stderr, "voice-capture-log", microphone_overrun.clone()) {
-                    Ok(thread) => watcher = Some(thread),
-                    Err(error) => {
-                        stop(&mut child);
-                        return Err(error);
-                    }
-                }
+        let microphone_overrun = Arc::new(AtomicBool::new(false));
+        let watcher = match child.stderr.take().map(|stderr| watch_overruns(stderr, "voice-capture-log", microphone_overrun.clone(), trouble.clone())).transpose() {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                stop(&mut child);
+                return Err(error);
             }
-            match open_reference() {
+        };
+        if let Some(preset) = echo_cancellation {
+            match open_reference(trouble) {
                 Ok((opened, loopback, reference_overrun)) => {
                     conditioner = Conditioner::with_echo(EchoPath::new(preset, loopback, vec![microphone_overrun, reference_overrun]));
                     reference = Some(opened);
@@ -313,7 +319,8 @@ impl Capture {
             }
         }
         let stopping = Arc::new(AtomicBool::new(false));
-        match spawn_reader(stdout, conditioner.metered(meter), gain, deliver, ended, stopping.clone()) {
+        let descriptor = stdout.as_raw_fd();
+        match spawn_reader(stdout, conditioner.metered(meter), gain, move || piped_bytes(descriptor), deliver, ended, stopping.clone()) {
             Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference, watcher, test_input: None }),
             Err(error) => {
                 stop(&mut child);
@@ -332,7 +339,7 @@ impl Capture {
     }
 }
 
-fn open_reference() -> io::Result<(Reference, SharedLoopback, Arc<AtomicBool>)> {
+fn open_reference(trouble: Notify) -> io::Result<(Reference, SharedLoopback, Arc<AtomicBool>)> {
     let (rate, channels) = (echo::REFERENCE_RATE.to_string(), echo::REFERENCE_CHANNELS.to_string());
     let mut child = Command::new("arecord")
         .args(["-q", "-D", echo::REFERENCE_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", &channels, "-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS])
@@ -353,7 +360,7 @@ fn open_reference() -> io::Result<(Reference, SharedLoopback, Arc<AtomicBool>)> 
         .name("voice-reference".into())
         .spawn(move || echo::read_reference(stdout, conditioner, &shared))
         .map(|reader| threads.push(reader))
-        .and_then(|()| echo::watch_overruns(stderr, "voice-reference-log", overrun.clone()))
+        .and_then(|()| watch_overruns(stderr, "voice-reference-log", overrun.clone(), trouble))
         .map(|watcher| threads.push(watcher));
     if let Err(error) = spawned {
         stop(&mut child);
@@ -363,6 +370,14 @@ fn open_reference() -> io::Result<(Reference, SharedLoopback, Arc<AtomicBool>)> 
         return Err(error);
     }
     Ok((Reference { child, threads }, loopback, overrun))
+}
+
+fn watch_overruns(stderr: ChildStderr, name: &'static str, overrun: Arc<AtomicBool>, notify: Notify) -> io::Result<JoinHandle<()>> {
+    trouble::watch(stderr, name, notify, move |line| {
+        if line.contains("overrun") {
+            overrun.store(true, Ordering::SeqCst);
+        }
+    })
 }
 
 fn stop(child: &mut Child) {
@@ -393,44 +408,153 @@ impl Drop for Capture {
     }
 }
 
+pub struct FirstWritten {
+    at: Arc<OnceLock<Instant>>,
+    then: Box<dyn Fn() + Send>,
+}
+
+impl FirstWritten {
+    pub fn new(then: impl Fn() + Send + 'static) -> Self {
+        FirstWritten { at: Arc::new(OnceLock::new()), then: Box::new(then) }
+    }
+
+    pub fn set(&self, now: Instant) {
+        if self.at.set(now).is_ok() {
+            (self.then)();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn get(&self) -> Option<&Instant> {
+        self.at.get()
+    }
+}
+
 pub struct Playback {
-    samples: Option<Sender<Vec<u8>>>,
+    samples: Option<Sender<Feed>>,
     writer: Option<JoinHandle<()>>,
     child: Arc<Mutex<Option<Child>>>,
     stopping: Arc<AtomicBool>,
     first_written: Arc<OnceLock<Instant>>,
+    prelude: Option<Arc<Shared>>,
     _speaker: Claim,
 }
 
+struct Player {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+fn aplay_arguments(format: Format, prelude: bool) -> Vec<String> {
+    let rate = format.rate.to_string();
+    let channels = format.channels.to_string();
+    let mut arguments = vec!["-q", "-D", PLAYBACK_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", &channels];
+    if prelude {
+        arguments.extend(["-F", PRELUDE_PERIOD_MICROSECONDS, "-R", PRELUDE_START_MICROSECONDS]);
+    } else {
+        arguments.extend(["-R", PLAYBACK_START_MICROSECONDS]);
+    }
+    arguments.into_iter().map(str::to_string).collect()
+}
+
+fn spawn_player(format: Format, prelude: bool) -> io::Result<Player> {
+    let mut child = Command::new("aplay")
+        .args(aplay_arguments(format, prelude))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let Some(stdin) = child.stdin.take() else {
+        stop(&mut child);
+        return Err(io::Error::other("aplay has no input"));
+    };
+    Ok(Player { child, stdin })
+}
+
+fn piped_bytes_of(descriptor: std::os::fd::RawFd) -> Option<usize> {
+    let mut bytes: libc::c_int = 0;
+    let read = unsafe { libc::ioctl(descriptor, libc::FIONREAD as _, &mut bytes) };
+    (read == 0).then(|| usize::try_from(bytes).unwrap_or(0))
+}
+
+const PIPE_CAPACITY: usize = 65536;
+
+fn piped_bytes(descriptor: std::os::fd::RawFd) -> usize {
+    piped_bytes_of(descriptor).unwrap_or(PIPE_CAPACITY)
+}
+
+fn piped_samples(stdin: &impl AsRawFd) -> Option<usize> {
+    piped_bytes_of(stdin.as_raw_fd()).map(|bytes| bytes / 2)
+}
+
 impl Playback {
-    pub fn start(speaker: Claim, format: Format, tap: Option<File>, finished: impl FnOnce(&AtomicBool, bool) + Send + 'static) -> io::Result<Self> {
-        let mut child = Command::new("aplay")
-            .args(["-q", "-D", PLAYBACK_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &format.rate.to_string(), "-c", &format.channels.to_string(), "-R", PLAYBACK_START_MICROSECONDS])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()?;
-        let Some(stdin) = child.stdin.take() else {
-            stop(&mut child);
-            return Err(io::Error::other("aplay has no input"));
+    pub fn start(speaker: Claim, format: Format, tap: Option<File>, levels: Option<Tap>, trouble: Notify, written: impl Fn() + Send + 'static, finished: impl FnOnce(&AtomicBool, bool) + Send + 'static) -> io::Result<Self> {
+        let Player { mut child, stdin } = spawn_player(format, false)?;
+        if let Some(stderr) = child.stderr.take() {
+            if let Err(error) = trouble::watch(stderr, "voice-playback-log", trouble, |_| {}) {
+                stop(&mut child);
+                return Err(error);
+            }
+        }
+        let owner = child.id();
+        Playback::run(speaker, child, None, written, finished, move |received, output, first_written, _| write_all(stdin, received, output, format, tap, first_written, OutMeter::new(levels, format), owner))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_prelude(speaker: Claim, thinking: Thinking, set: &'static str, stream_tap: Option<File>, levels: Option<Tap>, trouble: Notify, written: impl Fn() + Send + 'static, finished: impl FnOnce(&AtomicBool, bool) + Send + 'static) -> io::Result<Self> {
+        let Player { mut child, stdin } = spawn_player(VOICE_FORMAT, true)?;
+        let shared = Arc::new(Shared::new(set));
+        let watcher = match child.stderr.take().map(|stderr| prelude::count_underruns(stderr, shared.report.clone(), trouble)).transpose() {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                stop(&mut child);
+                return Err(error);
+            }
         };
+        let owner = child.id();
+        let writing = shared.clone();
+        Playback::run(speaker, child, Some(shared), written, finished, move |received, output, first_written, stopping| {
+            let mut status = Status::new(owner);
+            let mut depth = || Depth { device: status.read(), piped: piped_samples(&stdin) };
+            let mut outlet = Outlet::new(&stdin, output, stream_tap, first_written, &writing, levels);
+            let mut writer = Writer::new(thinking, Instant::now());
+            if let Some(hold) = measure::filler_hold_samples() {
+                writer.set_hold(hold);
+            }
+            let delivered = prelude::drive(writer, &received, stopping, &mut depth, &mut outlet).is_ok();
+            drop(stdin);
+            if let Some(watcher) = watcher {
+                let _ = watcher.join();
+            }
+            delivered
+        })
+    }
+
+    fn run(
+        speaker: Claim,
+        child: Child,
+        prelude: Option<Arc<Shared>>,
+        written: impl Fn() + Send + 'static,
+        finished: impl FnOnce(&AtomicBool, bool) + Send + 'static,
+        write: impl FnOnce(Receiver<Feed>, &Speaker, &FirstWritten, &AtomicBool) -> bool + Send + 'static,
+    ) -> io::Result<Self> {
         let child = Arc::new(Mutex::new(Some(child)));
         let (samples, received) = mpsc::channel();
         let output = speaker.speaker();
         let waiting = child.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = stopping.clone();
-        let first_written = Arc::new(OnceLock::new());
-        let written = first_written.clone();
+        let first = FirstWritten::new(written);
+        let first_written = first.at.clone();
         let writer = thread::Builder::new().name("voice-playback".into()).spawn(move || {
-            let delivered = write_all(stdin, received, &output, format, tap, &written);
+            let delivered = write(received, &output, &first, &stopped);
             let exited = reap(&waiting);
             if !stopped.load(Ordering::SeqCst) {
                 finished(&stopped, delivered && exited);
             }
         });
         match writer {
-            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping, first_written, _speaker: speaker }),
+            Ok(writer) => Ok(Playback { samples: Some(samples), writer: Some(writer), child, stopping, first_written, prelude, _speaker: speaker }),
             Err(error) => {
                 if let Some(mut child) = child.lock().unwrap().take() {
                     stop(&mut child);
@@ -440,10 +564,14 @@ impl Playback {
         }
     }
 
-    pub fn write(&self, data: Vec<u8>) {
+    fn send(&self, feed: Feed) {
         if let Some(samples) = &self.samples {
-            let _ = samples.send(data);
+            let _ = samples.send(feed);
         }
+    }
+
+    pub fn write(&self, data: Vec<u8>) {
+        self.send(Feed::Answer(data));
     }
 
     pub fn finish(&mut self) {
@@ -452,6 +580,52 @@ impl Playback {
 
     pub fn first_written(&self) -> Arc<OnceLock<Instant>> {
         self.first_written.clone()
+    }
+
+    pub fn preluding(&self) -> bool {
+        self.prelude.as_ref().is_some_and(|shared| !shared.taken())
+    }
+
+    pub fn report(&self) -> Option<Arc<Mutex<Report>>> {
+        self.prelude.as_ref().map(|shared| shared.report.clone())
+    }
+
+    pub fn take_for_answer(&self) -> bool {
+        self.samples.is_some() && self.prelude.as_ref().is_some_and(|shared| shared.take())
+    }
+
+    pub fn play_filler(&self, text: String, key: String, samples: Arc<[i16]>) {
+        if let Some(shared) = self.prelude.as_ref().filter(|shared| !shared.taken()) {
+            let mut report = shared.report.lock().unwrap();
+            report.filler = Some((text, key));
+            report.filler_committed = Some(Instant::now());
+            drop(report);
+            self.send(Feed::Filler(samples));
+        }
+    }
+
+    pub fn record_answer(&self, tap: Option<File>) {
+        if let Some(shared) = &self.prelude {
+            *shared.answer_tap.lock().unwrap() = tap;
+        }
+    }
+
+    pub fn fade_out(&self, ended: Ended) {
+        if let Some(shared) = self.prelude.as_ref().filter(|shared| !shared.taken()) {
+            shared.ending(ended);
+            self.send(Feed::FadeOut(ended));
+        }
+    }
+
+    pub fn end_with(&self, tone: Vec<u8>) -> bool {
+        if !self.take_for_answer() {
+            return false;
+        }
+        if let Some(shared) = &self.prelude {
+            shared.ending(Ended::Error);
+        }
+        self.send(Feed::EndWith(tone));
+        true
     }
 }
 
@@ -478,7 +652,7 @@ fn reap(child: &Mutex<Option<Child>>) -> bool {
     }
 }
 
-fn record(tap: &mut Option<File>, data: &[u8]) {
+pub(super) fn record(tap: &mut Option<File>, data: &[u8]) {
     if let Some(file) = tap {
         if let Err(error) = file.write_all(data) {
             crate::log_warning!("voice: cannot write the test answer: {error}");
@@ -487,18 +661,29 @@ fn record(tap: &mut Option<File>, data: &[u8]) {
     }
 }
 
-fn write_all(mut stdin: ChildStdin, received: Receiver<Vec<u8>>, speaker: &Speaker, format: Format, mut tap: Option<File>, first_written: &OnceLock<Instant>) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn write_all(mut stdin: ChildStdin, received: Receiver<Feed>, speaker: &Speaker, format: Format, mut tap: Option<File>, first_written: &FirstWritten, mut meter: OutMeter, owner: u32) -> bool {
     let mut tuning = Tuning::new(format.rate, format.channels, speaker.tuned());
-    for data in received {
+    let mut status = Status::new(owner);
+    for feed in received {
+        let Feed::Answer(data) = feed else {
+            continue;
+        };
         tuning.set_enabled(speaker.tuned());
         let tuned = tuning.process(&data);
+        let depth = meter.measuring().then(|| Depth { device: status.read(), piped: piped_samples(&stdin).map(|samples| samples / usize::from(format.channels) * SAMPLE_RATE as usize / format.rate as usize) });
+        if let Some(period) = status.period() {
+            meter.set_period(period);
+        }
+        let before = Instant::now();
         if stdin.write_all(&tuned).is_err() {
             return false;
         }
         if !tuned.is_empty() {
-            let _ = first_written.set(Instant::now());
+            first_written.set(Instant::now());
         }
         record(&mut tap, &tuned);
+        meter.record(before, depth, tuned.len() / 2, &tuned);
     }
     let tail = tuning.tail();
     if stdin.write_all(&tail).is_err() {
@@ -512,6 +697,9 @@ impl Drop for Playback {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.samples = None;
+        if let Some(shared) = &self.prelude {
+            shared.ending(Ended::Killed);
+        }
         if let Some(child) = self.child.lock().unwrap().as_mut() {
             let _ = child.kill();
         }
@@ -793,5 +981,13 @@ mod tests {
         let seconds = chime.len() as f32 / 2.0 / SAMPLE_RATE as f32;
         assert!((2.5..4.0).contains(&seconds), "{seconds}");
         assert!(mono(&chime).into_iter().all(|sample| sample.unsigned_abs() < 9000));
+    }
+
+    #[test]
+    fn only_a_prelude_stream_has_a_short_period_and_start() {
+        let plain = "-q -D plughw:CARD=Pro,DEV=0 -t raw -f S16_LE -r 16000 -c 1 -R 100000";
+        assert_eq!(aplay_arguments(VOICE_FORMAT, false).join(" "), plain);
+        assert_eq!(aplay_arguments(VOICE_FORMAT, true).join(" "), "-q -D plughw:CARD=Pro,DEV=0 -t raw -f S16_LE -r 16000 -c 1 -F 10000 -R 30000");
+        assert_eq!(aplay_arguments(Format { rate: 48_000, channels: 2 }, false).join(" "), "-q -D plughw:CARD=Pro,DEV=0 -t raw -f S16_LE -r 48000 -c 2 -R 100000");
     }
 }

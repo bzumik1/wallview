@@ -9,9 +9,22 @@ gbl:
   fw_type: zigbee_router
   baudrate: 115200
 
+sdk_extension:
+- id: wallview_router_guard
+  vendor: wallview
+  version: 1.0.0
+
+remove_components:
+- id: router_eui64_unique
+  vendor: nabucasa
+  package: router_eui64_unique
+
 add_components:
 - id: simple_led
   instance: [pa3]
+- id: wallview_router_guard
+  vendor: wallview
+  package: wallview_router_guard
 
 c_defines:
   SL_IOSTREAM_USART_VCOM_BAUDRATE: 115200

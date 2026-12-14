@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import "../src/index";
 import "../src/panel";
+import { formatTime } from "../src/fmt";
 import type { HomeAssistant } from "../src/hass";
 import { fakeHass } from "./fake-hass";
 
@@ -91,6 +92,18 @@ describe("wallview panel", () => {
     await settle();
     const lamp = [...pages(panel)[1].querySelectorAll("wallview-tile")].find((t) => (t as unknown as { config: { entity: string } }).config.entity === "light.lamp") as unknown as { hass: HomeAssistant };
     expect(lamp.hass).toBe(next);
+  });
+
+  it("uses Home Assistant's time zone only while it is on the page", async () => {
+    const hass = home();
+    hass.locale = { language: "en", time_format: "24", time_zone: "local" };
+    hass.config = { time_zone: "Asia/Tokyo" };
+    const noon = new Date("2026-12-13T12:00:00Z");
+    const local = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit", hour12: false }).format(noon);
+    const panel = await mount(hass);
+    expect(formatTime(hass, noon)).toBe("21:00");
+    panel.remove();
+    expect(formatTime(hass, noon)).toBe(local);
   });
 
   it("reloads at rest after a rebuild with the same version", async () => {

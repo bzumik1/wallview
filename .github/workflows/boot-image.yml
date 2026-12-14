@@ -97,7 +97,7 @@ jobs:
 
       - name: Upload Buildroot log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: br-initramfs-log
           path: br-initramfs.log
@@ -126,7 +126,7 @@ jobs:
           sha256sum recovery-wallview.img Image px30-itead-nspanel-pro.dtb initramfs.cpio.gz cmdline kernel.config commit > SHA256SUMS
 
       - name: Upload boot image
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wallview-boot-image
           path: |

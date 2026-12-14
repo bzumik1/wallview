@@ -13,6 +13,8 @@ use super::spinel;
 const PACKET_TIMEOUT: Duration = Duration::from_millis(2500);
 
 pub const MENU: &[u8] = b"\r\nGecko Bootloader v1.12.00\r\n1. upload gbl\r\n2. run\r\n3. ebl info\r\nBL > ";
+pub const GUARD_LINE: &str = "wallview-guard family=80 swcapa0=00000002 swcapa1=00000000";
+pub const ROUTER_GUARD_LINE: &str = "wallview-guard family=80 swcapa0=00000002 swcapa1=00000001 boots=1";
 pub const RCP_VERSION: &str = "SL-OPENTHREAD/3.1.1.0_GitHub-abc; EFR32; Nov 30 2026 10:00:00";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub struct Faults {
     pub silent_launch: bool,
     pub launch_refused: bool,
     pub silent_application: bool,
+    pub menu_lost_after_uploads: usize,
+    pub guard_rejects: Option<Firmware>,
     pub leave_after_block: Option<(usize, Option<u8>, Duration)>,
     pub ncp_flow_control: Option<u8>,
     pub drop_echo: Option<usize>,
@@ -46,6 +50,20 @@ pub struct Faults {
     pub no_version_info: bool,
     pub silent_version_info: bool,
     pub ncp_versions: Option<(u8, u16, [u8; 4])>,
+    pub router_without_rfmcuen: bool,
+    pub steering_fails: bool,
+    pub steering_silent: bool,
+    pub steering_delay: Duration,
+    pub leave_refused: bool,
+    pub leave_stuck: bool,
+    pub info_silent: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Network {
+    None,
+    Joining,
+    Joined,
 }
 
 pub struct Chip {
@@ -65,6 +83,9 @@ pub struct Chip {
     hdlc: spinel::Decoder,
     ncp_frame: u8,
     echoes: usize,
+    network: Network,
+    steering: Option<(Instant, bool)>,
+    pub commands: Vec<String>,
 }
 
 fn firmware_of(data: &[u8]) -> Option<Firmware> {
@@ -102,7 +123,18 @@ impl Chip {
             hdlc: spinel::Decoder::default(),
             ncp_frame: 0,
             echoes: 0,
+            network: Network::None,
+            steering: None,
+            commands: Vec::new(),
         }
+    }
+
+    pub fn join_network(&mut self) {
+        self.network = Network::Joined;
+    }
+
+    pub fn network_joined(&self) -> bool {
+        self.network == Network::Joined
     }
 
     pub fn application(&self) -> Option<Firmware> {
@@ -142,7 +174,22 @@ impl Chip {
                 self.emit(b"\r\nbegin upload\r\nC");
             }
             b'2' => match self.flash {
-                Flash::Complete { .. } => self.state = State::Application,
+                Flash::Complete { firmware, .. }
+                    if self.faults.guard_rejects == Some(firmware) || (self.faults.router_without_rfmcuen && firmware == Firmware::ZigbeeRouter) =>
+                {
+                    self.emit(GUARD_LINE.as_bytes());
+                    self.emit(b"\r\n");
+                    self.emit(MENU);
+                }
+                Flash::Complete { firmware, .. } => {
+                    self.state = State::Application;
+                    if firmware == Firmware::ZigbeeRouter {
+                        self.network = Network::None;
+                        self.input.clear();
+                        self.emit(ROUTER_GUARD_LINE.as_bytes());
+                        self.emit(b"\r\nzigbee_router>");
+                    }
+                }
                 Flash::Partial => {
                     self.partial_started = true;
                     self.state = State::Application;
@@ -173,7 +220,11 @@ impl Chip {
                     self.flash = Flash::Complete { firmware, data: image };
                     self.faults.silent_application |= self.faults.silent_new_application;
                     self.emit(b"\r\nSerial upload complete\r\n");
-                    self.emit(MENU);
+                    if self.faults.menu_lost_after_uploads > 0 {
+                        self.faults.menu_lost_after_uploads -= 1;
+                    } else {
+                        self.emit(MENU);
+                    }
                 }
                 None => {
                     self.flash = Flash::Partial;
@@ -349,13 +400,63 @@ impl Chip {
         }
     }
 
+    fn settle_steering(&mut self) {
+        let Some((due, success)) = self.steering else {
+            return;
+        };
+        if Instant::now() < due {
+            return;
+        }
+        self.steering = None;
+        if success {
+            self.network = Network::Joined;
+            self.emit(b"Network Steering Completed: Join Success (0x00)\r\nzigbee_router>");
+        } else {
+            self.network = Network::None;
+            self.emit(b"Network Steering Completed: FAILED (0x61)\r\nzigbee_router>");
+        }
+    }
+
+    fn router_info(&mut self) {
+        self.settle_steering();
+        if self.faults.info_silent {
+            return;
+        }
+        let (channel, pan, node, node_type, state) = match self.network {
+            Network::Joined => (25, 0x1A2B, 0x3C4D, 0x01, 0x02),
+            Network::Joining => (0, 0xFFFF, 0xFFFF, 0x00, 0x01),
+            Network::None => (0, 0xFFFF, 0xFFFF, 0x00, 0x00),
+        };
+        let text = format!(
+            "node [0000000000000000] chan [{channel}] pwr [3]\r\npanID [0x{pan:04X}] nodeID [0x{node:04X}] xpan [0x0000000000000000]\r\nnodeType [0x{node_type:02X}]\r\nnetwork state [{state:02X}]\r\nzigbee_router>"
+        );
+        self.emit(text.as_bytes());
+    }
+
     fn router(&mut self, data: &[u8]) {
         self.input.extend_from_slice(data);
         while let Some(end) = self.input.windows(2).position(|window| window == b"\r\n") {
             let line: Vec<u8> = self.input.drain(..end + 2).collect();
-            match &line[..end] {
-                b"version" => self.emit(b"stack ver. [9.1.1.2 GA]\r\nzigbee_router>"),
-                b"bootloader reboot" => {
+            let command = String::from_utf8_lossy(&line[..end]).into_owned();
+            self.commands.push(command.clone());
+            match command.as_str() {
+                "version" => self.emit(b"stack ver. [9.1.1.2 GA]\r\nzigbee_router>"),
+                "info" => self.router_info(),
+                "plugin network-steering start 0" => {
+                    if !self.faults.steering_silent {
+                        self.network = Network::Joining;
+                        self.steering = Some((Instant::now() + self.faults.steering_delay, !self.faults.steering_fails));
+                    }
+                    self.emit(b"\r\nzigbee_router>");
+                }
+                "network leave" if self.faults.leave_refused => self.emit(b"leave 0x70\r\nzigbee_router>"),
+                "network leave" => {
+                    if !self.faults.leave_stuck {
+                        self.network = Network::None;
+                    }
+                    self.emit(b"leave 0x00\r\nzigbee_router>");
+                }
+                "bootloader reboot" => {
                     self.reset_into_bootloader();
                     self.emit(MENU);
                 }
@@ -384,6 +485,9 @@ impl Link for Chip {
     }
 
     fn receive(&mut self, buffer: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        if self.application() == Some(Firmware::ZigbeeRouter) {
+            self.settle_steering();
+        }
         if self.delayed.as_ref().is_some_and(|(due, _)| Instant::now() >= *due) {
             let (_, message) = self.delayed.take().unwrap();
             self.emit(&message);

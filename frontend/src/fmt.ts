@@ -24,7 +24,13 @@ const hour12 = (hass: HomeAssistant): boolean | undefined => {
   return undefined;
 };
 
-const timeZone = (hass: HomeAssistant): string | undefined => (hass.locale?.time_zone === "server" ? hass.config?.time_zone : undefined);
+let wallZone = false;
+
+export const useHomeTimeZone = (on: boolean): void => {
+  wallZone = on;
+};
+
+const timeZone = (hass: HomeAssistant): string | undefined => (wallZone || hass.locale?.time_zone === "server" ? hass.config?.time_zone || undefined : undefined);
 
 const timeFormat = (hass: HomeAssistant): Intl.DateTimeFormat => {
   const options: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };

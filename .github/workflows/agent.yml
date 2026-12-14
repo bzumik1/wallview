@@ -6,14 +6,22 @@ on:
     branches: [main]
     paths:
       - "agent/**"
+      - "buildroot/package/ot-br-posix/**"
+      - "buildroot/package/wallview-radio-firmware/wallview-radio-firmware.hash"
       - "buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event"
       - "buildroot/board/wallview/rootfs-overlay/usr/share/wallview/chromium/policies.json"
+      - "buildroot/configs/wallview_defconfig"
+      - "ui/src/languages.json"
       - ".github/workflows/agent.yml"
   pull_request:
     paths:
       - "agent/**"
+      - "buildroot/package/ot-br-posix/**"
+      - "buildroot/package/wallview-radio-firmware/wallview-radio-firmware.hash"
       - "buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event"
       - "buildroot/board/wallview/rootfs-overlay/usr/share/wallview/chromium/policies.json"
+      - "buildroot/configs/wallview_defconfig"
+      - "ui/src/languages.json"
       - ".github/workflows/agent.yml"
 
 permissions:
@@ -31,7 +39,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -40,7 +48,7 @@ jobs:
       - name: Install host packages
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libdbus-1-dev pkg-config dbus python3-dbus python3-gi e2fsprogs
+          sudo apt-get install -y -qq libdbus-1-dev pkg-config dbus python3-dbus python3-gi e2fsprogs cmake ninja-build build-essential git
 
       - name: Install Rust
         run: |
@@ -74,6 +82,40 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q "aioesphomeapi==$AIOESPHOMEAPI_VERSION"
 
+      - name: Restore OpenThread build cache
+        id: otbr-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/ot-thread
+          key: ot-thread-${{ runner.arch }}-${{ hashFiles('buildroot/package/ot-br-posix/ot-br-posix.mk', 'buildroot/package/ot-br-posix/*.patch', '.github/workflows/agent.yml') }}
+
+      - name: Build otbr-agent and ot-rcp
+        if: steps.otbr-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          mk=$PWD/buildroot/package/ot-br-posix/ot-br-posix.mk
+          pin=$(sed -n 's/^OT_BR_POSIX_VERSION = //p' "$mk")
+          opts=$(sed -n '/^OT_BR_POSIX_CONF_OPTS = /,/^$/{s/^OT_BR_POSIX_CONF_OPTS = //;s/^[[:space:]]*//;s/ *\\$//;s/\$(TARGET_CXXFLAGS) *//;p}' "$mk" | tr '\n' ' ')
+          patches=$PWD/buildroot/package/ot-br-posix
+          src=$RUNNER_TEMP/ot-br-posix
+          mkdir "$src"
+          git -C "$src" init -q
+          git -C "$src" fetch -q --depth 1 https://github.com/openthread/ot-br-posix.git "$pin"
+          git -C "$src" checkout -q FETCH_HEAD
+          git -C "$src" submodule update -q --init --recursive --depth 1
+          for patch in "$patches"/*.patch; do
+            git -C "$src" apply "$patch"
+          done
+          eval "set -- $opts"
+          cmake -S "$src" -B "$RUNNER_TEMP/otbr-build" -G Ninja -DCMAKE_BUILD_TYPE=Release "$@"
+          cmake --build "$RUNNER_TEMP/otbr-build" --target otbr-agent
+          cmake -S "$src/third_party/openthread/repo" -B "$RUNNER_TEMP/rcp-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DOT_PLATFORM=simulation -DOT_FTD=OFF -DOT_MTD=OFF -DOT_RCP=ON -DOT_APP_CLI=OFF -DOT_APP_NCP=OFF -DOT_APP_RCP=ON -DOT_COMPILE_WARNING_AS_ERROR=OFF
+          cmake --build "$RUNNER_TEMP/rcp-build" --target ot-rcp
+          mkdir -p ~/ot-thread
+          install -m 755 "$RUNNER_TEMP/otbr-build/src/agent/otbr-agent" ~/ot-thread/otbr-agent
+          install -m 755 "$RUNNER_TEMP/rcp-build/examples/apps/ncp/ot-rcp" ~/ot-thread/ot-rcp
+
       - name: End-to-end tests
         run: |
           sudo mkdir -p /data
@@ -82,7 +124,11 @@ jobs:
             name=$(basename "$script" .sh)
             case $name in kiosk-*) continue ;; esac
             echo "::group::$name"
-            sudo timeout 600 sh "$script" agent/target/debug/wallview-agent "$RUNNER_TEMP/venv/bin/python" || failed="$failed $name"
+            if [ "$name" = thread ]; then
+              sudo timeout 600 sh "$script" agent/target/debug/wallview-agent ~/ot-thread/otbr-agent ~/ot-thread/ot-rcp "$RUNNER_TEMP/venv/bin/python" || failed="$failed $name"
+            else
+              sudo timeout 600 sh "$script" agent/target/debug/wallview-agent "$RUNNER_TEMP/venv/bin/python" || failed="$failed $name"
+            fi
             echo "::endgroup::"
           done
           [ -z "$failed" ] || { echo "failed:$failed" >&2; exit 1; }

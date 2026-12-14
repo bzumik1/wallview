@@ -1,7 +1,11 @@
-"""The WallView integration: kiosk sign-in, dashboard, incidents and update results of WallView panels."""
+"""The WallView integration: kiosk sign-in, dashboard, incidents, update results, filler words and language of WallView panels."""
+
+import probatio
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import ATTR_DEVICE_ID
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
@@ -14,23 +18,52 @@ from .const import (
     EVENT_PANEL_INCIDENT,
     EVENT_SIGN_IN_REQUESTED,
     EVENT_UPDATE_RESULT,
+    SERVICE_REGENERATE_VOICE_FILLERS,
 )
 from .dashboard import async_restore_on_remove
 from .frontend import async_setup_frontend
 from .incidents import DATA_INCIDENTS, Incidents
 from .issues import DATA_ISSUES, PanelIssues
+from .language import DATA_LANGUAGES, Languages
 from .pairing import (
     DATA_PAIRINGS,
     Pairings,
     PairView,
     async_remove_issue,
     async_remove_kiosk_credentials,
+    entry_for_device,
 )
 from .updates import DATA_UPDATES, UpdateResults
+from .voice_fillers import DATA_FILLERS, VoiceFillers
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 type WallViewConfigEntry = ConfigEntry[None]
+
+
+@callback
+def _async_setup_fillers(hass: HomeAssistant) -> None:
+    """Set up the filler words and the action that synthesizes them again."""
+    fillers = VoiceFillers(hass)
+    fillers.async_setup()
+    hass.data[DATA_FILLERS] = fillers
+
+    @callback
+    def regenerate(call: ServiceCall) -> None:
+        entry = None
+        if (device_id := call.data.get(ATTR_DEVICE_ID)) is not None:
+            if (entry := entry_for_device(hass, device_id)) is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="not_a_panel"
+                )
+        fillers.async_regenerate(entry)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REGENERATE_VOICE_FILLERS,
+        regenerate,
+        schema=probatio.Schema({probatio.Optional(ATTR_DEVICE_ID): cv.string}),
+    )
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -52,16 +85,22 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await updates.async_load()
     hass.data[DATA_UPDATES] = updates
     hass.bus.async_listen(EVENT_UPDATE_RESULT, updates.async_handle_result)
+    languages = Languages(hass)
+    languages.async_setup()
+    hass.data[DATA_LANGUAGES] = languages
     await async_setup_frontend(hass)
+    _async_setup_fillers(hass)
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: WallViewConfigEntry) -> bool:
-    """Set up kiosk sign-in, incident replay, update results and repair issues for a panel."""
+    """Set up sign-in, incident replay, update results, repairs, filler words and the language for a panel."""
     entry.async_on_unload(hass.data[DATA_PAIRINGS].async_setup_entry(entry))
     entry.async_on_unload(hass.data[DATA_ISSUES].async_setup_entry(entry))
     entry.async_on_unload(hass.data[DATA_INCIDENTS].async_setup_entry(entry))
     entry.async_on_unload(hass.data[DATA_UPDATES].async_setup_entry(entry))
+    entry.async_on_unload(hass.data[DATA_FILLERS].async_setup_entry(entry))
+    entry.async_on_unload(hass.data[DATA_LANGUAGES].async_setup_entry(entry))
     return True
 
 

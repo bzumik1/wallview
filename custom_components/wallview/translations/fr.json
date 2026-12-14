@@ -18,6 +18,9 @@
     },
     "esphome_missing": {
       "message": "Ajoutez d'abord {name} dans ESPHome."
+    },
+    "not_a_panel": {
+      "message": "Cet appareil n'est pas un panneau WallView."
     }
   },
   "issues": {
@@ -68,6 +71,18 @@
       "cannot_set_dashboard_url": "Le panneau n'a pas accepté la nouvelle URL du tableau de bord. Vérifiez qu'il est connecté, puis réessayez.",
       "dashboard_url_not_applied": "Le panneau n'a pas confirmé la nouvelle URL du tableau de bord dans les 10 secondes. Vérifiez qu'il est connecté, puis réessayez.",
       "no_previous_url": "Aucune URL précédente n'est conservée pour ce panneau. Réglez plutôt l'URL du tableau de bord sur l'appareil ESPHome du panneau."
+    }
+  },
+  "services": {
+    "regenerate_voice_fillers": {
+      "name": "Régénérer les mots de remplissage",
+      "description": "Synthétise à nouveau les mots de remplissage d'un panneau avec la synthèse vocale de son pipeline Assist et les envoie au panneau.",
+      "fields": {
+        "device_id": {
+          "name": "Panneau",
+          "description": "Le panneau ; tous les panneaux WallView si vide."
+        }
+      }
     }
   }
 }

@@ -14,6 +14,7 @@ pub const MAXIMUM_HOLD: u32 = 3600;
 pub const DEFAULT_HOLD: u32 = 120;
 pub const WINDOW_BLOCKS: usize = 32;
 pub const SPEAKER_HOLD_OFF: Duration = Duration::from_millis(500);
+pub const PAIR_WITHIN: Duration = Duration::from_secs(5);
 const BIG_CHANGE_DB: i32 = 3;
 const SMALL_CHANGE_EVERY: Duration = Duration::from_secs(30);
 const FULL_SCALE: f64 = 32_768.0;
@@ -73,7 +74,8 @@ struct Meter {
     level: Option<i32>,
     published: Option<(i32, Instant)>,
     present: Option<bool>,
-    last_loud: Option<Instant>,
+    previous_loud: Option<Instant>,
+    last_confirmed: Option<Instant>,
 }
 
 impl Meter {
@@ -97,8 +99,8 @@ impl Meter {
         self.restart_window();
         self.level = Some(level);
         let mut changed = false;
-        if level >= settings.threshold {
-            self.last_loud = Some(now);
+        if self.confirm(now, level, settings) {
+            self.last_confirmed = Some(now);
             changed |= self.present != Some(true);
             self.present = Some(true);
         } else if self.present.is_none() {
@@ -117,8 +119,17 @@ impl Meter {
         changed | publish
     }
 
+    fn confirm(&mut self, now: Instant, level: i32, settings: &Settings) -> bool {
+        if level < settings.threshold {
+            return false;
+        }
+        let paired = self.previous_loud.is_some_and(|previous| now.duration_since(previous) <= PAIR_WITHIN);
+        self.previous_loud = Some(now);
+        paired
+    }
+
     fn expire(&mut self, now: Instant, settings: &Settings) -> bool {
-        let quiet_long = self.last_loud.is_none_or(|loud| now.duration_since(loud) >= Duration::from_secs(settings.hold as u64));
+        let quiet_long = self.last_confirmed.is_none_or(|loud| now.duration_since(loud) >= Duration::from_secs(settings.hold as u64));
         if self.present == Some(true) && quiet_long {
             self.present = Some(false);
             return true;
@@ -266,6 +277,10 @@ mod tests {
         }
     }
 
+    fn seconds(start: Instant, seconds: u64) -> Instant {
+        start + Duration::from_secs(seconds)
+    }
+
     #[test]
     fn settings_default_to_off_and_are_clamped() {
         assert_eq!(parse_settings(""), Settings { enabled: false, threshold: DEFAULT_THRESHOLD, hold: DEFAULT_HOLD });
@@ -295,7 +310,7 @@ mod tests {
         }
         assert_eq!((sound.level(), sound.present()), (None, None));
         sound.block(start, mean_square_at(-40.0), false);
-        assert_eq!((sound.level(), sound.present()), (Some(-40), Some(true)));
+        assert_eq!((sound.level(), sound.present()), (Some(-40), Some(false)));
     }
 
     #[test]
@@ -306,26 +321,100 @@ mod tests {
     }
 
     #[test]
-    fn presence_holds_after_the_last_loud_window_and_then_ends() {
+    fn presence_holds_after_the_last_confirmed_window_and_then_ends() {
         let sound = enabled();
         let start = Instant::now();
         window(&sound, start, -50.0);
-        window(&sound, start + Duration::from_secs(1), -80.0);
-        sound.tick(start + Duration::from_secs(9));
+        window(&sound, seconds(start, 1), -50.0);
+        window(&sound, seconds(start, 2), -80.0);
+        sound.tick(seconds(start, 10));
         assert_eq!(sound.present(), Some(true));
         let changes = sound.changes();
-        sound.tick(start + Duration::from_secs(10));
+        sound.tick(seconds(start, 11));
         assert_eq!(sound.present(), Some(false));
         assert!(sound.changes() > changes);
     }
 
     #[test]
-    fn the_threshold_compares_the_rounded_level() {
+    fn a_single_loud_window_is_not_presence() {
         let sound = enabled();
-        window(&sound, Instant::now(), -60.4);
+        let start = Instant::now();
+        window(&sound, start, -80.0);
+        window(&sound, seconds(start, 1), -40.0);
+        for second in 2..8 {
+            window(&sound, seconds(start, second), -80.0);
+        }
+        assert_eq!((sound.level(), sound.present()), (Some(-80), Some(false)));
+    }
+
+    #[test]
+    fn two_loud_windows_within_five_seconds_are_presence() {
+        let sound = enabled();
+        let start = Instant::now();
+        window(&sound, start, -50.0);
+        for second in 1..5 {
+            window(&sound, seconds(start, second), -80.0);
+        }
+        assert_eq!(sound.present(), Some(false));
+        window(&sound, seconds(start, 5), -50.0);
+        assert_eq!(sound.present(), Some(true));
+    }
+
+    #[test]
+    fn two_loud_windows_six_seconds_apart_are_not_presence() {
+        let sound = enabled();
+        let start = Instant::now();
+        window(&sound, start, -50.0);
+        for second in 1..6 {
+            window(&sound, seconds(start, second), -80.0);
+        }
+        window(&sound, seconds(start, 6), -50.0);
+        assert_eq!(sound.present(), Some(false));
+    }
+
+    #[test]
+    fn the_hold_restarts_only_at_confirmed_windows() {
+        let sound = enabled();
+        let start = Instant::now();
+        window(&sound, start, -50.0);
+        window(&sound, seconds(start, 1), -50.0);
+        window(&sound, seconds(start, 8), -50.0);
+        sound.tick(seconds(start, 11));
+        assert_eq!(sound.present(), Some(false));
+        window(&sound, seconds(start, 12), -50.0);
+        assert_eq!(sound.present(), Some(true));
+        window(&sound, seconds(start, 16), -50.0);
+        sound.tick(seconds(start, 25));
+        assert_eq!(sound.present(), Some(true));
+        sound.tick(seconds(start, 26));
+        assert_eq!(sound.present(), Some(false));
+    }
+
+    #[test]
+    fn loud_windows_pair_across_the_speaker_within_five_seconds() {
+        let sound = enabled();
+        let start = Instant::now();
+        window(&sound, start, -50.0);
+        for second in 1..4 {
+            for _ in 0..WINDOW_BLOCKS {
+                sound.block(seconds(start, second), mean_square_at(-20.0), true);
+            }
+        }
+        assert_eq!((sound.level(), sound.present()), (Some(-50), Some(false)));
+        window(&sound, seconds(start, 4), -50.0);
+        assert_eq!(sound.present(), Some(true));
+    }
+
+    #[test]
+    fn the_threshold_compares_the_rounded_level() {
+        let start = Instant::now();
+        let sound = enabled();
+        window(&sound, start, -60.4);
+        window(&sound, seconds(start, 1), -60.4);
         assert_eq!((sound.level(), sound.present()), (Some(-60), Some(true)));
         let sound = enabled();
-        window(&sound, Instant::now(), -60.6);
+        window(&sound, start, -60.6);
+        window(&sound, seconds(start, 1), -60.6);
         assert_eq!((sound.level(), sound.present()), (Some(-61), Some(false)));
     }
 
@@ -351,10 +440,10 @@ mod tests {
     fn a_presence_change_publishes_the_level_that_caused_it() {
         let sound = enabled();
         let start = Instant::now();
-        window(&sound, start, -62.0);
-        window(&sound, start + Duration::from_secs(1), -60.0);
+        window(&sound, start, -58.0);
+        window(&sound, seconds(start, 1), -60.0);
         assert_eq!((sound.level(), sound.present()), (Some(-60), Some(true)));
-        window(&sound, start + Duration::from_secs(12), -61.0);
+        window(&sound, seconds(start, 12), -61.0);
         assert_eq!((sound.level(), sound.present()), (Some(-61), Some(false)));
     }
 
@@ -390,6 +479,13 @@ mod tests {
         assert_eq!((sound.level(), sound.present()), (None, None));
         sound.set_listening(true);
         assert_eq!((sound.level(), sound.present()), (None, None));
+        let start = Instant::now();
+        let sound = enabled();
+        window(&sound, start, -40.0);
+        sound.set_listening(false);
+        sound.set_listening(true);
+        window(&sound, seconds(start, 1), -40.0);
+        assert_eq!((sound.level(), sound.present()), (Some(-40), Some(false)));
         let off = Sound::with(Settings::default());
         off.set_listening(true);
         window(&off, Instant::now(), -40.0);
