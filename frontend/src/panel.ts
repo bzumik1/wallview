@@ -261,6 +261,7 @@ export class WallViewPanel extends HTMLElement {
   set narrow(_narrow: boolean) {}
 
   connectedCallback(): void {
+    useHomeTimeZone(true);
     window.clearTimeout(this.timers.unmount);
     this.unmountTouch?.();
     this.unmountTouch = undefined;
@@ -289,6 +290,7 @@ export class WallViewPanel extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    useHomeTimeZone(false);
     window.removeEventListener("pointerdown", this.windowDown, { capture: true });
     window.removeEventListener("pointerup", this.windowUp, { capture: true });
     window.removeEventListener("pointercancel", this.windowUp, { capture: true });
@@ -1040,5 +1042,4 @@ export class WallViewPanel extends HTMLElement {
   }
 }
 
-useHomeTimeZone(true);
 if (!customElements.get("wallview-panel-impl")) customElements.define("wallview-panel-impl", WallViewPanel);
