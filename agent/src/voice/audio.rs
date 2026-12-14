@@ -13,7 +13,7 @@ use super::aec::Preset;
 use super::echo::{self, Reference, ReferenceConditioner, SharedLoopback};
 use super::levels::{OutMeter, Tap};
 use super::measure::{self, InjectedInput};
-use super::microphone::{high_pass, reference_wanted, wiring, Chunk, Conditioner, Meter, Wiring, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SETTLE_SAMPLES};
+use super::microphone::{high_pass, reference_wanted, wiring, Chunk, Conditioner, Meter, Suppression, Wiring, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SETTLE_SAMPLES};
 use super::prelude::{self, Depth, Ended, Feed, Outlet, Report, Shared, Status, Writer};
 use super::sounds::Thinking;
 use super::trouble::{self, Notify};
@@ -426,25 +426,26 @@ impl Capture {
     pub fn open(
         gain: impl Fn() -> i32 + Send + 'static,
         echo_cancellation: Option<Preset>,
-        listening: bool,
+        listening: Option<Suppression>,
         injection: Option<measure::Injection>,
         meter: Meter,
         trouble: Notify,
         deliver: impl Fn(Chunk) -> bool + Send + 'static,
         ended: impl FnOnce(&AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
+        let wake = listening.is_some();
         if let Some((injection, file)) = injection.and_then(|injection| Some((injection, measure::take_input(Path::new(measure::TEST_DIRECTORY), injection)?))) {
             crate::log_info!("voice: capture from the test input");
             let stopping = Arc::new(AtomicBool::new(false));
             let feeding = Arc::new(AtomicBool::new(injection == measure::Injection::WakeWord));
             let input = InjectedInput::new(file, feeding.clone(), stopping.clone());
-            let conditioner = Conditioner::wired(wiring(true, echo_cancellation, listening, false), None);
+            let conditioner = Conditioner::wired(wiring(true, echo_cancellation, wake, false), None).suppressing(listening.clone());
             let reader = spawn_reader(input, conditioner.metered(meter), None, gain, || 0, deliver, ended, stopping.clone())?;
-            return Ok(Capture { child: None, reader: Some(reader), stopping, reference: ReferenceSlot::default(), watcher: None, test_input: Some(feeding), listening });
+            return Ok(Capture { child: None, reader: Some(reader), stopping, reference: ReferenceSlot::default(), watcher: None, test_input: Some(feeding), listening: wake });
         }
         let (rate, channels) = (SAMPLE_RATE.to_string(), CAPTURE_CHANNELS.to_string());
         let arguments = ["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &rate, "-c", &channels, "-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS];
-        let echo_wanted = reference_wanted(false, echo_cancellation, listening);
+        let echo_wanted = reference_wanted(false, echo_cancellation, wake);
         let mut child = Command::new("arecord")
             .args(&arguments)
             .stdin(Stdio::null())
@@ -477,12 +478,12 @@ impl Capture {
                 }
             }
         }
-        let wiring = wiring(false, echo_cancellation, listening, parts.is_some());
+        let wiring = wiring(false, echo_cancellation, wake, parts.is_some());
         let reattach = Some(overrun).filter(|_| echo_wanted && matches!(wiring, Wiring::Wake { stream: None })).map(|overrun| Reattach::new(overrun, slot.clone(), stopping.clone(), trouble, parts.as_ref().map(|(loopback, _)| loopback.clone())));
-        let conditioner = Conditioner::wired(wiring, parts);
+        let conditioner = Conditioner::wired(wiring, parts).suppressing(listening.clone());
         let descriptor = stdout.as_raw_fd();
         match spawn_reader(stdout, conditioner.metered(meter), reattach, gain, move || piped_bytes(descriptor), deliver, ended, stopping.clone()) {
-            Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference: slot, watcher, test_input: None, listening }),
+            Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference: slot, watcher, test_input: None, listening: wake }),
             Err(error) => {
                 stop(&mut child);
                 if let Some(watcher) = watcher {

@@ -17,6 +17,7 @@ mod pipeline;
 mod prelude;
 mod session;
 mod sounds;
+mod suppressor;
 mod trouble;
 mod wake;
 

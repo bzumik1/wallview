@@ -28,7 +28,7 @@ use super::gate::{treat, Gate, Observation, Step, MARGIN};
 use super::levels::{self, OutQueue, Tap, OUT_HORIZON};
 use super::listener::{self, Counter, Heard, Listener};
 use super::measure::{self, Injection, Run, Stage, Trigger};
-use super::microphone::{Chunk, Meter, WakeChunk, SETTLE_SAMPLES};
+use super::microphone::{Chunk, Meter, Suppression, WakeChunk, SETTLE_SAMPLES};
 use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD, OPEN_MICROPHONE, TRAILING_QUIET};
 use super::prelude::{self, Ended};
 use super::sounds::{self, Sound};
@@ -346,6 +346,7 @@ struct Worker {
     capture_mode: Mode,
     listener: Option<Listener>,
     listener_for: Option<(Vec<String>, Sensitivity)>,
+    wake_suppression: Suppression,
     pending_wake: Option<PendingWake>,
     counted_run: Option<CountedRun>,
     conversation_wake_word: String,
@@ -416,6 +417,7 @@ impl Worker {
             capture_mode: Mode::Off,
             listener: None,
             listener_for: None,
+            wake_suppression: Suppression::default(),
             pending_wake: None,
             counted_run: None,
             conversation_wake_word: String::new(),
@@ -1102,6 +1104,11 @@ impl Worker {
     }
 
     fn manage_listener(&mut self, mode: Mode) {
+        self.choose_listener(mode);
+        self.wake_suppression.store(self.listener.as_ref().is_some_and(Listener::suppresses_noise), Ordering::SeqCst);
+    }
+
+    fn choose_listener(&mut self, mode: Mode) {
         if mode != Mode::PanelWakeWord {
             self.listener = None;
             self.listener_for = None;
@@ -1723,7 +1730,7 @@ impl Worker {
             }
         });
         let echo_cancellation = voice.echo_cancellation();
-        let listening = self.listener.is_some();
+        let listening = self.listener.is_some().then(|| self.wake_suppression.clone());
         let trouble = voice.trouble();
         let injection = capture_injection(mode, run_wants_it, self.listener.is_some());
         let opened = self.device.voice.unless_muted(|| Capture::open(move || voice.gain(), echo_cancellation, listening, injection, meter, trouble, deliver, ended));

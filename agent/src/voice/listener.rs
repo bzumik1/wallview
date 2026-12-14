@@ -20,6 +20,8 @@ const SENSITIVITY_CUTOFFS: [(&str, Cutoffs); 3] = [
     ("hey_mycroft", Cutoffs { slightly: 253, moderately: 242, very: 237 }),
 ];
 
+const NOISE_SUPPRESSED: [&str; 1] = ["okay_nabu"];
+
 struct Cutoffs {
     slightly: u8,
     moderately: u8,
@@ -60,6 +62,10 @@ fn sensitivity_cutoff(id: &str, sensitivity: Sensitivity) -> Option<u8> {
         Sensitivity::Moderately => cutoffs.moderately,
         Sensitivity::Very => cutoffs.very,
     })
+}
+
+fn all_suppressed(ids: &[String]) -> bool {
+    !ids.is_empty() && ids.iter().all(|id| NOISE_SUPPRESSED.contains(&id.as_str()))
 }
 
 pub fn load(directory: &Path, ids: &[String], sensitivity: Sensitivity) -> (Vec<WakeWord>, Vec<String>) {
@@ -275,6 +281,10 @@ impl Listener {
         &self.ids
     }
 
+    pub fn suppresses_noise(&self) -> bool {
+        all_suppressed(&self.ids)
+    }
+
     pub fn counting(&self) -> bool {
         self.counter.is_some()
     }
@@ -378,6 +388,15 @@ mod tests {
         assert_eq!(cutoffs("hey_jarvis"), [Some(247), Some(235), Some(212)]);
         assert_eq!(cutoffs("hey_mycroft"), [Some(253), Some(242), Some(237)]);
         assert_eq!(cutoffs("alexa"), [None, None, None]);
+    }
+
+    #[test]
+    fn the_noise_suppressor_serves_okay_nabu_alone() {
+        let ids = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert!(all_suppressed(&ids(&["okay_nabu"])));
+        for others in [&["hey_jarvis"][..], &["hey_mycroft"], &["alexa"], &["okay_nabu", "hey_mycroft"], &["hey_jarvis", "okay_nabu"], &[]] {
+            assert!(!all_suppressed(&ids(others)), "{others:?}");
+        }
     }
 
     #[test]
