@@ -2,6 +2,7 @@ use std::sync::OnceLock;
 
 use tiny_skia::{Color, Pixmap};
 
+use crate::clock::ClockStyle;
 use crate::motion::Motion;
 use crate::paint::{rgb, rgba, Background, Canvas, Frame, Glow, Icon};
 use crate::screens::{Kind, LocalTime};
@@ -226,7 +227,8 @@ fn pose_look(pose: Pose, chip: Option<Chip>, words: Option<&str>) -> Overlay {
 pub fn fixtures(code: &str) -> Vec<(&'static str, Kind, Overlay, Option<LocalTime>)> {
     let (short, long) = if code == "cs" { WORDS_CZECH } else { WORDS_ENGLISH };
     let (weekday, month) = if code == "cs" { (3, 10) } else { (2, 8) };
-    let longest_date = |hour, minute| Some(LocalTime { hour, minute, weekday, day: 30, month });
+    let longest_date = |hour, minute| Some(LocalTime { hour, minute, second: None, weekday, day: 30, month });
+    let analog_date = |hour, minute| Some(LocalTime { hour, minute, second: Some(36), weekday, day: 30, month });
     let badge = Some(Badge { id: None });
     let speaking = || pose_look(Pose::Speaking, None, None);
     let listening_run = |overlay: Overlay| Overlay { listening_run: Some(1), ..overlay };
@@ -256,8 +258,10 @@ pub fn fixtures(code: &str) -> Vec<(&'static str, Kind, Overlay, Option<LocalTim
     let voice = rows.into_iter().map(|(name, overlay)| (name, Kind::Voice, overlay, None));
     let clock = Overlay { look: None, badge, listening_run: None };
     let over_clock = [
-        ("screensaver-badge", Kind::Clock { night: false }, clock.clone(), longest_date(10, 16)),
-        ("screensaver-badge-night", Kind::Clock { night: true }, clock, longest_date(0, 8)),
+        ("screensaver-badge", Kind::Clock { night: false, style: ClockStyle::Digits }, clock.clone(), longest_date(10, 16)),
+        ("screensaver-badge-night", Kind::Clock { night: true, style: ClockStyle::Digits }, clock.clone(), longest_date(0, 8)),
+        ("screensaver-analog-badge", Kind::Clock { night: false, style: ClockStyle::Analog }, clock.clone(), analog_date(10, 16)),
+        ("screensaver-analog-badge-night", Kind::Clock { night: true, style: ClockStyle::Analog }, clock, analog_date(0, 8)),
     ];
     voice.chain(over_clock).collect()
 }

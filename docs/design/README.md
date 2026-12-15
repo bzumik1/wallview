@@ -20,7 +20,7 @@ Dark theme only.
 
 | Token | Hex | Use | Contrast |
 |---|---|---|---|
-| `primary` | `#0A84FF` | accents: active icons, links, focus rings, selection outlines, light tints; never as a solid fill behind text | 4.9:1 |
+| `primary` | `#0A84FF` | accents: active icons, links, focus rings, selection outlines, light tints; never as a solid fill behind text (the one exception, approved by Jakub on 2026-12-15: the analog screensaver clock's blue face, with `surface` numerals and date at 4.9:1, see [Analog clock](../panel-ui.md#analog-clock)) | 4.9:1 |
 | `primary-light` | `#5AC8FF` | text in the accent colour (the active setup step) | 9.5:1 |
 | `primary-dark` | `#003DFF` | the logo and the background's second glow | – |
 | `primary-fill` | `#0066D6` | every filled control with white text: active segment, Auto on, slider fills, primary buttons (white on it 5.4:1; on `primary` only 3.7:1) | – |
@@ -81,7 +81,7 @@ In a dark room (the light sensor at or below 1 lx for 1 min, [Night](../panel-ui
 
 ## Typography
 
-Inter (OFL), bundled locally: subset for the dashboard (`tools/fonts/subset-inter.sh`), static instances for `wallview-ui` (`tools/fonts/inter-static.py`). One scale for both surfaces, compact for 320 dp:
+Inter (OFL), bundled locally: subset for the dashboard (`tools/fonts/subset-inter.sh`), static instances for `wallview-ui` (`tools/fonts/inter-static.py`, with a digits-only ExtraLight instance for the analog clock's numerals). One scale for both surfaces, compact for 320 dp:
 
 | Role | Size dp / weight |
 |---|---|

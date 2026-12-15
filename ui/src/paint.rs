@@ -4,7 +4,7 @@ use tiny_skia::{
 };
 
 use crate::svgpath;
-use crate::text::{Align, Fonts, Span, Style};
+use crate::text::{plain, Align, Fonts, Span, Style};
 
 pub const SIZE: u32 = 480;
 pub const SCALE: f32 = 1.5;
@@ -124,6 +124,21 @@ impl<'a> Canvas<'a> {
 
     pub fn shift(&mut self, x: i32, y: i32) {
         self.transform = Transform::from_scale(SCALE, SCALE).post_translate(x as f32, y as f32);
+    }
+
+    pub fn offset(&self) -> (f32, f32) {
+        (self.transform.tx, self.transform.ty)
+    }
+
+    pub fn pixel_text(&mut self, text: &str, style: &Style, x: f32, baseline: f32, color: Color) {
+        let layout = self.fonts.layout(&plain(text), style, f32::MAX, 1);
+        let transform = Transform::from_translate(self.transform.tx, self.transform.ty);
+        let paint = Self::solid(color);
+        for run in layout.lines.iter().flat_map(|line| &line.runs) {
+            if let Some(path) = self.fonts.outlines(run, style, x, baseline) {
+                self.pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+            }
+        }
     }
 
     pub fn cover(&mut self, picture: &Pixmap) {

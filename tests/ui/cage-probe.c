@@ -10,10 +10,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
 #include "xdg-shell-client-protocol.h"
+
+#define BUFFERS 3
+
+struct shm_buffer {
+	struct wl_buffer *buffer;
+	void *data;
+	size_t size;
+	bool busy;
+};
 
 struct probe {
 	const char *name;
@@ -33,6 +43,13 @@ struct probe {
 	struct xdg_toplevel *toplevel;
 	int configured_width;
 	int configured_height;
+
+	bool animating;
+	int animation_width;
+	int animation_height;
+	uint8_t shade;
+	struct wl_callback *frame;
+	struct shm_buffer buffers[BUFFERS];
 };
 
 static void
@@ -69,6 +86,108 @@ create_buffer(struct probe *probe, int width, int height)
 	wl_shm_pool_destroy(pool);
 	close(fd);
 	return buffer;
+}
+
+static void
+handle_buffer_release(void *data, struct wl_buffer *buffer)
+{
+	((struct shm_buffer *) data)->busy = false;
+}
+
+static const struct wl_buffer_listener buffer_listener = {
+	.release = handle_buffer_release,
+};
+
+static void
+create_animation_buffers(struct probe *probe, int width, int height)
+{
+	probe->animation_width = width;
+	probe->animation_height = height;
+	for (int index = 0; index < BUFFERS; index++) {
+		struct shm_buffer *buffer = &probe->buffers[index];
+		buffer->size = (size_t) width * 4 * height;
+		int fd = memfd_create("cage-probe-animation", MFD_CLOEXEC);
+		if (fd < 0 || ftruncate(fd, buffer->size) < 0) {
+			perror("animation buffer");
+			exit(1);
+		}
+		buffer->data = mmap(NULL, buffer->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (buffer->data == MAP_FAILED) {
+			perror("mmap");
+			exit(1);
+		}
+		struct wl_shm_pool *pool = wl_shm_create_pool(probe->shm, fd, buffer->size);
+		buffer->buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
+		wl_shm_pool_destroy(pool);
+		close(fd);
+		wl_buffer_add_listener(buffer->buffer, &buffer_listener, buffer);
+		buffer->busy = false;
+	}
+}
+
+static void
+destroy_animation_buffers(struct probe *probe)
+{
+	for (int index = 0; index < BUFFERS; index++) {
+		struct shm_buffer *buffer = &probe->buffers[index];
+		if (buffer->buffer) {
+			wl_buffer_destroy(buffer->buffer);
+			munmap(buffer->data, buffer->size);
+			buffer->buffer = NULL;
+		}
+	}
+}
+
+static const struct wl_callback_listener frame_listener;
+
+static void
+paint(struct probe *probe)
+{
+	for (int index = 0; index < BUFFERS; index++) {
+		struct shm_buffer *buffer = &probe->buffers[index];
+		if (buffer->busy) {
+			continue;
+		}
+		memset(buffer->data, probe->shade, buffer->size);
+		buffer->busy = true;
+		wl_surface_attach(probe->surface, buffer->buffer, 0, 0);
+		wl_surface_damage_buffer(probe->surface, 0, 0, probe->animation_width, probe->animation_height);
+		break;
+	}
+	probe->frame = wl_surface_frame(probe->surface);
+	wl_callback_add_listener(probe->frame, &frame_listener, probe);
+	wl_surface_commit(probe->surface);
+}
+
+static void
+handle_frame(void *data, struct wl_callback *callback, uint32_t time)
+{
+	struct probe *probe = data;
+	wl_callback_destroy(callback);
+	probe->frame = NULL;
+	if (!probe->animating) {
+		return;
+	}
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	emit(probe, "frame %lld", (long long) now.tv_sec * 1000000000LL + now.tv_nsec);
+	probe->shade += 4;
+	paint(probe);
+}
+
+static const struct wl_callback_listener frame_listener = {
+	.done = handle_frame,
+};
+
+static void
+stop_animation(struct probe *probe)
+{
+	probe->animating = false;
+	if (probe->frame) {
+		wl_callback_destroy(probe->frame);
+		probe->frame = NULL;
+	}
+	destroy_animation_buffers(probe);
 }
 
 static void
@@ -293,6 +412,7 @@ map(struct probe *probe)
 static void
 destroy(struct probe *probe)
 {
+	stop_animation(probe);
 	xdg_toplevel_destroy(probe->toplevel);
 	xdg_surface_destroy(probe->xdg_surface);
 	wl_surface_destroy(probe->surface);
@@ -313,6 +433,13 @@ run_command(struct probe *probe, const char *command)
 		destroy(probe);
 	} else if (strcmp(command, "map") == 0 && !probe->surface) {
 		map(probe);
+	} else if (strcmp(command, "animate") == 0 && probe->surface && !probe->animating) {
+		create_animation_buffers(probe, probe->configured_width > 0 ? probe->configured_width : probe->width,
+					 probe->configured_height > 0 ? probe->configured_height : probe->height);
+		probe->animating = true;
+		paint(probe);
+	} else if (strcmp(command, "stop") == 0 && probe->animating) {
+		stop_animation(probe);
 	} else if (strcmp(command, "quit") == 0) {
 		return false;
 	}

@@ -74,6 +74,32 @@ pub fn scrim_level(edge: i32) -> Option<usize> {
     Some((edge as usize * SCRIM_LEVELS / WIDTH as usize).min(SCRIM_LEVELS - 1))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scrim {
+    pub level: usize,
+    pub top: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layers {
+    pub crop: Crop,
+    pub opaque_height: i32,
+    pub scrim: Option<Scrim>,
+    pub parent: Option<Rect>,
+}
+
+pub fn layers(edge: i32, full: bool, covering: bool) -> Layers {
+    let edge = edge.clamp(0, WIDTH);
+    let parent_height = if full { WIDTH } else { STRIP };
+    Layers {
+        crop: crop(edge),
+        opaque_height: edge,
+        scrim: scrim_level(edge).map(|level| Scrim { level, top: edge, height: WIDTH - edge }),
+        parent: (!covering).then_some(Rect { x: 0, y: 0, width: WIDTH, height: parent_height }),
+    }
+}
+
 pub fn scrim_alpha(level: usize) -> u8 {
     (SCRIM_ALPHA as usize * (level + 1) / SCRIM_LEVELS) as u8
 }
@@ -534,5 +560,45 @@ mod tests {
         }
         let union = knob(0, 10).union(knob(0, 200));
         assert_eq!((union.x, union.width), (SLIDERS[0].x + 10, 190 + SLIDER_KNOB));
+    }
+
+    #[test]
+    fn the_layers_never_leave_their_buffers_or_have_an_empty_size() {
+        for edge in -3..=WIDTH + 3 {
+            for full in [false, true] {
+                for covering in [false, true] {
+                    let layers = layers(edge, full, covering);
+                    assert!(layers.crop.source_y >= 0 && layers.crop.height >= 1, "{edge}");
+                    assert!(layers.crop.source_y + layers.crop.height <= WIDTH + 1, "{edge}");
+                    assert!(layers.opaque_height >= 0 && layers.opaque_height <= WIDTH, "{edge}");
+                    if let Some(scrim) = layers.scrim {
+                        assert!(scrim.level < SCRIM_LEVELS && scrim.height >= 1 && scrim.top >= 1, "{edge}");
+                        assert_eq!(scrim.top + scrim.height, WIDTH, "{edge}");
+                    }
+                    if let Some(parent) = layers.parent {
+                        assert!(parent.width > 0 && parent.height > 0, "{edge}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_closed_sheet_over_the_strip_is_one_transparent_row_and_the_parent_is_the_strip_until_a_touch() {
+        let closed = layers(0, false, false);
+        assert_eq!(closed.crop, Crop { source_y: WIDTH, height: 1 });
+        assert_eq!((closed.opaque_height, closed.scrim), (0, None));
+        assert_eq!(closed.parent, Some(Rect { x: 0, y: 0, width: WIDTH, height: STRIP }));
+        assert_eq!(layers(0, true, false).parent, Some(Rect { x: 0, y: 0, width: WIDTH, height: WIDTH }));
+    }
+
+    #[test]
+    fn an_open_sheet_has_no_scrim_and_a_covering_parent_is_left_alone() {
+        let open = layers(WIDTH, true, true);
+        assert_eq!(open.crop, Crop { source_y: 0, height: WIDTH });
+        assert_eq!((open.opaque_height, open.scrim, open.parent), (WIDTH, None, None));
+        let half = layers(240, true, true);
+        assert_eq!(half.scrim, Some(Scrim { level: 16, top: 240, height: 240 }));
+        assert_eq!(half.parent, None);
     }
 }

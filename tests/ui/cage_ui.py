@@ -74,8 +74,9 @@ class Agent:
         except socket.timeout:
             return False
 
-    def send(self, browser_page, signed_in=None, api_key=True, display=None, clock=None, **browser):
+    def send(self, browser_page, signed_in=None, api_key=True, display=None, clock=None, wifi_connected=True, **browser):
         state = dict(STATE, browser={"connected": browser_page is not None, "page": browser_page, **browser})
+        state["wifi"] = dict(STATE["wifi"], connected=wifi_connected)
         state["home_assistant"] = dict(STATE["home_assistant"], signed_in=signed_in, api_key=api_key)
         if display:
             state["display"] = dict(STATE["display"], **display)
@@ -243,7 +244,7 @@ class Probe:
 
 
 class Rig:
-    def __init__(self, target, probe_binary):
+    def __init__(self, target, probe_binary, output=None):
         self.target = target
         self.work = tempfile.mkdtemp(prefix="cage-views-", dir=os.path.join(target, "tmp"))
         os.chmod(self.work, 0o755)
@@ -264,7 +265,7 @@ class Rig:
         self.mounted = True
         self.cage = spawn(target, self.work, self.processes, COMPOSITOR_UID, WAYLAND_GID, ["/usr/bin/cage"], [
             f"XDG_RUNTIME_DIR={self.inside}/compositor", "WLR_BACKENDS=headless", "WLR_RENDERER=pixman", "WLR_HEADLESS_OUTPUTS=1",
-            "WLR_LIBINPUT_NO_DEVICES=1", f"CAGE_UI_UID={UI_UID}", f"CAGE_TEST_INPUT={self.inside}/compositor/input", "PATH=/usr/bin:/bin"], "cage.log")
+            "WLR_LIBINPUT_NO_DEVICES=1", f"CAGE_UI_UID={UI_UID}", f"CAGE_TEST_INPUT={self.inside}/compositor/input", "PATH=/usr/bin:/bin", *([f"CAGE_TEST_OUTPUT={output}"] if output else [])], "cage.log")
         self.ready = wait(lambda: os.path.exists(os.path.join(runtime, "wayland-0")), 10)
         if self.ready:
             os.chmod(runtime, 0o750)

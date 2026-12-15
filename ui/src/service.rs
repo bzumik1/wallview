@@ -6,20 +6,23 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::analog::Sweeper;
+use crate::centre::Centre;
+use crate::clock::ClockStyle;
 use crate::facts::{Facts, Tracker};
 use crate::fade::{Hide, Show};
 use crate::indicator::{Contents, Indicator};
 use crate::motion::Source;
+use crate::plan::{self, Surface};
 use crate::screen::{self, Screen, Sleep};
-use crate::screens::{Kind, View};
+use crate::screens::{Kind, LocalTime, View};
 use crate::stage::Stage;
 use crate::strings::Language;
 use crate::text::Fonts;
 use crate::touch::{Action, Contact, Tap, Touches};
 use crate::voice::{Message, Overlay, Voice};
 use crate::voice_render::BUFFER_BYTES;
-use crate::wayland::{copy_pixmap, Event, Presenter};
-use crate::Surface;
+use crate::wayland::{self, copy_pixmap, missing_for_control_centre, Event, Presenter};
 
 const MAX_LINE: usize = 64 * 1024;
 const RECONNECT_FIRST: Duration = Duration::from_secs(1);
@@ -33,12 +36,15 @@ const AGENT_STALL: Duration = Duration::from_secs(5);
 const STUCK_TOUCH: Duration = Duration::from_secs(5);
 const OWN_WAKE: Duration = Duration::from_secs(2);
 const AFTER_LIFT: Duration = Duration::from_millis(250);
+const SWEEP_EVERY: Duration = Duration::from_millis(50);
+const SWEEP_BUSY_RETRY: Duration = Duration::from_millis(4);
 
 pub struct Options {
     pub fonts: PathBuf,
     pub socket: PathBuf,
     pub heartbeat: PathBuf,
     pub language: Language,
+    pub control_centre: bool,
 }
 
 fn log(message: impl std::fmt::Display) {
@@ -415,10 +421,21 @@ fn stuck(held: bool, last_touch: Option<Instant>, now: Instant) -> bool {
     held && last_touch.is_none_or(|at| now.saturating_duration_since(at) >= STUCK_TOUCH)
 }
 
+fn minute_clock() -> (u64, f32) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    (now.as_secs() / 60, (now.as_millis() % 60_000) as f32 / 1000.0)
+}
+
+fn sweeps(drawn: &Drawn) -> bool {
+    matches!(drawn, Drawn::Frame(Kind::Clock { night, style }, ..) if style.sweeps(*night))
+}
+
 fn surface_name(drawn: &Drawn) -> &'static str {
     match drawn {
-        Drawn::Frame(Kind::Clock { night: false }, ..) => "clock",
-        Drawn::Frame(Kind::Clock { night: true }, ..) => "night clock",
+        Drawn::Frame(Kind::Clock { night: false, style: ClockStyle::Digits }, ..) => "clock",
+        Drawn::Frame(Kind::Clock { night: true, style: ClockStyle::Digits }, ..) => "night clock",
+        Drawn::Frame(Kind::Clock { night: false, style: ClockStyle::Analog }, ..) => "analog clock",
+        Drawn::Frame(Kind::Clock { night: true, style: ClockStyle::Analog }, ..) => "night analog clock",
         Drawn::Frame(Kind::Voice, ..) => "voice",
         Drawn::Frame(..) => "frame",
         Drawn::Black => "black",
@@ -463,6 +480,14 @@ fn monotonic_ms() -> u64 {
     crate::wayland::now_ns() / 1_000_000
 }
 
+fn uncovered(presenter: &mut Presenter, strip: bool, frame: crate::gesture::Frame) -> Result<(), String> {
+    if strip {
+        presenter.show_strip(frame)
+    } else {
+        presenter.unmap()
+    }
+}
+
 fn show(presenter: &mut Presenter, screen: Screen) -> Result<bool, String> {
     if presenter.mapped() {
         return Ok(false);
@@ -480,8 +505,18 @@ fn show(presenter: &mut Presenter, screen: Screen) -> Result<bool, String> {
 pub fn run(options: Options) -> Result<(), String> {
     let fonts = Fonts::load(&options.fonts).map_err(|error| format!("fonts: {error}"))?;
     std::thread::spawn(crate::screens::prepare);
-    let mut presenter = Presenter::connect()?;
+    let mut presenter = Presenter::connect(options.control_centre)?;
     log(format!("connected to the compositor, {} globals", presenter.globals.len()));
+    let control_centre = options.control_centre && presenter.control_centre_available();
+    if control_centre {
+        log("the control centre is on");
+    } else if options.control_centre {
+        log(format!(
+            "the control centre stays off: the compositor has no {}",
+            missing_for_control_centre(&presenter.globals).unwrap_or("usable globals")
+        ));
+    }
+    let mut centre = Centre::default();
     let mut clock_checked = false;
     let start = Instant::now();
     let mut agent = Agent::new(options.socket.clone(), start);
@@ -510,6 +545,8 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut indicator = Indicator::default();
     let mut seen_generation = 0;
     let mut stage: Option<Stage> = None;
+    let mut sweep: Option<Sweeper> = None;
+    let mut sweep_at = start;
     let mut left_for: Option<Option<Drawn>> = None;
     let mut levels_sent = false;
     let badge = crate::voice_screen::badge_layer(&fonts);
@@ -542,12 +579,25 @@ pub fn run(options: Options) -> Result<(), String> {
         agent.report(screen, now);
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(crate::local_time);
         let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
-        let wanted = match crate::surface(screen, &situation, time, current.dark_room) {
+        let offered = control_centre && !silent && current.api_key;
+        let plan = plan::plan(screen, &situation, time, current.dark_room, current.clock_style, offered);
+        let centre_active = plan.control_centre && hiding.is_none() && stage.is_none();
+        if !centre_active {
+            if centre.reset() {
+                log(format!("control-centre: closed at once on screen {}", screen.name()));
+            }
+            presenter.sheet_close_now()?;
+        }
+        let wanted = match plan.surface {
             Surface::Frame(kind) => Some(drawn(kind, &current, minute, &overlay)),
             Surface::Black => Some(Drawn::Black),
             Surface::Nothing => None,
         };
-        let strings = current.language(options.language).strings();
+        let language = current.language(options.language);
+        let strings = language.strings();
+        if plan.control_centre {
+            centre.paint(&mut presenter, &fonts, language);
+        }
         match (&wanted, stage.as_mut()) {
             (Some(drawn @ Drawn::Frame(Kind::Voice, _, _, voiced)), active) if voiced.look.is_some() => {
                 let label = || crate::voice_screen::layer(&fonts, voiced, strings);
@@ -563,6 +613,7 @@ pub fn run(options: Options) -> Result<(), String> {
                     None => {
                         let under = presenter.snapshot();
                         show(&mut presenter, screen)?;
+                        sweep = None;
                         stage = Stage::enter(voiced.clone(), label(), under, clock_ms, clock_ms);
                         voice_since = clock_ms;
                         log(format!("screen {}: voice", screen.name()));
@@ -579,8 +630,9 @@ pub fn run(options: Options) -> Result<(), String> {
                 shown = Some(Shown { screen, drawn: drawn.clone() });
             }
             (_, Some(active)) if left_for.as_ref() != Some(&wanted) => {
+                let hand = time.map(|time| LocalTime { second: Some(minute_clock().1 as u32), ..time });
                 let under = picture_of(wanted.as_ref(), |kind, overlay| {
-                    crate::draw(&fonts, &View { kind, facts: &current, strings, time, overlay }).0
+                    crate::draw(&fonts, &View { kind, facts: &current, strings, time: hand, overlay }).0
                 });
                 active.leave(under, clock_ms);
                 left_for = Some(wanted.clone());
@@ -597,7 +649,7 @@ pub fn run(options: Options) -> Result<(), String> {
             left_for = None;
             shown = None;
             if wanted.is_none() {
-                presenter.unmap()?;
+                uncovered(&mut presenter, plan.control_centre, centre.frame())?;
                 committed_at = None;
                 touches = Touches::default();
             }
@@ -619,7 +671,7 @@ pub fn run(options: Options) -> Result<(), String> {
                     shown = None;
                     resumed_at = Some(surface_alpha);
                     if let (Some(drawn), Some(pixmap)) = (hidden.take(), &frame) {
-                        if drawn == wanted {
+                        if drawn == wanted && !sweeps(&wanted) {
                             pending = Some(Pending::Frame(pixmap.clone()));
                             shown = Some(Shown { screen, drawn });
                         }
@@ -630,10 +682,21 @@ pub fn run(options: Options) -> Result<(), String> {
                     if before != Some((screen, surface_name(&wanted))) {
                         log(format!("screen {}: {}", screen.name(), surface_name(&wanted)));
                     }
+                    sweep = None;
                     pending = Some(match &wanted {
                         Drawn::Frame(kind, _, _, drawn_overlay) => {
                             let view = View { kind: *kind, facts: &current, strings, time, overlay: drawn_overlay };
-                            Pending::Frame(crate::draw(&fonts, &view).0)
+                            let base = crate::draw(&fonts, &view).0;
+                            match time {
+                                Some(time) if sweeps(&wanted) => {
+                                    let (minute, second) = minute_clock();
+                                    let sweeper = Sweeper::new(base, time, minute, second);
+                                    let pixmap = sweeper.live().clone();
+                                    sweep = Some(sweeper);
+                                    Pending::Frame(pixmap)
+                                }
+                                _ => Pending::Frame(base),
+                            }
                         }
                         Drawn::Black => Pending::Black,
                     });
@@ -652,6 +715,9 @@ pub fn run(options: Options) -> Result<(), String> {
                 if let Some(current) = showing {
                     if let Some(Pending::Frame(pixmap)) = pending.take() {
                         frame = Some(pixmap);
+                    }
+                    if let Some(sweeper) = sweep.as_mut() {
+                        frame = Some(sweeper.frame(minute_clock().1).clone());
                     }
                     match (current.alpha(now), &frame) {
                         (Some(alpha), Some(_)) => {
@@ -681,6 +747,9 @@ pub fn run(options: Options) -> Result<(), String> {
                         Some(Pending::Black) => frame = None,
                         _ => {}
                     }
+                    if let Some(sweeper) = sweep.take() {
+                        frame = Some(sweeper.into_live());
+                    }
                     if showing.take().is_some() {
                         log(format!("screen {}, the clock's fade-in stops at {surface_alpha}", screen.name()));
                     }
@@ -700,7 +769,7 @@ pub fn run(options: Options) -> Result<(), String> {
                     Uncover::Fade(alpha) => pending = Some(Pending::Fading(alpha)),
                     Uncover::Wait => {}
                     Uncover::Remove => {
-                        presenter.unmap()?;
+                        uncovered(&mut presenter, plan.control_centre, centre.frame())?;
                         sleep_committed = false;
                         let steps = if timing.steps > 0 { format!(" after {}", timing.summary()) } else { String::new() };
                         log(format!("screen {}, surface removed{steps}", screen.name()));
@@ -708,6 +777,7 @@ pub fn run(options: Options) -> Result<(), String> {
                         committed_at = None;
                         frame = None;
                         hidden = None;
+                        sweep = None;
                         touches = Touches::default();
                     }
                 }
@@ -717,6 +787,13 @@ pub fn run(options: Options) -> Result<(), String> {
                 pending = None;
                 committed_at = None;
                 showing = None;
+                sweep = None;
+                if plan.control_centre {
+                    presenter.show_strip(centre.frame())?;
+                } else if presenter.striped() {
+                    presenter.unmap()?;
+                    touches = Touches::default();
+                }
             }
         }
         if let Some(next) = pending.take() {
@@ -737,6 +814,12 @@ pub fn run(options: Options) -> Result<(), String> {
                     None => presenter.present_solid(*alpha, false)?,
                 },
             };
+            if presented {
+                if let Some(sweeper) = sweep.as_mut() {
+                    sweeper.forget_buffers();
+                    sweep_at = now + SWEEP_EVERY;
+                }
+            }
             match next {
                 next if !presented => pending = Some(next),
                 Pending::Frame(pixmap) => {
@@ -759,6 +842,37 @@ pub fn run(options: Options) -> Result<(), String> {
                 Pending::Fading(alpha) => {
                     surface_alpha = alpha;
                     timing.stepped(started.elapsed());
+                }
+            }
+        }
+        let mut sweeping = false;
+        let mut minute_rolled = false;
+        if let Some(sweeper) = sweep.as_mut() {
+            let steady = stage.is_none()
+                && showing.is_none()
+                && hiding.is_none()
+                && pending.is_none()
+                && sleep_committed
+                && surface_alpha == 255
+                && shown.as_ref().is_some_and(|shown| sweeps(&shown.drawn));
+            let (minute, second) = minute_clock();
+            sweeping = steady && sweeper.minute() == minute;
+            minute_rolled = steady && sweeper.minute() != minute;
+            if sweeping && now >= sweep_at {
+                let presented = presenter.present_part(
+                    |index, target| {
+                        let area = sweeper.paint(index, target, second);
+                        (area.left as i32, area.top as i32, area.width() as i32, area.height() as i32)
+                    },
+                    true,
+                )?;
+                if presented {
+                    if presenter.has_feedback() {
+                        committed_at.get_or_insert(now);
+                    }
+                    sweep_at = (sweep_at + SWEEP_EVERY).max(now);
+                } else {
+                    sweep_at = now + SWEEP_BUSY_RETRY;
                 }
             }
         }
@@ -802,6 +916,12 @@ pub fn run(options: Options) -> Result<(), String> {
         if shown.as_ref().is_some_and(|shown| matches!(shown.drawn, Drawn::Frame(Kind::Clock { .. }, ..))) {
             timeout = timeout.min(crate::until_next_minute() + MINUTE_LATE);
         }
+        if sweeping {
+            timeout = timeout.min(sweep_at.saturating_duration_since(now));
+        }
+        if minute_rolled {
+            timeout = timeout.min(SWEEP_EVERY);
+        }
         if let Some(change) = hiding.and_then(|current| current.next_change(now)) {
             timeout = timeout.min(change);
         }
@@ -813,6 +933,11 @@ pub fn run(options: Options) -> Result<(), String> {
         }
         if let Some(since) = agent.stalled_since {
             timeout = timeout.min((since + AGENT_STALL).saturating_duration_since(now));
+        }
+        if centre_active {
+            if let Some(wait) = centre.wait(presenter.sheet_waiting()) {
+                timeout = timeout.min(wait);
+            }
         }
         let after_render = monotonic_ms();
         if let Some(change) = voice.next_change(after_render) {
@@ -846,6 +971,8 @@ pub fn run(options: Options) -> Result<(), String> {
                 Event::Discarded => committed_at = None,
                 Event::Feedback { serial, presented: true } => confirmations.extend(indicator.presented(serial)),
                 Event::Feedback { serial, presented: false } => indicator.discarded(serial, monotonic_ms()),
+                Event::SheetPresented { at } => centre.presented(at),
+                Event::SheetDiscarded => centre.discarded(),
                 Event::Callback(serial) => {
                     if let Some(active) = stage.as_mut() {
                         active.callback(serial);
@@ -866,6 +993,9 @@ pub fn run(options: Options) -> Result<(), String> {
                         log("a touch during the hold counts as the wake's own touch");
                     }
                     last_touch = Some(now);
+                    if centre_active {
+                        centre.touch(contact, wayland::now_ns() as f64 / 1e6);
+                    }
                     let shown_since = stage.as_ref().filter(|active| !active.leaving()).map(|_| voice_since);
                     let at = monotonic_ms();
                     if tap.handle(contact, !touches.held(), shown_since, at) {
@@ -881,6 +1011,13 @@ pub fn run(options: Options) -> Result<(), String> {
                 }
                 _ => {}
             }
+        }
+        if centre_active {
+            centre.step(wayland::now_ns() as f64 / 1e6);
+            if let Some(serial) = presenter.sheet_expire(wayland::now_ns()) {
+                centre.timed_out(serial);
+            }
+            presenter.sheet_present(centre.frame())?;
         }
         if let Some(serial) = newest_callback {
             confirmations.extend(indicator.presented(serial));
@@ -1225,9 +1362,37 @@ mod tests {
 
     #[test]
     fn names_the_surface_in_the_log() {
-        assert_eq!(surface_name(&drawn(Kind::Clock { night: true }, &Facts::default(), None, &Overlay::NONE)), "night clock");
-        assert_eq!(surface_name(&drawn(Kind::Clock { night: false }, &Facts::default(), None, &Overlay::NONE)), "clock");
+        assert_eq!(
+            surface_name(&drawn(Kind::Clock { night: true, style: ClockStyle::Digits }, &Facts::default(), None, &Overlay::NONE)),
+            "night clock"
+        );
+        assert_eq!(
+            surface_name(&drawn(Kind::Clock { night: false, style: ClockStyle::Digits }, &Facts::default(), None, &Overlay::NONE)),
+            "clock"
+        );
+        let analog = |night| drawn(Kind::Clock { night, style: ClockStyle::Analog }, &Facts::default(), None, &Overlay::NONE);
+        assert_eq!(surface_name(&analog(false)), "analog clock");
+        assert_eq!(surface_name(&analog(true)), "night analog clock");
         assert_eq!(surface_name(&Drawn::Black), "black");
+    }
+
+    #[test]
+    fn only_the_analog_clock_by_day_sweeps() {
+        let clock = |night, style| drawn(Kind::Clock { night, style }, &Facts::default(), None, &Overlay::NONE);
+        assert!(sweeps(&clock(false, ClockStyle::Analog)));
+        assert!(!sweeps(&clock(true, ClockStyle::Analog)));
+        assert!(!sweeps(&clock(false, ClockStyle::Digits)));
+        assert!(!sweeps(&clock(true, ClockStyle::Digits)));
+        assert!(!sweeps(&Drawn::Black));
+        assert!(!sweeps(&drawn(Kind::Voice, &Facts::default(), None, &Overlay::NONE)));
+    }
+
+    #[test]
+    fn a_new_clock_style_is_a_new_picture() {
+        let at = Some((1, 2, 3));
+        let digits = drawn(Kind::Clock { night: false, style: ClockStyle::Digits }, &Facts::default(), at, &Overlay::NONE);
+        let analog = drawn(Kind::Clock { night: false, style: ClockStyle::Analog }, &Facts::default(), at, &Overlay::NONE);
+        assert!(digits != analog);
     }
 
     #[test]
@@ -1241,7 +1406,7 @@ mod tests {
         let facts = Facts::default();
         let voice = drawn(Kind::Voice, &facts, None, &overlay);
         assert_eq!(contents_of(&voice), Contents { speech: Some(5), badge: Some(Badge { id: Some(2) }) });
-        let clock = drawn(Kind::Clock { night: false }, &facts, None, &overlay);
+        let clock = drawn(Kind::Clock { night: false, style: ClockStyle::Digits }, &facts, None, &overlay);
         assert_eq!(contents_of(&clock), Contents { speech: None, badge: Some(Badge { id: Some(2) }) });
         assert_eq!(contents_of(&drawn(Kind::Boot, &facts, None, &overlay)), Contents::default());
         assert_eq!(contents_of(&Drawn::Black), Contents::default());
@@ -1251,7 +1416,7 @@ mod tests {
     fn a_new_badge_id_alone_draws_a_new_frame_and_is_answered() {
         let line = |badge: u64| format!(r#"{{"type":"voice","phase":"idle","microphone":"wake","run":1,"badge":{badge}}}"#);
         let facts = Facts::default();
-        for kind in [Kind::Voice, Kind::Clock { night: false }] {
+        for kind in [Kind::Voice, Kind::Clock { night: false, style: ClockStyle::Digits }] {
             let mut voice = Voice::default();
             let mut indicator = Indicator::default();
             let mut frames = Vec::new();

@@ -120,6 +120,16 @@ macro_rules! strings {
 
 strings! {
     texts: [
+        cc_brightness,
+        cc_auto,
+        cc_off,
+        cc_button,
+        cc_wake_word,
+        cc_mute,
+        cc_muted,
+        cc_mic_off,
+        cc_display_off,
+        cc_close,
         boot_wifi,
         boot_wifi_unknown,
         boot_home_assistant,
@@ -129,6 +139,7 @@ strings! {
         offline_wifi_unknown,
         offline_retrying,
         date,
+        date_analog,
         info_wifi,
         info_home_assistant,
         info_time,
