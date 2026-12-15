@@ -4,6 +4,7 @@ import { domainOf, type HomeAssistant } from "../hass";
 import { t, type StringKey } from "../i18n";
 import { icon } from "../icons";
 import { entityName, isStrip } from "../names";
+import { groupMembers } from "../cards/group";
 import { hasDetails } from "../cards/tile";
 import { FormatCache } from "../updates";
 import { disabledOpacity } from "../tokens";
@@ -83,27 +84,28 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
   protected onPress(action: string): void {
     const hass = this.hass;
     if (!hass || this.disconnected) return;
+    const members = groupMembers(hass, this.config.entities ?? []);
     if (action === "all-off") {
-      const ids = (this.config.entities ?? []).filter((id) => (this.pending.get(id)?.state ?? hass.states[id]?.state) === "on");
+      const ids = members.filter((id) => (this.pending.get(id)?.state ?? hass.states[id].state) === "on");
       if (!ids.length) return;
       for (const id of ids) this.expectRow(id, "off");
-      hass.callService("light", "turn_off", {}, { entity_id: ids }).catch(() => ids.forEach((id) => this.failRow(id)));
+      hass.callService(domainOf(ids[0]), "turn_off", {}, { entity_id: ids }).catch(() => ids.forEach((id) => this.failRow(id)));
       this.requestUpdate();
       return;
     }
-    if (action.startsWith("more:") || (this.blinds && action.startsWith("row:"))) {
-      this.dispatchEvent(new CustomEvent("wallview-details", { bubbles: true, composed: true, cancelable: true, detail: { config: { type: "custom:wallview-tile", entity: action.slice(5) }, areaName: this.config.area } }));
+    const split = action.indexOf(":");
+    const id = action.slice(split + 1);
+    const s = hass.states[id];
+    if (!members.includes(id)) return;
+    if (action.startsWith("more:") || this.blinds) {
+      this.dispatchEvent(new CustomEvent("wallview-details", { bubbles: true, composed: true, cancelable: true, detail: { config: { type: "custom:wallview-tile", entity: id }, areaName: this.config.area } }));
       return;
     }
-    if (action.startsWith("row:")) {
-      const id = action.slice(4);
-      const s = hass.states[id];
-      if (!s || s.state === "unavailable") return;
-      const next = (this.pending.get(id)?.state ?? s.state) === "on" ? "off" : "on";
-      this.expectRow(id, next);
-      hass.callService(domainOf(id), next === "on" ? "turn_on" : "turn_off", {}, { entity_id: id }).catch(() => this.failRow(id));
-      this.requestUpdate();
-    }
+    if (s.state === "unavailable") return;
+    const next = (this.pending.get(id)?.state ?? s.state) === "on" ? "off" : "on";
+    this.expectRow(id, next);
+    hass.callService(domainOf(id), next === "on" ? "turn_on" : "turn_off", {}, { entity_id: id }).catch(() => this.failRow(id));
+    this.requestUpdate();
   }
 
   protected willUpdate(changed: PropertyValues): void {
@@ -136,7 +138,7 @@ export class WallViewListDetail extends WallViewDetail<ListConfig> {
     const hass = this.hass;
     if (!hass || !this.config) return nothing;
     const lang = hass.locale?.language;
-    const ids = (this.config.entities ?? []).filter((id) => hass.states[id]);
+    const ids = groupMembers(hass, this.config.entities ?? []);
     const on = ids.filter((id) => (this.pending.get(id)?.state ?? hass.states[id].state) === "on").length;
     const name = this.config.name ?? t(lang, (this.config.kind ?? (this.blinds ? "blinds" : "other_lights")) as StringKey);
     const subtitle = this.blinds ? (this.config.area ?? "") : [`${on} / ${ids.length} ${t(lang, "lights_on_short")}`, this.config.area].filter(Boolean).join(" · ");

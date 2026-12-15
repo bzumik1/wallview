@@ -1,5 +1,5 @@
 import { html, nothing } from "lit";
-import { domainOf, type HomeAssistant } from "../hass";
+import { domainOf, type HomeAssistant, isDoorCover } from "../hass";
 import { t, type StringKey } from "../i18n";
 import { icon } from "../icons";
 import { isStrip } from "../names";
@@ -15,6 +15,13 @@ export interface GroupConfig extends CardConfig {
 
 const LIT = (state: string | undefined): boolean => state === "on";
 const OPEN = (state: string | undefined): boolean => state === "open" || state === "opening" || state === "closing";
+
+const HELD_DOMAINS = new Set(["scene", "script", "lock", "alarm_control_panel"]);
+
+export const groupMembers = (hass: HomeAssistant, entities: readonly string[]): string[] => {
+  const domain = domainOf(entities[0] ?? "");
+  return entities.filter((id) => domainOf(id) === domain && hass.states[id] && !isDoorCover(hass.states[id]));
+};
 
 export const groupTargets = (hass: HomeAssistant, entities: string[]): { service: "turn_on" | "turn_off"; targets: string[] } => {
   const present = entities.filter((id) => hass.states[id] && hass.states[id].state !== "unavailable");
@@ -36,8 +43,9 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
   static styles = [tokens, tileStyles];
 
   static getStubConfig(hass: HomeAssistant): GroupConfig {
-    const lights = Object.keys(hass.states).filter((id) => domainOf(id) === "light").slice(0, 3);
-    return { type: "custom:wallview-group", entities: lights.length ? lights : Object.keys(hass.states).slice(0, 2) };
+    const ids = Object.keys(hass.states).filter((id) => !HELD_DOMAINS.has(domainOf(id)));
+    const lights = ids.filter((id) => domainOf(id) === "light");
+    return { type: "custom:wallview-group", entities: (lights.length ? lights : ids).slice(0, 3) };
   }
 
   static getConfigForm() {
@@ -55,6 +63,7 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
 
   protected validate(config: GroupConfig): void {
     if (!Array.isArray(config.entities) || !config.entities.length) throw new Error("entities are required");
+    if (HELD_DOMAINS.has(domainOf(config.entities[0]))) throw new Error("unsupported entities");
   }
 
   private get blinds(): boolean {
@@ -65,7 +74,8 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
     const hass = this.hass;
     if (!hass) return;
     const action = target.dataset.press;
-    const ids = this.config.entities.filter((id) => hass.states[id] && hass.states[id].state !== "unavailable");
+    const members = groupMembers(hass, this.config.entities);
+    const ids = members.filter((id) => hass.states[id].state !== "unavailable");
     if (this.blinds) {
       if (action === "open" || action === "close" || action === "stop") {
         if (!ids.length) return;
@@ -77,7 +87,7 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
       return this.openDetails();
     }
     if (action === "more") return this.openDetails();
-    const { service, targets } = groupTargets(hass, this.config.entities);
+    const { service, targets } = groupTargets(hass, members);
     if (!targets.length) return;
     const wantOn = service === "turn_on";
     const shown = ids.filter((id) => LIT(hass.states[id].state)).length + (wantOn ? targets.length : -targets.length);
@@ -86,7 +96,7 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
 
   private blindsTile(hass: HomeAssistant, name: string) {
     const lang = hass.locale?.language;
-    const states = this.config.entities.map((id) => hass.states[id]?.state).filter((s): s is string => !!s);
+    const states = groupMembers(hass, this.config.entities).map((id) => hass.states[id].state);
     const inactive = this.showsOffline || !states.some((s) => s !== "unavailable");
     const open = states.filter(OPEN).length;
     const shown = typeof this.pending?.shown === "string" ? this.pending.shown : undefined;
@@ -116,7 +126,7 @@ export class WallViewGroup extends WallViewCard<GroupConfig, number | string> {
     const lang = hass.locale?.language;
     const name = this.config.name ?? t(lang, (this.config.kind ?? (this.blinds ? "blinds" : "other_lights")) as StringKey);
     if (this.blinds && !this.compact) return this.blindsTile(hass, name);
-    const members = this.config.entities.filter((id) => hass.states[id]);
+    const members = groupMembers(hass, this.config.entities);
     const on = typeof this.pending?.shown === "number" ? this.pending.shown : members.filter((id) => LIT(hass.states[id].state)).length;
     const tone = on > 0 ? (this.blinds ? "blue" : "warm") : "";
     const pending = this.pending ? " pending" : "";

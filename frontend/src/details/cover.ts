@@ -1,6 +1,6 @@
 import { css, html, nothing, type PropertyValues } from "lit";
 import { percent as formatPercent } from "../fmt";
-import type { HassEntity, HomeAssistant } from "../hass";
+import { type HassEntity, type HomeAssistant, isDoorCover } from "../hass";
 import { t } from "../i18n";
 import { icon } from "../icons";
 import { HOLD_MS, SLOP, WallViewDetail } from "./shared";
@@ -11,7 +11,6 @@ const SET_POSITION = 4;
 const STOP = 8;
 const OPEN_TILT = 16;
 const CLOSE_TILT = 32;
-const DOOR_CLASSES = new Set(["garage", "gate", "door"]);
 const WINDOW_HEIGHT = 240;
 const TILT_WINDOW_HEIGHT = 188;
 const POSITION_TOLERANCE = 2;
@@ -52,7 +51,7 @@ export class WallViewCoverDetail extends WallViewDetail {
   private drag?: { pointer: number; y: number; start: number; moved: boolean; height: number };
 
   private get isDoor(): boolean {
-    return DOOR_CLASSES.has(String(this.stateObj?.attributes.device_class ?? ""));
+    return isDoorCover(this.stateObj);
   }
 
   private get features(): number {

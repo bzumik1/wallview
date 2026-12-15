@@ -80,3 +80,8 @@ export interface HomeAssistant {
 }
 
 export const domainOf = (entityId: string): string => entityId.slice(0, entityId.indexOf("."));
+
+const DOOR_CLASSES = new Set(["garage", "gate", "door"]);
+
+export const isDoorCover = (stateObj: HassEntity | undefined): boolean =>
+  !!stateObj && domainOf(stateObj.entity_id) === "cover" && DOOR_CLASSES.has(String(stateObj.attributes.device_class ?? ""));

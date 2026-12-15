@@ -382,8 +382,7 @@ describe("an inactive control does nothing", () => {
     const target = lock.shadowRoot!.querySelector("[data-hold]") as HTMLElement | null;
     expect(target).not.toBe(null);
     expect(target!.hasAttribute("disabled")).toBe(false);
-    const hold = (lock as unknown as { hold: { down(event: unknown): void } }).hold;
-    hold.down({ isPrimary: true, clientX: 0, clientY: 0, composedPath: () => [target] });
+    target!.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, bubbles: true, composed: true }));
     expect(target!.hasAttribute("data-holding")).toBe(false);
   });
 
@@ -397,10 +396,13 @@ describe("an inactive control does nothing", () => {
 
   it("does not show a press on an inactive control", async () => {
     const hass = gone();
-    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.gone" }, hass);
-    const press = (climate as unknown as { press: { handlers: { pressed(target: Element, on: boolean): void } } }).press;
+    const climate = await standalone("wallview-climate-impl", { type: "custom:wallview-tile", entity: "climate.ok" }, hass, true);
+    climate.hass = { ...hass, connected: false };
+    await settle(1);
     const button = climate.shadowRoot!.querySelector(".round")!;
-    press.handlers.pressed(button, true);
+    expect(button.hasAttribute("disabled")).toBe(false);
+    button.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, bubbles: true, composed: true }));
+    await settle(5);
     expect(button.hasAttribute("data-pressed")).toBe(false);
   });
 

@@ -1,4 +1,5 @@
 import { css, unsafeCSS } from "lit";
+import { SCENE_HOLD_MS } from "./press";
 import { background as backdrop, color, font, screen, state } from "../../docs/design/tokens.json";
 
 export const disabledOpacity = state.disabled.opacity;
@@ -56,6 +57,12 @@ export const background = css`
 export const TALL_QUERY = "(max-aspect-ratio: 5/7)";
 
 export const isTall = (): boolean => typeof window !== "undefined" && !!window.matchMedia?.(TALL_QUERY).matches;
+
+export const holdBar = css`
+  .hbar{position:absolute;left:0;bottom:0;height:4px;width:100%;background:var(--wv-primary);transform-origin:0 0;transform:scaleX(0)}
+  [data-holding] .hbar{animation:hbar ${SCENE_HOLD_MS}ms linear forwards;will-change:transform}
+  @keyframes hbar{to{transform:scaleX(1)}}
+`;
 
 export const tileStyles = css`
   :host {

@@ -27,43 +27,43 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
   latest?: HomeAssistant;
   protected pending?: Pending<S>;
   protected failedUntil = 0;
-  private failedExpected?: (hass: HomeAssistant) => boolean;
-  private failTimer = 0;
-  private _hass?: HomeAssistant;
-  private isOffline = false;
-  private press = new PressController(this, {
+  #failedExpected?: (hass: HomeAssistant) => boolean;
+  #failTimer = 0;
+  #hass?: HomeAssistant;
+  #isOffline = false;
+  protected press = new PressController(this, {
     tap: (target) => this.onTap(target),
     longPress: (target) => this.onLongPress(target),
     pressed: (target, on) => target.toggleAttribute("data-pressed", on),
   });
 
   get offline(): boolean {
-    return this.isOffline;
+    return this.#isOffline;
   }
 
   set offline(offline: boolean) {
-    if (offline === this.isOffline) return;
-    this.isOffline = offline;
+    if (offline === this.#isOffline) return;
+    this.#isOffline = offline;
     this.toggleAttribute("offline", offline);
     this.requestUpdate();
   }
 
   get hass(): HomeAssistant | undefined {
-    return this._hass;
+    return this.#hass;
   }
 
   set hass(hass: HomeAssistant | undefined) {
-    this._hass = hass;
-    if (hass && this.pending?.expected(hass)) this.settle();
-    if (hass && this.failedExpected?.(hass)) {
-      this.failedExpected = undefined;
+    this.#hass = hass;
+    if (hass && this.pending?.expected(hass)) this.#settle();
+    if (hass && this.#failedExpected?.(hass)) {
+      this.#failedExpected = undefined;
       this.failedUntil = 0;
     }
     this.requestUpdate();
   }
 
   receive(hass: HomeAssistant): void {
-    if (this._hass !== hass) this.hass = hass;
+    if (this.#hass !== hass) this.hass = hass;
   }
 
   confirm(hass: HomeAssistant): void {
@@ -118,7 +118,7 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
     super.disconnectedCallback();
     this.press.detach();
     window.clearTimeout(this.pending?.timer);
-    window.clearTimeout(this.failTimer);
+    window.clearTimeout(this.#failTimer);
     this.pending = undefined;
   }
 
@@ -127,7 +127,7 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
   }
 
   protected get disconnected(): boolean {
-    return this._hass?.connected === false;
+    return this.#hass?.connected === false;
   }
 
   protected get showsOffline(): boolean {
@@ -135,18 +135,18 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
   }
 
   protected command(expected: (hass: HomeAssistant) => boolean, call: () => Promise<unknown>, shown?: S): boolean {
-    if (!this._hass || this.disconnected) return false;
+    if (!this.#hass || this.disconnected) return false;
     window.clearTimeout(this.pending?.timer);
-    const timer = window.setTimeout(() => this.fail(), CONFIRM_TIMEOUT_MS);
+    const timer = window.setTimeout(() => this.#fail(), CONFIRM_TIMEOUT_MS);
     this.pending = { expected, timer, shown };
     this.failedUntil = 0;
     fire(this, "wallview-pending", { card: this, on: true });
     this.requestUpdate();
-    call().catch(() => this.fail());
+    call().catch(() => this.#fail());
     return true;
   }
 
-  private settle(): void {
+  #settle(): void {
     if (!this.pending) return;
     window.clearTimeout(this.pending.timer);
     this.pending = undefined;
@@ -156,30 +156,30 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
 
   protected settled(): void {}
 
-  private stopSeen = new Map<string, number>();
+  #stopSeen = new Map<string, number>();
 
   protected stopArmed(key: string, moving: boolean): boolean {
     if (!moving) {
-      this.stopSeen.delete(key);
+      this.#stopSeen.delete(key);
       return true;
     }
-    const seen = this.stopSeen.get(key);
+    const seen = this.#stopSeen.get(key);
     if (seen === undefined) {
-      this.stopSeen.set(key, Date.now());
+      this.#stopSeen.set(key, Date.now());
       window.setTimeout(() => this.requestUpdate(), STOP_ARM_MS);
       return false;
     }
     return Date.now() - seen >= STOP_ARM_MS;
   }
 
-  private fail(): void {
+  #fail(): void {
     if (!this.pending) return;
     const expected = this.pending.expected;
-    this.settle();
-    this.failedExpected = expected;
+    this.#settle();
+    this.#failedExpected = expected;
     this.failedUntil = Date.now() + FAILED_SHOWN_MS;
-    window.clearTimeout(this.failTimer);
-    this.failTimer = window.setTimeout(() => this.requestUpdate(), FAILED_SHOWN_MS);
+    window.clearTimeout(this.#failTimer);
+    this.#failTimer = window.setTimeout(() => this.requestUpdate(), FAILED_SHOWN_MS);
     this.requestUpdate();
   }
 }
