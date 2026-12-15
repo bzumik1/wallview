@@ -160,8 +160,16 @@ pub fn read_status() -> Option<Status> {
     command::output(STATE_TOOL, &["status"], TOOL_LIMIT).map(|text| Status::parse(&text))
 }
 
-fn read_pending() -> Option<Pending> {
-    fs::read_to_string(PENDING_FILE).ok().and_then(|text| Pending::parse(&text))
+fn read_record<T>(path: &str, parse: impl FnOnce(&str) -> Option<T>) -> std::io::Result<Option<T>> {
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text).map(Some).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("invalid record in {path}"))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_pending() -> std::io::Result<Option<Pending>> {
+    read_record(PENDING_FILE, Pending::parse)
 }
 
 fn write_pending(pending: &Pending) -> Result<(), String> {
@@ -187,23 +195,34 @@ fn still_writing(pending: &Pending) -> bool {
     same_boot && install::rauc_busy().unwrap_or(true)
 }
 
-fn reported_switch() -> Option<Slot> {
-    fs::read_to_string(SWITCHED_FILE).ok().and_then(|text| Slot::parse(text.trim()))
+fn finish_switch(outcome: &Outcome, slot: Slot) -> std::io::Result<()> {
+    storage::write_durably(SWITCHED_FILE, format!("{}\n", slot.letter()).as_bytes())?;
+    let complete = Outcome { switched: None, ..outcome.clone() };
+    storage::write_durably(RESULT_FILE, complete.format().as_bytes())
 }
 
-fn forget_switch(status: Option<&Status>) {
-    let cleared = status.is_some_and(|status| status.valid && !status.switched_by_golden);
-    if cleared && fs::metadata(SWITCHED_FILE).is_ok() {
-        if let Err(error) = storage::remove_durably(SWITCHED_FILE) {
-            crate::log_warning!("update: cannot remove {SWITCHED_FILE}: {error}");
-        }
+fn commit_result(outcome: &Outcome, pending: bool, retire_switch: bool) -> std::io::Result<()> {
+    if !storage::ready() {
+        return Err(std::io::Error::other("/data is not ready"));
     }
-}
-
-fn clear_pending() {
-    if let Err(error) = storage::remove_durably(PENDING_FILE) {
-        crate::log_warning!("update: cannot remove {PENDING_FILE}: {error}");
+    if pending && read_pending()?.is_some_and(|record| record.id != outcome.id) {
+        return Err(std::io::Error::other("the pending update id changed"));
     }
+    if let Some(hold) = &outcome.hold {
+        let text = format!("version={}\nreason={}\n", hold.version, outcome::one_line(&hold.reason));
+        storage::write_durably(HOLD_FILE, text.as_bytes())?;
+    }
+    storage::write_durably(RESULT_FILE, outcome.format().as_bytes())?;
+    if let Some(slot) = outcome.switched {
+        finish_switch(outcome, slot)?;
+    }
+    if retire_switch {
+        storage::remove_durably(SWITCHED_FILE)?;
+    }
+    if pending {
+        storage::remove_durably(PENDING_FILE)?;
+    }
+    Ok(())
 }
 
 fn release_reboots() {
@@ -225,7 +244,7 @@ fn ready_for_change() -> Result<Slot, String> {
         return Err("/data is not ready".into());
     }
     let booted = read_status().ok_or("cannot read the A/B state")?.ready_for_change()?;
-    if read_pending().is_some() {
+    if read_pending().map_err(|_| "cannot read the pending update")?.is_some() {
         return Err("an earlier update has not finished".into());
     }
     Ok(booted)
@@ -255,6 +274,7 @@ struct State {
     live: Option<Live>,
     outcome: Option<Outcome>,
     busy: bool,
+    saving_hold: bool,
 }
 
 struct Shared {
@@ -294,6 +314,7 @@ impl Update {
                     live: None,
                     outcome: None,
                     busy: false,
+                    saving_hold: false,
                 }),
                 wake: Condvar::new(),
                 store: Mutex::new(()),
@@ -426,7 +447,7 @@ impl Update {
     pub fn check_now(&self, release_hold: bool) {
         if release_hold {
             let _store = self.shared.store.lock().unwrap();
-            if read_hold().is_some() {
+            if !self.shared.state.lock().unwrap().saving_hold && read_hold().is_some() {
                 if !storage::ready() {
                     crate::log_warning!("update: cannot release the hold while /data is not ready");
                 } else {
@@ -439,7 +460,9 @@ impl Update {
         }
         let mut state = self.shared.state.lock().unwrap();
         state.manual = true;
-        state.hold = read_hold();
+        if !state.saving_hold {
+            state.hold = read_hold();
+        }
         drop(state);
         self.changed();
     }
@@ -471,6 +494,10 @@ impl Update {
         let mut state = self.shared.state.lock().unwrap();
         if state.busy {
             crate::log_notice!("update: an update is already running, the command is ignored");
+            return None;
+        }
+        if !matches!(read_pending(), Ok(None)) {
+            crate::log_notice!("update: waiting for the earlier update record");
             return None;
         }
         state.busy = true;
@@ -538,7 +565,12 @@ impl Update {
             };
             self.show(Live::new(phase, &version, detail, Some(percent.floor())));
         };
-        match install::run(&url, &offer, &progress, || write_pending(&pending)) {
+        let mut recorded = false;
+        match install::run(&url, &offer, &progress, || {
+            let result = write_pending(&pending);
+            recorded = result.is_ok() || self.owns_pending(&pending);
+            result
+        }) {
             Ok(()) => self.restart(&version, format!("{version} is written to slot {}, restarting", target.letter()), &format!("update to {version}")),
             Err(failure) if failure.uncertain => {
                 crate::log_warning!("update: the install of {version} has an uncertain ending: {}", failure.reason);
@@ -549,8 +581,8 @@ impl Update {
                 if failure.written {
                     release_reboots();
                 }
-                clear_pending();
-                self.conclude(Finished { result: failure.result, version, reason: failure.reason, hold: None, switched: None, id: None });
+                let id = recorded.then_some(pending.id);
+                self.conclude(Finished { result: failure.result, version, reason: failure.reason, hold: None, switched: None, id });
             }
         }
     }
@@ -573,20 +605,17 @@ impl Update {
         };
         let pending = new_pending(Kind::Previous, &version, &running, target);
         if let Err(reason) = write_pending(&pending) {
-            if read_pending().as_ref() == Some(&pending) {
-                clear_pending();
-            }
-            return self.conclude(failed(&version, reason));
+            let id = self.owns_pending(&pending).then_some(pending.id);
+            return self.conclude(Finished { id, ..failed(&version, reason) });
         }
         if !command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
-            clear_pending();
-            return self.conclude(failed(&version, "cannot hold the reboots of the health supervisor"));
+            return self.conclude(Finished { id: Some(pending.id), ..failed(&version, "cannot hold the reboots of the health supervisor") });
         }
         self.show(Live::new(Phase::Installing, &version, format!("switching to {version} in slot {}", target.letter()), None));
         if !command::run(SLOT_TOOL, &["set-primary", target.letter()], SET_PRIMARY_LIMIT) {
             release_reboots();
-            clear_pending();
-            return self.conclude(failed(&version, format!("cannot make slot {} the primary slot", target.letter())));
+            let failure = failed(&version, format!("cannot make slot {} the primary slot", target.letter()));
+            return self.conclude(Finished { id: Some(pending.id), ..failure });
         }
         self.restart(&version, format!("{version} starts from slot {}, restarting", target.letter()), &format!("Previous version {version}"));
     }
@@ -611,13 +640,40 @@ impl Update {
     }
 
     fn conclude(&self, finished: Finished) {
+        let pending = finished.id.is_some();
         let outcome = Outcome {
             result: finished.result,
             version: finished.version,
             reason: outcome::one_line(&finished.reason),
-            id: finished.id.clone().unwrap_or_else(|| format!("{:016x}", random_number())),
+            id: finished.id.unwrap_or_else(|| format!("{:016x}", random_number())),
             stored: false,
+            hold: finished.hold,
+            switched: finished.switched,
         };
+        self.save_result(outcome, pending, false);
+    }
+
+    fn save_result(&self, outcome: Outcome, pending: bool, retire_switch: bool) {
+        if let Some(hold) = &outcome.hold {
+            let _store = self.shared.store.lock().unwrap();
+            let mut state = self.shared.state.lock().unwrap();
+            state.hold = Some(hold.clone());
+            state.saving_hold = true;
+        }
+        let mut delay = START_POLL;
+        loop {
+            let store = self.shared.store.lock().unwrap();
+            let result = commit_result(&outcome, pending, retire_switch);
+            drop(store);
+            let Err(error) = result else { break };
+            crate::log_warning!("update: cannot store the update result: {error}");
+            if !pending && outcome.switched.is_none() {
+                break;
+            }
+            self.show(Live::new(Phase::Unknown, &outcome.version, "waiting to save the update result on /data", None));
+            thread::sleep(delay);
+            delay = (delay * 2).min(WAIT_INTERVAL);
+        }
         let detail = outcome.detail();
         match outcome.result {
             Phase::Good => crate::log_info!("update: {} is good", outcome.version),
@@ -631,27 +687,8 @@ impl Update {
         if let Some(kind) = incident {
             incidents::record_update(kind, &format!("{} {}: {detail}", outcome.result.text(), outcome.version));
         }
-        let _store = self.shared.store.lock().unwrap();
-        if !storage::ready() {
-            crate::log_warning!("update: /data is not ready, the update result is kept only until the agent stops");
-        } else {
-            if let Some(hold) = &finished.hold {
-                let text = format!("version={}\nreason={}\n", hold.version, outcome::one_line(&hold.reason));
-                if let Err(error) = storage::write_durably(HOLD_FILE, text.as_bytes()) {
-                    crate::log_warning!("update: cannot store the hold of {}: {error}", hold.version);
-                }
-            }
-            if let Err(error) = storage::write_durably(RESULT_FILE, outcome.format().as_bytes()) {
-                crate::log_warning!("update: cannot store the update result: {error}");
-            }
-            if let Some(slot) = finished.switched {
-                if let Err(error) = storage::write_durably(SWITCHED_FILE, format!("{}\n", slot.letter()).as_bytes()) {
-                    crate::log_warning!("update: cannot store the golden switch: {error}");
-                }
-            }
-        }
         let mut state = self.shared.state.lock().unwrap();
-        state.hold = read_hold();
+        state.saving_hold = false;
         state.outcome = Some(outcome);
         state.live = None;
         state.busy = false;
@@ -659,39 +696,98 @@ impl Update {
         self.changed();
     }
 
-    fn load_result(&self) {
-        let stored = fs::read_to_string(RESULT_FILE).ok().and_then(|text| Outcome::parse(&text));
-        let mut state = self.shared.state.lock().unwrap();
-        if state.outcome.is_none() && stored.is_some() {
-            state.outcome = stored;
-            drop(state);
-            self.changed();
+    fn retry_record<T>(&self, mut read: impl FnMut() -> std::io::Result<T>) -> T {
+        let mut delay = START_POLL;
+        loop {
+            match read() {
+                Ok(value) => return value,
+                Err(error) => {
+                    crate::log_warning!("update: cannot reconcile the update records: {error}");
+                    self.show(Live::new(Phase::Unknown, "", "waiting to read the update records on /data", None));
+                    thread::sleep(delay);
+                    delay = (delay * 2).min(WAIT_INTERVAL);
+                }
+            }
         }
     }
 
-    fn settle(&self) -> Option<Duration> {
-        {
+    fn owns_pending(&self, pending: &Pending) -> bool {
+        self.retry_record(read_pending).as_ref() == Some(pending)
+    }
+
+    fn saved_result(&self, pending: Option<&Pending>, status: Option<&Status>) -> Option<Outcome> {
+        self.retry_record(|| {
+            let saved = read_record(RESULT_FILE, |text| Outcome::for_pending(text, pending));
+            if pending.is_some() {
+                return Ok(saved?.flatten());
+            }
+            let Some(status) = status.filter(|state| state.valid) else { return Ok(None) };
+            let mut stored = match saved {
+                Err(_) if status.switched_by_golden == Some(false) => return Ok(None),
+                result => result?.flatten(),
+            };
+            if let Some(outcome) = stored.as_mut() {
+                if let Some(slot) = outcome.switched {
+                    finish_switch(outcome, slot)?;
+                    outcome.switched = None;
+                }
+            }
+            Ok(stored)
+        })
+    }
+
+    fn reported_switch(&self, status: Option<&Status>, pending: bool) -> Option<Slot> {
+        let status = status.filter(|state| state.valid)?;
+        if !status.switched_by_golden? {
+            if self.retry_record(|| std::path::Path::new(SWITCHED_FILE).try_exists()) {
+                self.retry_record(|| storage::remove_durably(SWITCHED_FILE));
+            }
+            return None;
+        }
+        if pending {
+            return None;
+        }
+        self.retry_record(|| read_record(SWITCHED_FILE, |text| Slot::parse(text.trim())))
+    }
+
+    fn settle(&self, following: bool) -> Option<Duration> {
+        if !following {
             let mut state = self.shared.state.lock().unwrap();
             if state.busy {
                 return Some(WAIT_INTERVAL);
             }
             state.busy = true;
         }
+        let pending = self.retry_record(read_pending);
         let status = read_status();
-        let pending = read_pending();
-        forget_switch(status.as_ref());
+        let stored = self.saved_result(pending.as_ref(), status.as_ref());
+        if let (Some(record), Some(outcome)) = (&pending, &stored) {
+            if record.id == outcome.id {
+                let clear = status.as_ref().is_some_and(|state| state.valid && state.switched_by_golden == Some(false));
+                self.save_result(outcome.clone(), true, clear);
+                return None;
+            }
+        }
         let writing = pending.as_ref().is_some_and(still_writing);
-        let resolution = outcome::resolve(status.as_ref(), pending.as_ref(), reported_switch(), os_release::version_or_unknown(), writing);
+        let reported = self.reported_switch(status.as_ref(), pending.is_some());
+        let resolution = outcome::resolve(status.as_ref(), pending.as_ref(), reported, os_release::version_or_unknown(), writing);
         let (live, interval) = match resolution {
-            Resolution::Nothing => (None, None),
+            Resolution::Nothing => {
+                if let Some(outcome) = stored.filter(|_| status.as_ref().is_some_and(|state| state.valid && state.booted.is_some() && state.switched_by_golden.is_some())) {
+                    let mut state = self.shared.state.lock().unwrap();
+                    if state.outcome.is_none() {
+                        state.outcome = Some(outcome);
+                        drop(state);
+                        self.changed();
+                    }
+                }
+                (None, None)
+            }
             Resolution::Verifying(version) => (Some(Live::new(Phase::Verifying, &version, format!("{version} runs on trial until it is marked good"), None)), Some(VERIFY_INTERVAL)),
             Resolution::Waiting(version) => (Some(Live::new(Phase::Installing, &version, format!("{version} starts at the next restart"), None)), Some(WAIT_INTERVAL)),
             Resolution::Unknown(reason) => (Some(Live::new(Phase::Unknown, pending.as_ref().map_or("", |pending| pending.version.as_str()), reason, None)), Some(WAIT_INTERVAL)),
             Resolution::Finished(finished) => {
                 self.conclude(finished);
-                if pending.is_some() {
-                    clear_pending();
-                }
                 return None;
             }
         };
@@ -699,7 +795,9 @@ impl Update {
             Some(live) => self.show(live),
             None => self.hide(),
         }
-        self.shared.state.lock().unwrap().busy = false;
+        if !following || interval.is_none() {
+            self.shared.state.lock().unwrap().busy = false;
+        }
         interval
     }
 
@@ -708,7 +806,6 @@ impl Update {
         while install::rauc_busy() != Some(true) && started.elapsed() < START_GRACE {
             thread::sleep(START_POLL);
         }
-        self.shared.state.lock().unwrap().busy = false;
         let mut held = true;
         loop {
             match install::rauc_busy() {
@@ -723,13 +820,12 @@ impl Update {
                     if let Some(reason) = install::refusal() {
                         let finished = Finished { id: Some(pending.id.clone()), ..refused(&pending.version, reason) };
                         self.conclude(finished);
-                        clear_pending();
                         return;
                     }
                 }
                 _ => {}
             }
-            match self.settle() {
+            match self.settle(true) {
                 Some(interval) => thread::sleep(interval),
                 None => break,
             }
@@ -762,7 +858,9 @@ impl Update {
 
     fn finish(&self, job: Job, result: Result<Offer, String>) {
         let mut state = self.shared.state.lock().unwrap();
-        state.hold = read_hold();
+        if !state.saving_hold {
+            state.hold = read_hold();
+        }
         if job.generation != state.generation {
             return;
         }
@@ -823,8 +921,7 @@ pub fn run(update: Update) {
 pub fn watch(update: Update) {
     install::unmount();
     storage::wait_until_ready("the update result");
-    update.load_result();
-    while let Some(interval) = update.settle() {
+    while let Some(interval) = update.settle(false) {
         thread::sleep(interval);
     }
 }

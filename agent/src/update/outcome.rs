@@ -47,7 +47,7 @@ pub struct Status {
     pub booted: Option<Slot>,
     pub valid: bool,
     pub primary: Option<Slot>,
-    pub switched_by_golden: bool,
+    pub switched_by_golden: Option<bool>,
     pub a: SlotState,
     pub b: SlotState,
 }
@@ -61,7 +61,11 @@ impl Status {
                 "booted" => status.booted = Slot::parse(value),
                 "record" => status.valid = value == "valid",
                 "primary" => status.primary = Slot::parse(value),
-                "switched_by_golden" => status.switched_by_golden = value == "1",
+                "switched_by_golden" => status.switched_by_golden = match value {
+                    "0" => Some(false),
+                    "1" => Some(true),
+                    _ => None,
+                },
                 "slot_a_status" => status.a.status = value.into(),
                 "slot_a_reason" => status.a.reason = value.into(),
                 "slot_a_version" => status.a.version = value.into(),
@@ -162,10 +166,36 @@ pub struct Outcome {
     pub reason: String,
     pub id: String,
     pub stored: bool,
+    pub hold: Option<Hold>,
+    pub switched: Option<Slot>,
 }
 
 impl Outcome {
+    pub fn for_pending(text: &str, pending: Option<&Pending>) -> Option<Option<Outcome>> {
+        let ids: Vec<_> = text.lines().filter_map(|line| line.strip_prefix("id=")).map(str::trim).collect();
+        if let (Some(record), [id]) = (pending, ids.as_slice()) {
+            if id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && *id != record.id {
+                return Some(None);
+            }
+        }
+        Self::parse(text).map(Some)
+    }
+
     pub fn parse(text: &str) -> Option<Outcome> {
+        for name in ["id=", "hold_version=", "hold_reason=", "switched="] {
+            if text.lines().filter(|line| line.starts_with(name)).nth(1).is_some() {
+                return None;
+            }
+        }
+        let hold = match (field(text, "hold_version"), field(text, "hold_reason")) {
+            (None, None) => None,
+            (Some(version), Some(reason)) if !version.is_empty() && !reason.is_empty() => Some(Hold { version: version.into(), reason: reason.into() }),
+            _ => return None,
+        };
+        let switched = match field(text, "switched") {
+            Some(value) => Some(Slot::parse(value)?),
+            None => None,
+        };
         let result = Phase::from_text(field(text, "result")?).filter(|phase| phase.final_result())?;
         let id = field(text, "id").filter(|id| !id.is_empty())?;
         Some(Outcome {
@@ -174,11 +204,20 @@ impl Outcome {
             reason: field(text, "reason").unwrap_or_default().into(),
             id: id.into(),
             stored: true,
+            hold,
+            switched,
         })
     }
 
     pub fn format(&self) -> String {
-        format!("result={}\nversion={}\nreason={}\nid={}\n", self.result.text(), self.version, one_line(&self.reason), self.id)
+        let mut text = format!("result={}\nversion={}\nreason={}\nid={}\n", self.result.text(), self.version, one_line(&self.reason), self.id);
+        if let Some(hold) = &self.hold {
+            text.push_str(&format!("hold_version={}\nhold_reason={}\n", hold.version, one_line(&hold.reason)));
+        }
+        if let Some(slot) = self.switched {
+            text.push_str(&format!("switched={}\n", slot.letter()));
+        }
+        text
     }
 
     pub fn detail(&self) -> String {
@@ -278,7 +317,7 @@ pub fn resolve(status: Option<&Status>, pending: Option<&Pending>, reported_swit
         return Resolution::Verifying(running.into());
     }
     let Some(pending) = pending else {
-        if status.switched_by_golden && reported_switch != Some(booted) {
+        if status.switched_by_golden == Some(true) && reported_switch != Some(booted) {
             return Resolution::Finished(switched(status, booted, running));
         }
         return Resolution::Nothing;
@@ -286,7 +325,7 @@ pub fn resolve(status: Option<&Status>, pending: Option<&Pending>, reported_swit
     let target = status.slot(pending.slot);
     let letter = pending.slot.letter();
     let version = pending.version.clone();
-    let marker = status.switched_by_golden.then_some(booted);
+    let marker = (status.switched_by_golden == Some(true)).then_some(booted);
     let finish = |result: Phase, reason: String, hold: Option<Hold>| {
         Resolution::Finished(Finished { result, version: version.clone(), reason, hold, switched: marker, id: Some(pending.id.clone()) })
     };
@@ -312,7 +351,7 @@ pub fn resolve(status: Option<&Status>, pending: Option<&Pending>, reported_swit
             finish(Phase::RolledBack, format!("{version} failed its trial on this panel; {running} runs again"), hold)
         }
         ("bad", reason) => finish(Phase::Failed, format!("the update to {version} was interrupted ({})", reason.replace('-', " ")), None),
-        _ if status.switched_by_golden => Resolution::Finished(Finished { id: Some(pending.id.clone()), ..switched(status, booted, running) }),
+        _ if status.switched_by_golden == Some(true) => Resolution::Finished(Finished { id: Some(pending.id.clone()), ..switched(status, booted, running) }),
         (state, _) => finish(Phase::Failed, format!("{version} did not start; slot {letter} is {state}"), None),
     }
 }
@@ -354,6 +393,8 @@ mod tests {
         assert_eq!(parsed.slot(Slot::B).status, "trial");
         let invalid = Status::parse("booted=A\nrecord=invalid\ntries=0\n");
         assert!(!invalid.valid);
+        assert_eq!(Status::parse("record=valid\n").switched_by_golden, None);
+        assert_eq!(Status::parse("record=valid\nswitched_by_golden=?\n").switched_by_golden, None);
         assert_eq!(Status::parse("booted=none\n").booted, None);
     }
 
@@ -367,7 +408,15 @@ mod tests {
 
     #[test]
     fn records_survive_a_round_trip() {
-        let outcome = Outcome { result: Phase::RolledBack, version: "2026.12.1".into(), reason: "it\nfailed".into(), id: "0123abcd".into(), stored: false };
+        let outcome = Outcome {
+            result: Phase::RolledBack,
+            version: "2026.12.1".into(),
+            reason: "it\nfailed".into(),
+            id: "0123abcd".into(),
+            stored: false,
+            hold: Some(Hold { version: "2026.12.1".into(), reason: "trial".into() }),
+            switched: Some(Slot::A),
+        };
         let parsed = Outcome::parse(&outcome.format()).unwrap();
         assert_eq!(parsed, Outcome { reason: "it failed".into(), stored: true, ..outcome });
         assert_eq!(Outcome::parse("result=downloading\nid=1\n"), None);
@@ -377,6 +426,15 @@ mod tests {
         assert_eq!(Pending::parse("kind=install\nversion=2026.12.1\nslot=C\nid=1\n"), None);
         assert_eq!(Pending::parse("kind=install\nversion=2026.12.1\nslot=B\n"), None);
         assert_eq!(one_line(&"é".repeat(200)).len(), 254);
+    }
+
+    #[test]
+    fn result_metadata_is_complete_or_absent() {
+        let legacy = "result=good\nid=0123abcd\n";
+        assert!(Outcome::parse(legacy).is_some());
+        for invalid in ["switched=X", "switched=", "hold_reason=left", "hold_version=old", "hold_version=\nhold_reason=left", "hold_version=old\nhold_reason=", "switched=A\nswitched=B"] {
+            assert!(Outcome::parse(&format!("{legacy}{invalid}\n")).is_none(), "{invalid}");
+        }
     }
 
     #[test]

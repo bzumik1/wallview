@@ -82,12 +82,12 @@ def rauc_calls():
     return [json.loads(line) for line in read(RAUC_CALLS).splitlines()]
 
 
-def incident(kind):
+def incident(kind, detail=""):
     for place in INCIDENT_PLACES:
-        if os.path.isfile(place) and f"kind={kind}" in read(place):
+        if os.path.isfile(place) and any(f"kind={kind}" in line and detail in line for line in read(place).splitlines()):
             return True
         for directory, _, names in os.walk(place):
-            if any(f"kind={kind}" in read(os.path.join(directory, name)) for name in names):
+            if any(f"kind={kind}" in text and detail in text for text in (read(os.path.join(directory, name)) for name in names)):
                 return True
     return False
 
@@ -134,7 +134,7 @@ class Panel:
 
     async def start(self):
         log = open(os.path.join(WORK, "agent.log"), "a")
-        self.agent = subprocess.Popen([AGENT], stdout=log, stderr=subprocess.STDOUT)
+        self.agent = subprocess.Popen([AGENT], stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "LD_PRELOAD": os.path.join(WORK, "fault.so")})
         for _ in range(50):
             await asyncio.sleep(0.2)
             if subprocess.run(["nc", "-z", "127.0.0.1", "6053"], capture_output=True).returncode == 0:
@@ -212,6 +212,187 @@ class Panel:
         return await self.last_update(phase, timeout, fields(RESULT).get("reason"))
 
 
+async def recover_records(panel, check):
+    set_running("2026.12.0")
+    set_status(b=("bad", "trial-failed", "2026.11.0"))
+    write_pending()
+    with open(RESULT, "w") as file:
+        file.write("result=refused\nversion=2026.12.1\nreason=pre-install refused\nid=00000000000000aa\n")
+    await panel.start()
+    await panel.wait(lambda: not os.path.exists(PENDING) and panel.text(LAST_UPDATE), 5)
+    check("a stored refusal wins over a stale trial failure", fields(RESULT).get("result") == "refused" and not os.path.exists(PENDING)
+          and not os.path.exists(HOLD) and panel.text(LAST_UPDATE) == "refused" and not incident("update_rolled_back"))
+    check("recovery repeats the saved refusal with its id", await panel.wait(lambda: panel.event("refused").get("repeat") == "true", 5)
+          and panel.event("refused").get("result_id") == "00000000000000aa")
+    await panel.stop()
+    set_status()
+    for broken, identifier in [("unreadable", "00000000000000ab"), ("invalid", "00000000000000ac")]:
+        clear_logs()
+        if broken == "unreadable":
+            os.mkdir(PENDING)
+        else:
+            with open(PENDING, "w") as file:
+                file.write("kind=install\n")
+        before = read(RESULT)
+        await panel.start()
+        await panel.wait(lambda: panel.text(LAST_UPDATE), 5)
+        panel.client.button_command(PREVIOUS_VERSION)
+        await asyncio.sleep(0.5)
+        check(f"an {broken} pending record blocks changes and earlier results", panel.text(LAST_UPDATE) == "unknown"
+              and read(RESULT) == before and not panel.events and "wallview-ab" not in read(CALLS) and "reboot" not in read(CALLS))
+        if os.path.isdir(PENDING):
+            os.rmdir(PENDING)
+        write_pending(identifier=identifier)
+        check(f"the watcher retries the {broken} record with its own id", await panel.wait(lambda: not os.path.exists(PENDING)
+              and fields(RESULT).get("id") == identifier and fields(RESULT).get("result") == "failed", 10))
+        await panel.stop()
+    set_status(switched=1)
+    write_pending(identifier="00000000000000ad")
+    with open(RESULT, "w") as file:
+        file.write("result=good\nversion=2026.12.1\nreason=\nid=00000000000000ad\nhold_version=2026.12.0\nhold_reason=left\nswitched=A\n")
+    await panel.start()
+    check("recovery finishes the saved hold and switch before clearing pending", await panel.wait(lambda: not os.path.exists(PENDING))
+          and fields(HOLD) == {"version": "2026.12.0", "reason": "left"} and read(SWITCHED).strip() == "A" and fields(RESULT).get("result") == "good")
+    await panel.stop()
+    for path in (PENDING, RESULT, HOLD, SWITCHED):
+        if os.path.exists(path):
+            os.remove(path)
+
+
+async def recover_switch(panel, check):
+    set_status(switched=1)
+    original = "00000000000000ae"
+    with open(RESULT, "w") as file:
+        file.write(f"result=rolled back\nversion=2026.11.0\nreason=switch\nid={original}\nswitched=A\n")
+    await panel.start()
+    await panel.wait(lambda: os.path.exists(SWITCHED) and panel.events, 5)
+    check("a missing switch marker resumes the original id", read(SWITCHED).strip() == "A" and fields(RESULT).get("id") == original
+          and panel.events and all(event.get("result_id") == original for event in panel.events))
+    await panel.stop()
+    os.remove(SWITCHED)
+    os.mkdir(SWITCHED)
+    await panel.start()
+    check("an unreadable switch marker cannot create another id", await panel.wait(lambda: panel.text(LAST_UPDATE) == "unknown", 5)
+          and fields(RESULT).get("id") == original)
+    os.rmdir(SWITCHED)
+    with open(SWITCHED, "w") as file:
+        file.write("A\n")
+    check("a repaired marker keeps the original id", await panel.wait(lambda: panel.text(LAST_UPDATE) == "rolled back", 10)
+          and fields(RESULT).get("id") == original)
+    await panel.stop()
+    set_status()
+    await panel.start()
+    check("the cleared flag retires the old switch", await panel.wait(lambda: not os.path.exists(SWITCHED), 5))
+    await panel.stop()
+    set_status(switched=1)
+    os.mkdir(SWITCHED)
+    await panel.start()
+    await panel.wait(lambda: panel.text(LAST_UPDATE) == "unknown", 5)
+    check("the previous id stays hidden while a later switch is uncertain", not panel.events and panel.text(LAST_UPDATE) == "unknown")
+    os.rmdir(SWITCHED)
+    check("a later switch to the same slot gets a new id", await panel.wait(lambda: os.path.exists(SWITCHED)
+          and fields(RESULT).get("id") != original, 10))
+    await panel.wait(lambda: panel.event("rolled back").get("result_id") == fields(RESULT).get("id"), 5)
+    check("only the new switch id reaches listeners", panel.events and all(event.get("result_id") == fields(RESULT).get("id") for event in panel.events))
+    await panel.stop()
+    set_status()
+    write_pending()
+    with open(RESULT, "w") as file:
+        file.write("result=refused\nid=00000000000000aa\nswitched=X\n")
+    await panel.start()
+    await panel.wait(lambda: panel.text(LAST_UPDATE), 5)
+    check("invalid matching recovery metadata blocks replay and cleanup", panel.text(LAST_UPDATE) == "unknown" and os.path.exists(PENDING) and not panel.events)
+    with open(RESULT, "w") as file:
+        file.write("result=invalid\nid=00000000000000af\nswitched=X\n")
+    check("a malformed unrelated result cannot strand pending", await panel.wait(lambda: not os.path.exists(PENDING)
+          and fields(RESULT).get("id") == "00000000000000aa" and fields(RESULT).get("result") == "failed", 10))
+    await panel.stop()
+
+
+async def recover_write(panel, check):
+    set_status()
+    set_running("2026.12.0")
+    publish("2026.12.1", bundle("2026.12.1"))
+    await panel.start()
+    update = panel.entities["WallView OS"].key
+    panel.client.update_command(key=update, command=UpdateCommand.CHECK)
+    await asyncio.sleep(2)
+    for action in ("install", "previous"):
+        clear_logs()
+        before = read(RESULT)
+        open("/run/wallview/fail-pending", "w").close()
+        if action == "install":
+            panel.client.update_command(key=update, command=UpdateCommand.INSTALL)
+        else:
+            panel.client.button_command(PREVIOUS_VERSION)
+        hidden = "/data/wallview/hidden-pending"
+        await panel.wait(lambda: os.path.isdir(PENDING), 10)
+        await asyncio.sleep(0.5)
+        identifier = fields(hidden).get("id")
+        check(f"{action} keeps an uncertain write busy", identifier and panel.text(LAST_UPDATE) == "unknown" and read(RESULT) == before)
+        if os.path.isdir(PENDING):
+            os.rmdir(PENDING)
+            os.rename(hidden, PENDING)
+        check(f"{action} finishes its original id without a restart", await panel.wait(lambda: not os.path.exists(PENDING)
+              and fields(RESULT).get("id") == identifier and fields(RESULT).get("result") == "failed", 8)
+              and "wallview-ab" not in read(CALLS) and "reboot" not in read(CALLS) and not any(call["call"] == "install" for call in rauc_calls()))
+        if os.path.isfile(PENDING):
+            os.remove(PENDING)
+    await panel.stop()
+
+
+async def recover_history(panel, check):
+    set_status(b=("bad", "none", "2026.11.0"))
+    for path in (RESULT, SWITCHED):
+        for record in (RESULT, SWITCHED):
+            if os.path.exists(record):
+                os.remove(record)
+        with open(path, "w") as file:
+            file.write("id=0123456789abcdef\n" if path == RESULT else "\n")
+        await panel.start()
+        await panel.wait(lambda: panel.text(LAST_UPDATE), 5)
+        check(f"damaged history at {path} is not replayed", not panel.events)
+        panel.client.button_command(PREVIOUS_VERSION)
+        check(f"damaged history at {path} permits a fresh command", await panel.wait(lambda: panel.text(LAST_UPDATE) == "refused"
+              and "needs slot B" in (panel.text(LAST_UPDATE_DETAIL) or ""), 4) and not os.path.exists(SWITCHED))
+        await panel.stop()
+
+
+async def recover_retirement(panel, check):
+    for intent in (True, False):
+        set_status()
+        identifier = "00000000000000b1" if intent else "00000000000000b2"
+        write_pending(identifier=identifier)
+        with open(RESULT, "w") as file:
+            file.write(f"result=good\nversion=2026.12.1\nreason=\nid={identifier}\nhold_version=2026.12.0\nhold_reason=left\n")
+            if intent:
+                file.write("switched=A\n")
+        if not intent:
+            os.remove(SWITCHED)
+            os.mkdir(SWITCHED)
+        await panel.start()
+        if not intent:
+            await panel.wait(lambda: panel.text(LAST_UPDATE), 4)
+            check("failed marker retirement keeps pending and hides the result", panel.text(LAST_UPDATE) == "unknown"
+                  and os.path.exists(PENDING) and not panel.events)
+            os.rmdir(SWITCHED)
+            with open(SWITCHED, "w") as file:
+                file.write("A\n")
+        await panel.wait(lambda: panel.event("good"), 10)
+        check(f"clear boot retires the marker before replay with intent {intent}", not os.path.exists(SWITCHED) and not os.path.exists(PENDING)
+              and fields(HOLD) == {"version": "2026.12.0", "reason": "left"} and panel.events
+              and all(event.get("result_id") == identifier for event in panel.events))
+        await panel.stop()
+        set_status(switched=1)
+        await panel.start()
+        await panel.wait(lambda: panel.events, 5)
+        fresh = fields(RESULT).get("id")
+        check(f"the next same-slot switch after intent {intent} reaches every listener", fresh and fresh != identifier and panel.events
+              and all(event.get("result_id") == fresh for event in panel.events) and read(SWITCHED).strip() == "A"
+              and fields(HOLD) == {"version": "2026.12.0", "reason": "left"})
+        await panel.stop()
+
+
 async def main():
     results = []
 
@@ -219,6 +400,7 @@ async def main():
         results.append((name, bool(passed)))
 
     panel = Panel()
+    await recover_records(panel, check)
     set_running("2026.12.0")
     set_status()
     await panel.start()
@@ -245,7 +427,7 @@ async def main():
     publish("2026.12.1", bundle("2026.12.1"), sha256="0" * 64)
     phase, detail = await panel.install("failed")
     check("a SHA-256 mismatch fails before RAUC sees the bundle", phase == "failed" and "SHA-256" in detail and not rauc_calls())
-    check("a failed update is an incident", await panel.wait(lambda: incident("update_failed"), 5))
+    check("a failed update is an incident", await panel.wait(lambda: incident("update_failed", "SHA-256"), 5))
     check("a failure before the write leaves no pending record", not os.path.exists(PENDING) and not os.path.exists(os.path.join("/run/wallview/bundle", "update.raucb")))
 
     publish("2026.12.1", bundle("2026.12.0"))
@@ -322,10 +504,25 @@ async def main():
     check("the result keeps the id of the pending record", fields(RESULT).get("id") == "00000000000000bb")
     await panel.stop()
 
-    set_status(booted="A", a=("good", "none", "2026.12.0"), b=("bad", "trial-failed", "2026.12.1"))
+    clear_logs()
+    set_status(booted="A", switched=1, a=("good", "none", "2026.12.0"), b=("bad", "trial-failed", "2026.12.1"))
     write_pending(identifier="00000000000000cc")
-    await panel.start()
-    phase, detail = await panel.last_update("rolled back")
+    for path in (HOLD, RESULT, SWITCHED):
+        os.mkdir(path + ".new")
+        await panel.start()
+        await panel.wait(lambda: panel.text(LAST_UPDATE) in ("unknown", "rolled back"), 5)
+        check(f"pending survives a failed write to {path}", fields(PENDING).get("id") == "00000000000000cc")
+        check(f"no premature incident or result for {path}", not incident("update_rolled_back") and not panel.events)
+        panel.client.button_command(panel.entities["Check for updates"].key)
+        check(f"the hold survives a manual check during recovery of {path}", await panel.wait(
+            lambda: "held" in panel.states[update_key].release_summary and panel.states[update_key].latest_version == "2026.12.0", 4))
+        if path != SWITCHED:
+            await panel.stop()
+        os.rmdir(path + ".new")
+    phase, detail = await panel.last_update("rolled back", 20)
+    check("retry finishes all records once without another install or restart", not os.path.exists(PENDING)
+          and fields(RESULT).get("id") == "00000000000000cc" and read(SWITCHED).strip() == "A"
+          and not rauc_calls() and "reboot" not in read(CALLS))
     check("a failed trial is rolled back", phase == "rolled back" and detail == "2026.12.1 failed its trial on this panel; 2026.12.0 runs again")
     check("the rolled back version is held", fields(HOLD) == {"version": "2026.12.1", "reason": "it failed its trial on this panel"})
     shown = ui_update()
@@ -334,7 +531,8 @@ async def main():
     check("the update entity names the roll back", await panel.wait(lambda: "**Last update rolled back:**" in panel.states[update_key].release_summary, 5))
 
     clear_logs()
-    os.remove(HOLD)
+    if os.path.exists(HOLD):
+        os.remove(HOLD)
     previous = panel.entities["Previous version"].key
     panel.client.button_command(previous)
     phase, detail = await panel.last_update("refused")
@@ -342,8 +540,14 @@ async def main():
 
     set_status(booted="A", a=("good", "none", "2026.12.0"), b=("good", "none", "2026.11.0"))
     open(os.path.join(STATE, "ab-fails"), "w").close()
+    os.mkdir(RESULT + ".new")
     panel.client.button_command(previous)
+    await panel.wait(lambda: "wallview-boot release" in read(CALLS) and panel.text(LAST_UPDATE) in ("unknown", "failed"))
+    switch_id = fields(PENDING).get("id")
+    os.rmdir(RESULT + ".new")
     phase, detail = await panel.last_update("failed")
+    check("retry records the original switch failure without switching twice", switch_id and fields(RESULT).get("id") == switch_id
+          and read(CALLS).count("wallview-ab set-primary") == 1)
     check("a failed slot switch is reported and undone", phase == "failed" and "primary slot" in detail and not os.path.exists(PENDING) and read(CALLS).count("wallview-boot") == 2)
 
     clear_logs()
@@ -374,6 +578,11 @@ async def main():
     await asyncio.sleep(3)
     check("the golden switch marker is removed once the flag is cleared", not os.path.exists(SWITCHED))
     await panel.stop()
+
+    await recover_switch(panel, check)
+    await recover_write(panel, check)
+    await recover_history(panel, check)
+    await recover_retirement(panel, check)
 
     failed = [name for name, passed in results if not passed]
     for name, passed in results:

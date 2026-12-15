@@ -11,6 +11,27 @@ PYTHON=$2
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+cat > "$WORK/fault.c" <<'EOF'
+#include <errno.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+int fsync(int fd) {
+    const char *pending = "/data/wallview/update-pending";
+    struct stat dir;
+    if (fstat(fd, &dir) == 0 && S_ISDIR(dir.st_mode) && access(pending, F_OK) == 0
+        && unlink("/run/wallview/fail-pending") == 0
+        && rename(pending, "/data/wallview/hidden-pending") == 0 && mkdir(pending, 0700) == 0) {
+        errno = EIO;
+        return -1;
+    }
+    return syscall(SYS_fsync, fd);
+}
+EOF
+cc -shared -fPIC -o "$WORK/fault.so" "$WORK/fault.c"
+
 dd if=/dev/zero of="$WORK/data.img" bs=1M count=16 status=none
 mkfs.ext4 -q -F "$WORK/data.img"
 mkdir -p "$WORK/data" "$WORK/www/channels" "$WORK/state" "$WORK/bin" "$WORK/lib-upper/wallview" "$WORK/lib-work"
