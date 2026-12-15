@@ -34,10 +34,10 @@ index f8ccd76..0f3af33 100644
  ]
 diff --git a/test_input.c b/test_input.c
 new file mode 100644
-index 0000000..f2ae3ce
+index 0000000..c8a1415
 --- /dev/null
 +++ b/test_input.c
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,234 @@
 +#define _POSIX_C_SOURCE 200809L
 +
 +#include <fcntl.h>
@@ -50,10 +50,15 @@ index 0000000..f2ae3ce
 +#include <wlr/backend.h>
 +#include <wlr/interfaces/wlr_keyboard.h>
 +#include <wlr/interfaces/wlr_touch.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_output.h>
 +#include <wlr/types/wlr_output_layout.h>
++#include <wlr/types/wlr_subcompositor.h>
 +#include <wlr/util/log.h>
 +
 +#include "server.h"
++#include "view.h"
 +
 +struct test_input {
 +	struct cg_server *server;
@@ -65,6 +70,106 @@ index 0000000..f2ae3ce
 +
 +static const struct wlr_touch_impl touch_impl = {.name = "test-touch"};
 +static const struct wlr_keyboard_impl keyboard_impl = {.name = "test-keyboard"};
++
++static struct wl_listener output_listener;
++static struct wl_listener commit_listener;
++static struct wlr_buffer *last_buffer;
++static int output_width, output_height;
++
++static void
++handle_commit(struct wl_listener *listener, void *data)
++{
++	struct wlr_output_event_commit *event = data;
++	if ((event->state->committed & WLR_OUTPUT_STATE_BUFFER) && event->state->buffer) {
++		struct wlr_buffer *buffer = wlr_buffer_lock(event->state->buffer);
++		if (last_buffer) {
++			wlr_buffer_unlock(last_buffer);
++		}
++		last_buffer = buffer;
++	}
++}
++
++static void
++handle_new_output(struct wl_listener *listener, void *data)
++{
++	struct wlr_output *output = data;
++	if (output_width > 0) {
++		struct wlr_output_state state;
++		wlr_output_state_init(&state);
++		wlr_output_state_set_custom_mode(&state, output_width, output_height, 0);
++		wlr_output_commit_state(output, &state);
++		wlr_output_state_finish(&state);
++	}
++	if (!commit_listener.notify) {
++		commit_listener.notify = handle_commit;
++		wl_signal_add(&output->events.commit, &commit_listener);
++	}
++}
++
++static void
++write_screenshot(const char *path)
++{
++	void *data;
++	uint32_t format;
++	size_t stride;
++	if (!last_buffer || !wlr_buffer_begin_data_ptr_access(last_buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride)) {
++		wlr_log(WLR_ERROR, "test input: no frame to save");
++		return;
++	}
++	FILE *file = fopen(path, "w");
++	if (file) {
++		fprintf(file, "P6\n%d %d\n255\n", last_buffer->width, last_buffer->height);
++		for (int y = 0; y < last_buffer->height; y++) {
++			const uint8_t *row = (const uint8_t *) data + y * stride;
++			for (int x = 0; x < last_buffer->width; x++) {
++				const uint8_t pixel[3] = {row[x * 4 + 2], row[x * 4 + 1], row[x * 4]};
++				fwrite(pixel, 1, 3, file);
++			}
++		}
++		fclose(file);
++	}
++	wlr_buffer_end_data_ptr_access(last_buffer);
++}
++
++static void
++dump_surface(FILE *file, struct wlr_surface *surface, const char *path)
++{
++	pixman_box32_t *input = &surface->input_region.extents;
++	fprintf(file, "surface %s mapped %d buffer %d size %d %d input %d %d %d %d\n", path, surface->mapped, surface->buffer != NULL,
++		surface->current.width, surface->current.height, input->x1, input->y1, input->x2, input->y2);
++	struct wl_list *lists[2] = {&surface->current.subsurfaces_below, &surface->current.subsurfaces_above};
++	const char *names[2] = {"below", "above"};
++	for (int list = 0; list < 2; list++) {
++		int index = 0;
++		struct wlr_subsurface_parent_state *state;
++		wl_list_for_each (state, lists[list], link) {
++			struct wlr_subsurface *subsurface = wl_container_of(state, subsurface, current);
++			char child[128];
++			snprintf(child, sizeof(child), "%s.%s.%d", path, names[list], index++);
++			dump_surface(file, subsurface->surface, child);
++		}
++	}
++}
++
++static void
++dump_views(struct test_input *input, const char *path)
++{
++	FILE *file = fopen(path, "w");
++	if (!file) {
++		wlr_log_errno(WLR_ERROR, "test input: cannot write %s", path);
++		return;
++	}
++	struct cg_view *view;
++	int index = 0;
++	wl_list_for_each (view, &input->server->views, link) {
++		char name[32];
++		snprintf(name, sizeof(name), "view%d", index++);
++		fprintf(file, "view %s ui %d at %d %d\n", name, view->is_ui, view->lx, view->ly);
++		dump_surface(file, view->wlr_surface, name);
++	}
++	fprintf(file, "end\n");
++	fclose(file);
++}
 +
 +static uint32_t
 +now_msec(void)
@@ -105,6 +210,10 @@ index 0000000..f2ae3ce
 +	} else if (sscanf(line, "touch cancel %d", &id) == 1) {
 +		struct wlr_touch_cancel_event event = {.touch = &input->touch, .time_msec = now_msec(), .touch_id = id};
 +		wl_signal_emit_mutable(&input->touch.events.cancel, &event);
++	} else if (strncmp(line, "dump ", 5) == 0) {
++		dump_views(input, line + 5);
++	} else if (strncmp(line, "screenshot ", 11) == 0) {
++		write_screenshot(line + 11);
 +	} else if (strcmp(line, "touch frame") == 0) {
 +		wl_signal_emit_mutable(&input->touch.events.frame, NULL);
 +	} else {
@@ -144,6 +253,12 @@ index 0000000..f2ae3ce
 +		wlr_log_errno(WLR_ERROR, "test input: cannot open %s", path);
 +		return;
 +	}
++	const char *size = getenv("CAGE_TEST_OUTPUT");
++	if (!size || sscanf(size, "%dx%d", &output_width, &output_height) != 2) {
++		output_width = 0;
++	}
++	output_listener.notify = handle_new_output;
++	wl_signal_add(&server->backend->events.new_output, &output_listener);
 +	struct test_input *input = calloc(1, sizeof(*input));
 +	if (!input) {
 +		close(fd);

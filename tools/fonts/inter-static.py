@@ -8,6 +8,9 @@ from fontTools.varLib.instancer import instantiateVariableFont
 
 WEIGHTS = {"Light": 300, "Regular": 400, "Medium": 500, "SemiBold": 600}
 
+DIGIT_INSTANCES = {"ExtraLightDigits": (200, 32.0)}
+DIGITS = range(0x30, 0x3A)
+
 UNICODES = [
     *range(0x20, 0x7F),
     *range(0xA0, 0x180),
@@ -18,21 +21,29 @@ UNICODES = [
 FEATURES = ["kern", "liga", "calt", "ccmp", "locl", "mark", "mkmk", "tnum", "case"]
 
 
+def instance(source, weight, optical_size, unicodes, features):
+    font = instantiateVariableFont(
+        TTFont(source), {"wght": weight, "opsz": optical_size}, inplace=False
+    )
+    font.flavor = None
+    options = Options()
+    options.layout_features = features
+    options.name_IDs = ["*"]
+    options.notdef_outline = True
+    subsetter = Subsetter(options)
+    subsetter.populate(unicodes=unicodes)
+    subsetter.subset(font)
+    return font
+
+
 def build(source, output, optical_size):
     output.mkdir(parents=True, exist_ok=True)
     for name, weight in WEIGHTS.items():
-        font = instantiateVariableFont(
-            TTFont(source), {"wght": weight, "opsz": optical_size}, inplace=False
+        instance(source, weight, optical_size, UNICODES, FEATURES).save(
+            output / f"Inter-{name}.ttf"
         )
-        font.flavor = None
-        options = Options()
-        options.layout_features = FEATURES
-        options.name_IDs = ["*"]
-        options.notdef_outline = True
-        subsetter = Subsetter(options)
-        subsetter.populate(unicodes=UNICODES)
-        subsetter.subset(font)
-        font.save(output / f"Inter-{name}.ttf")
+    for name, (weight, size) in DIGIT_INSTANCES.items():
+        instance(source, weight, size, DIGITS, []).save(output / f"Inter-{name}.ttf")
 
 
 def main():

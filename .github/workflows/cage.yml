@@ -23,6 +23,8 @@ concurrency:
 
 env:
   BUILDROOT_VERSION: 2026.02.3
+  INTER_VERSION: "4.1"
+  UI_TARGET: aarch64-unknown-linux-musl
   BR2_DL_DIR: /home/runner/br-dl
 
 jobs:
@@ -32,6 +34,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          path: main
           persist-credentials: false
 
       - name: Free disk space
@@ -104,6 +112,38 @@ jobs:
 
       - name: Test the views, the focus and the touch cancel
         run: sudo tests/ui/test-cage-ui.sh views "$HOME/br/target" "$RUNNER_TEMP/probe/cage-probe"
+
+      - name: Build the fonts
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q fonttools brotli
+          curl -fsSL -o "$RUNNER_TEMP/inter.zip" "https://github.com/rsms/inter/releases/download/v$INTER_VERSION/Inter-$INTER_VERSION.zip"
+          unzip -q -o "$RUNNER_TEMP/inter.zip" -d "$RUNNER_TEMP/inter"
+          "$RUNNER_TEMP/venv/bin/python" tools/fonts/inter-static.py "$(find "$RUNNER_TEMP/inter" -name InterVariable.woff2 | head -1)" "$RUNNER_TEMP/fonts"
+
+      - name: Build the UI of this checkout and of main
+        run: |
+          rustup target add "$UI_TARGET"
+          for tree in . main; do
+            (cd "$tree/ui" && cargo build --release --locked --target "$UI_TARGET" -j2)
+          done
+          mkdir "$RUNNER_TEMP/ui"
+          cp ui/target/"$UI_TARGET"/release/wallview-ui "$RUNNER_TEMP/ui/wallview-ui"
+          cp main/ui/target/"$UI_TARGET"/release/wallview-ui "$RUNNER_TEMP/ui/wallview-ui-main"
+
+      - name: Test the control centre against the compositor
+        run: |
+          mkdir "$RUNNER_TEMP/sheet"
+          sudo tests/ui/test-cage-ui.sh centre "$HOME/br/target" "$RUNNER_TEMP/probe/cage-probe" "$RUNNER_TEMP/ui/wallview-ui" "$RUNNER_TEMP/fonts" "$RUNNER_TEMP/ui/wallview-ui-main" "$RUNNER_TEMP/sheet/control-centre-open.png"
+
+      - name: Upload the screenshot of the open sheet
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: control-centre-sheet
+          path: ${{ runner.temp }}/sheet
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Describe the cage binary
         if: always()

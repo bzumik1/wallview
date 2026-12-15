@@ -276,7 +276,7 @@ async def provision(api):
 async def settings_and_no_ui(home_assistant, touchscreen):
     home_assistant.api.number_command(home_assistant.keys["screensaver_delay"], DELAY)
     await home_assistant.until("the delay is set to 30 s", lambda: home_assistant.value("screensaver_delay") == DELAY)
-    check("the settings are stored", read(SETTINGS) == "mode=clock\ndelay=30\nwake_on_presence=on", read(SETTINGS))
+    check("the settings are stored", read(SETTINGS) == "mode=clock\nstyle=digits\ndelay=30\nwake_on_presence=on", read(SETTINGS))
     for value in [29.9, 3600.2]:
         home_assistant.api.number_command(home_assistant.keys["screensaver_delay"], value)
     await never("a delay outside 30 to 3600 s is refused", lambda: home_assistant.value("screensaver_delay") != DELAY, 1)

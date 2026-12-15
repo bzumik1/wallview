@@ -3,6 +3,8 @@ use std::sync::OnceLock;
 
 use tiny_skia::{Color, Pixmap};
 
+use crate::analog;
+use crate::clock::ClockStyle;
 use crate::facts::{Facts, Network, Signal};
 use crate::paint::{rgb, rgba, Background, Canvas, Frame, Glow, Icon};
 use crate::strings::Strings;
@@ -17,15 +19,16 @@ const BORDER: u32 = 0x2E3A4D;
 pub(crate) const TEXT: u32 = 0xF8FAFC;
 pub(crate) const TEXT_2: u32 = 0xA3B1C6;
 const TEXT_3: u32 = 0x8291A7;
-const PRIMARY: u32 = 0x0A84FF;
+pub(crate) const PRIMARY: u32 = 0x0A84FF;
 const PRIMARY_LIGHT: u32 = 0x5AC8FF;
 pub(crate) const ACCENT: u32 = 0x22D3EE;
 const SUCCESS: u32 = 0x22C55E;
 pub(crate) const WARNING: u32 = 0xF59E0B;
 const WARNING_TEXT: u32 = 0xFBBF24;
 const STEP_RING: u32 = 0x3A475B;
-const NIGHT_BACKGROUND: u32 = 0x000000;
-const NIGHT_TEXT_AMBIENT: u32 = 0x69788F;
+pub(crate) const NIGHT_BACKGROUND: u32 = 0x000000;
+pub(crate) const NIGHT_TEXT: u32 = 0x8A94A6;
+pub(crate) const NIGHT_TEXT_AMBIENT: u32 = 0x69788F;
 const NIGHT_ICON: u32 = 0x6B7588;
 pub(crate) const WIDTH: f32 = 320.0;
 const BESIDE_INFO_WIDTH: f32 = 264.0;
@@ -86,6 +89,7 @@ const BARS: [Icon; 3] =
 pub struct LocalTime {
     pub hour: u32,
     pub minute: u32,
+    pub second: Option<u32>,
     pub weekday: usize,
     pub day: u32,
     pub month: usize,
@@ -99,7 +103,7 @@ pub enum Kind {
     Info,
     SignedOut { help: bool },
     DashboardProblem,
-    Clock { night: bool },
+    Clock { night: bool, style: ClockStyle },
     Voice,
 }
 
@@ -123,7 +127,8 @@ pub fn draw(canvas: &mut Canvas, view: &View) {
         Kind::Info => info(canvas, view),
         Kind::SignedOut { help } => signed_out(canvas, view, help),
         Kind::DashboardProblem => dashboard_problem(canvas, view),
-        Kind::Clock { night } => screensaver(canvas, view, night),
+        Kind::Clock { night, style: ClockStyle::Digits } => screensaver(canvas, view, night),
+        Kind::Clock { night, style: ClockStyle::Analog } => analog::draw(canvas, view, night),
         Kind::Voice => voice_screen::draw(canvas, view),
     }
 }
@@ -666,7 +671,7 @@ mod tests {
     use crate::strings::Language;
 
     fn at(hour: u32, minute: u32) -> LocalTime {
-        LocalTime { hour, minute, weekday: 4, day: 11, month: 11 }
+        LocalTime { hour, minute, second: None, weekday: 4, day: 11, month: 11 }
     }
 
     #[test]
@@ -763,6 +768,7 @@ mod tests {
 
     fn css_weight(weight: Weight) -> f64 {
         match weight {
+            Weight::ExtraLight => 200.0,
             Weight::Light => 300.0,
             Weight::Regular => 400.0,
             Weight::Medium => 500.0,
@@ -836,6 +842,7 @@ mod tests {
             ("/color/warning-text", WARNING_TEXT),
             ("/color/step-ring", STEP_RING),
             ("/night/background", NIGHT_BACKGROUND),
+            ("/night/text", NIGHT_TEXT),
             ("/night/text-ambient", NIGHT_TEXT_AMBIENT),
             ("/night/icon", NIGHT_ICON),
         ];

@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::clock::ClockStyle;
 use crate::screen::{Situation, Sleep, SIGNED_OUT_HELP};
 use crate::strings::Language;
 
@@ -38,6 +39,7 @@ pub struct Facts {
     pub display_on: bool,
     pub sleep: Sleep,
     pub dark_room: bool,
+    pub clock_style: ClockStyle,
     pub update_state: String,
     pub overheating: bool,
     pub storage_problem: bool,
@@ -135,6 +137,7 @@ impl Facts {
             display_on: flag(&value, "/display/on"),
             sleep: value.pointer("/display/sleep").and_then(Value::as_str).map_or(Sleep::None, Sleep::from_name),
             dark_room: flag(&value, "/display/dark_room"),
+            clock_style: value.pointer("/display/clock_style").and_then(Value::as_str).map_or(ClockStyle::Digits, ClockStyle::from_key),
             update_state: keyword(&value, "/update/state").unwrap_or_default(),
             overheating: flag(&value, "/problems/overheating"),
             storage_problem: flag(&value, "/problems/storage"),
@@ -614,6 +617,16 @@ mod tests {
     fn a_zone_with_a_space_or_control_character_is_missing() {
         assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0", "CET-1CEST\\u0000,M3.5.0")).unwrap().zone, None);
         assert_eq!(Facts::parse(&STATE.replace("CET-1CEST,M3.5.0", "CET-1CEST M3.5.0")).unwrap().zone, None);
+    }
+
+    #[test]
+    fn reads_the_clock_style_and_falls_back_to_the_digits() {
+        let with = |display: &str| Facts::parse(&STATE.replace(r#""display":{"on":true}"#, display)).unwrap();
+        assert_eq!(Facts::parse(STATE).unwrap().clock_style, ClockStyle::Digits);
+        assert_eq!(with(r#""display":{"on":true,"clock_style":"analog"}"#).clock_style, ClockStyle::Analog);
+        assert_eq!(with(r#""display":{"on":true,"clock_style":"digits"}"#).clock_style, ClockStyle::Digits);
+        assert_eq!(with(r#""display":{"on":true,"clock_style":"roman"}"#).clock_style, ClockStyle::Digits);
+        assert_eq!(with(r#""display":{"on":true,"clock_style":3}"#).clock_style, ClockStyle::Digits);
     }
 
     #[test]

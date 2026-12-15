@@ -4,6 +4,7 @@ mod bluetooth;
 mod brightness;
 mod browser_allowed;
 mod browser_grant;
+mod cli;
 mod clock;
 mod control_centre;
 mod command;
@@ -31,6 +32,7 @@ mod radio;
 mod redact;
 mod screensaver;
 mod settings;
+mod single_instance;
 mod sound;
 mod storage;
 mod tokens;
@@ -66,16 +68,17 @@ fn start_improv_when_needed(device: Device) {
 }
 
 fn main() {
-    let arguments: Vec<String> = std::env::args().collect();
-    if arguments.get(1).map(String::as_str) == Some("compare-versions") {
-        std::process::exit(versions::command(&arguments[2..]));
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match cli::parse(&arguments) {
+        cli::Invocation::Agent => {}
+        cli::Invocation::CompareVersions(rest) => std::process::exit(versions::command(rest)),
+        cli::Invocation::RadioCheck(rest) => std::process::exit(radio::check_command(rest)),
+        cli::Invocation::Redact => std::process::exit(redact::cli()),
+        cli::Invocation::Help => std::process::exit(cli::help()),
+        cli::Invocation::Version => std::process::exit(cli::version()),
+        cli::Invocation::Unknown(argument) => std::process::exit(cli::unknown(argument)),
     }
-    if arguments.get(1).map(String::as_str) == Some("redact") {
-        std::process::exit(redact::cli());
-    }
-    if arguments.get(1).map(String::as_str) == Some("radio-check") {
-        std::process::exit(radio::check_command(&arguments[2..]));
-    }
+    let _instance = single_instance::acquire_or_exit();
     let device = Device::detect();
     device.voice.apply_volume();
     device.media.speaker().set_tuned(device.voice.speaker_tuning());

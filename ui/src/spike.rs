@@ -30,7 +30,12 @@ fn record(events: &[Event], who: &str) {
             Event::Frame => log(format_args!("{who} frame")),
             Event::Presented(at) => log(format_args!("{who} presented {at}")),
             Event::Discarded => log(format_args!("{who} discarded")),
-            Event::Released | Event::Callback(_) | Event::Feedback { .. } => {}
+            Event::Released
+            | Event::Callback(_)
+            | Event::Feedback { .. }
+            | Event::SheetCallback(_)
+            | Event::SheetPresented { .. }
+            | Event::SheetDiscarded => {}
             Event::Touch(Contact::Down { x, y, .. }) => log(format_args!("{who} touch-down {x:.0} {y:.0}")),
             Event::Touch(Contact::Up { .. }) => log(format_args!("{who} touch-up")),
             Event::Touch(_) => {}
@@ -43,7 +48,7 @@ pub fn ui(pixmap: &tiny_skia::Pixmap, uid: Option<u32>, cycles: u32, shown: Dura
     if let Some(uid) = uid {
         drop_to(uid)?;
     }
-    let mut presenter = Presenter::connect()?;
+    let mut presenter = Presenter::connect(false)?;
     log(format_args!("ui globals {}", presenter.globals.join(",")));
     for cycle in 0..cycles {
         log(format_args!("ui map {cycle}"));
@@ -74,7 +79,7 @@ pub fn browser(uid: Option<u32>, duration: Duration) -> Result<(), String> {
     if let Some(uid) = uid {
         drop_to(uid)?;
     }
-    let mut presenter = Presenter::connect()?;
+    let mut presenter = Presenter::connect(false)?;
     log(format_args!("browser globals {}", presenter.globals.join(",")));
     presenter.map()?;
     let mut shade = 0u8;
