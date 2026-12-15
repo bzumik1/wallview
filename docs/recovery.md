@@ -106,9 +106,13 @@ Steps marked **(SSH)** need a local build with `local/ssh/authorized_keys` or a 
 
 ## Radio not working
 
-1. Check the Radio mode select, and that only one host uses the bridge; ZHA keeps the panel's IP address, so give the panel a DHCP reservation ([Zigbee and Thread](home-assistant.md#zigbee-and-thread)).
-2. After a radio flash, follow [way back](zigbee-radio-firmware.md#way-back): **(SSH)** remove `/data/wallview/radio-flow-control` and retry, then retry with it set; after an interrupted upload, retry from the bootloader menu at once.
-3. If the radio still does not answer, it cannot be reached from software any more; the way back needs a confirmed reset or bootloader GPIO, or SWD with the panel opened, and neither is documented. After an upgrade, **the factory image cannot be restored**; a network on a radio that is lost or rolled back comes back only from a ZHA backup.
+**Upload interrupted or completion uncertain? Keep power on. Never reset the panel or run a partial image.** Check **Radio status** on the ESPHome device and [follow the recovery steps for the uploader](radio-modes.md#interrupted-radio-upload). Do not change flow control during recovery.
+
+If no upload is pending and the application is running:
+
+1. Check **Radio mode**. For a Zigbee coordinator, allow only one host on the bridge. ZHA remembers the panel's IP address, so reserve it in DHCP ([Zigbee and Thread](home-assistant.md#zigbee-and-thread)).
+2. If the coordinator stopped responding after a **completed** flash, see [coordinator flow control](zigbee-radio-firmware.md#flow-control). Removing the override restores automatic selection. Only `none` explicitly disables flow control.
+3. If the radio remains silent, [ask for help](#asking-for-help). Software recovery is not assured. The factory firmware cannot be restored after the upgrade. Recovering a lost Zigbee network requires a backup.
 
 ## Nothing boots at all
 

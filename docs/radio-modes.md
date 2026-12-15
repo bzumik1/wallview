@@ -63,9 +63,32 @@ The images reach panels only inside WallView OS (#198): the Silicon Labs MSLA al
 - **Agent pin:** the same `.hash` file is also an input of the agent's build. `agent/build.rs` turns its `sha256` lines for plain `*.gbl` names (the filter the package's `.mk` uses) into a constant list, fails the build when the file is missing or pins nothing, and reruns when the file changes; the agent needs the repository checkout, as for the Chromium policy file it already includes. See [Switching from Home Assistant](#switching-from-home-assistant-3).
 - **Changing an image:** a new image is flashed and proven on the panel first, then uploaded to a new draft release; the tag, the file names and the `.hash` lines change in one PR.
 
+## Interrupted radio upload
+
+> [!WARNING]
+> **Keep the panel powered. Never restart it, reset the radio or run an incomplete image.** Disable any automation that cuts power. Keep ZHA and Zigbee2MQTT disconnected. Never run two uploaders.
+
+Check **Radio status**, **Radio last error** and **Radio running firmware** on the panel's ESPHome device. Identify who started the upload before doing anything else.
+
+- **Home Assistant** — If you pressed **Apply radio mode** or installed a **Radio firmware** update, the agent handles retries and may restore the previous firmware. Leave the flash marker and serial settings alone. Follow the table below.
+- **Manual host** — If a separate flasher started the upload, follow [manual recovery](zigbee-radio-firmware.md#way-back) on that host. Do not press Apply while the host is connected.
+- **Unsure** — Keep power on and [ask for help](recovery.md#asking-for-help). Describe the status and the last action. Do not try another upload to find out.
+
+Changing firmware can erase a Zigbee network. Before pressing Apply, check the [backup requirements](#before-any-flash). If the requested image or a required network backup is unavailable, or a retry has already failed, stop and [ask for help](recovery.md#asking-for-help).
+
+| Radio status after an agent-managed flash | What to do |
+|---|---|
+| A step, progress percentage or warning against powering off | Wait for the agent to finish. A second attempt or a fallback can take longer than the first upload. |
+| “A radio flash did not finish” | Read the entire message. If it asks for **Zigbee coordinator**, select that mode first. Otherwise leave the selection alone. Verify the named firmware, then press **Apply radio mode** once. |
+| “The radio waits in its bootloader” | Select the intended, supported mode and check the pending firmware before pressing **Apply radio mode**. Never select a different firmware just to test it. |
+| “Ready” | Check **Radio running firmware** and **Radio last error**. A working fallback can leave the previous version running. |
+| “The radio does not answer”, a missing image, repeated failure or an unexpected result | Stop and [ask for help](recovery.md#asking-for-help). A silent radio has no recovery bridge. |
+
+A successful Thread RCP test does not enable Thread on every build. The router remains unreleased. See [available modes and automatic recovery](#switching-from-home-assistant-3).
+
 ## Flashing by hand
 
-The procedure for the bridge, the lock and the checks is in `zigbee-radio-firmware.md`. All images use `universal-silabs-flasher` 1.3.0 on a host, over the agent's TCP bridge (Radio mode Zigbee coordinator gives a raw serial bridge on port 6638 whatever the radio runs; so does any mode while the radio waits in its bootloader and the agent cannot recover it, see "Recovery bridge" below):
+For a planned manual flash, see the [preconditions and checks](zigbee-radio-firmware.md#procedure). A single host runs `universal-silabs-flasher` 1.3.0 over the coordinator bridge on port 6638. A separate [recovery bridge](#switching-from-home-assistant-3) can use that port in any mode when the agent finds the bootloader and cannot recover the radio itself.
 
 | From | Command |
 | --- | --- |
@@ -77,14 +100,14 @@ The procedure for the bridge, the lock and the checks is in `zigbee-radio-firmwa
 - Never use `--bootloader-reset`: it toggles GPIOs this board does not have.
 - Bootloader entry: EZSP `launchStandaloneBootloader` from an NCP (the NCP often does not answer before it restarts, which is normal), Spinel reset with reason bootloader from the RCP (menu after about 3.5 s), CLI `bootloader reboot` from the router.
 - Upload times at 115200: NCP 48 s, RCP 21 s.
-- After every flash, prove re-entry at once: enter the bootloader from the new application, send `2` (run), probe again.
+- Only a confirmed, complete upload can be run. Never send `2` (run) to test whether an interrupted upload succeeded. The recovery bridge blocks it until a complete upload in that connection.
 
 ## Before any flash
 
 - Independent review of the manifests and of the built image (pins in the disassembly, NVM3 location, application start 0x4000 for the 16 KiB Gecko Bootloader v1.12.00).
 - The owner's written approval in the thread, naming the flash.
 - Switching modes rewrites the application and its NVM3 data: a Zigbee network on the coordinator is lost unless ZHA has a backup to restore. Back up ZHA before any flash once the coordinator has a network.
-- Gecko Bootloader v1.12 only checks the reset vector before starting an application: after an interrupted upload, retry from the bootloader menu at once and never reset or power-cycle with a partial image.
+- Gecko Bootloader v1.12 checks only the reset vector before starting an application. If the [upload is interrupted](#interrupted-radio-upload), keep the panel powered and never reset it.
 
 ## Review (2026-11-30, Fable 5.2, offline)
 
