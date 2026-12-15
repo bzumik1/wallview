@@ -49,7 +49,7 @@ const details = (panel: Panel, config: Record<string, unknown>): CustomEvent => 
   return event;
 };
 
-type Detail = HTMLElement & { onPress(action: string): void; hass: HomeAssistant; shadowRoot: ShadowRoot };
+type Detail = HTMLElement & { updateComplete: Promise<boolean>; onPress(action: string): void; hass: HomeAssistant; shadowRoot: ShadowRoot };
 
 const top = (panel: Panel): Detail =>
   openOverlays(panel)
@@ -331,6 +331,76 @@ describe("detail screens on their own", () => {
     element.onPress("power");
     await settle();
     expect(element.shadowRoot.querySelector(".value")!.textContent).toBe("On");
+  });
+
+  const volumeControl = async () => {
+    const hass = home();
+    const calls = recording(hass);
+    const id = "media_player.speaker";
+    hass.states[id] = { ...hass.states[id], attributes: { supported_features: 4, volume_level: 0.4 } };
+    const element = await standalone("wallview-media-impl", hass, id);
+    const slider = element.shadowRoot.querySelector<HTMLElement>(".vol")!;
+    slider.setPointerCapture = vi.fn();
+    const pointer = (type: string, clientX = 0, pointerId = 1) =>
+      slider.dispatchEvent(new PointerEvent(type, { isPrimary: true, clientX, pointerId }));
+    return { calls, element, slider, pointer, hass, id };
+  };
+
+  it.each(["feature", "entity", "card", "lift"])("handles a queued volume change on %s", async (end) => {
+    const { calls, element, slider, pointer, hass, id } = await volumeControl();
+    vi.useFakeTimers();
+    try {
+      pointer("pointerdown");
+      pointer("pointermove", 30);
+      pointer("pointermove", 60);
+      expect(calls).toHaveLength(1);
+      if (end === "card") element.remove();
+      else {
+        const states = { ...hass.states };
+        if (end === "entity") delete states[id];
+        if (end === "feature") states[id] = { ...states[id], attributes: { supported_features: 0 } };
+        element.hass = { ...hass, states };
+        await element.updateComplete;
+      }
+      expect(slider.isConnected).toBe(end === "lift");
+      if (end === "lift") {
+        pointer("pointerup", 60);
+        pointer("lostpointercapture");
+        expect(calls[1].data.volume_level).toBe(0.65);
+      }
+      vi.advanceTimersByTime(500);
+      expect(calls).toHaveLength(end === "lift" ? 2 : 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["pointercancel", "lostpointercapture"])("discards volume taps and queued changes on %s", async (end) => {
+    const { calls, slider, pointer } = await volumeControl();
+    vi.useFakeTimers();
+    try {
+      pointer("pointerdown");
+      pointer(end);
+      pointer("pointerup");
+      expect(calls).toHaveLength(0);
+
+      pointer("pointerdown");
+      pointer("pointermove", 30);
+      pointer("pointermove", 60);
+      expect(calls).toHaveLength(1);
+      pointer(end);
+      vi.advanceTimersByTime(500);
+      expect(calls).toHaveLength(1);
+      expect(slider.querySelector(".n")!.textContent).toBe("40");
+
+      pointer("pointerdown");
+      pointer(end, 0, 2);
+      pointer("pointerup", 100);
+      expect(calls.map((call) => call.service)).toEqual(["volume_set", "volume_set"]);
+      expect(calls[1].data.volume_level).toBe(0.45);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops a playing player that cannot pause", async () => {

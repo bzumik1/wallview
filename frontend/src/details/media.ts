@@ -92,17 +92,22 @@ export class WallViewMediaDetail extends WallViewDetail {
   }
 
   protected flushPending(): void {
-    this.throttle.settle();
+    if (this.drag && !this.isConnected) this.resetVolume();
+    else this.throttle.settle();
   }
 
   protected resetState(): void {
     super.resetState();
+    this.resetVolume();
+    this.play = undefined;
+    this.power = undefined;
+  }
+
+  private resetVolume(): void {
     this.throttle.cancel();
     this.volume = undefined;
     this.drag = undefined;
     this.ignoreUntil = 0;
-    this.play = undefined;
-    this.power = undefined;
   }
 
   private shownPlaying(state: string): boolean {
@@ -146,14 +151,18 @@ export class WallViewMediaDetail extends WallViewDetail {
 
   protected willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
-    if (!this.drag && Date.now() >= this.ignoreUntil) this.volume = undefined;
+    if (this.inactive || !(this.features() & VOLUME_SET)) this.resetVolume();
+    else if (!this.drag && Date.now() >= this.ignoreUntil) this.volume = undefined;
+  }
+
+  private track(): HTMLElement | null {
+    return this.renderRoot.querySelector<HTMLElement>(".tr");
   }
 
   private down = (event: PointerEvent): void => {
     if (!event.isPrimary || this.inactive || !(this.features() & VOLUME_SET)) return;
-    const track = this.renderRoot.querySelector<HTMLElement>(".tr");
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    this.drag = { pointer: event.pointerId, x: event.clientX, start: this.volume ?? this.currentVolume(), moved: false, width: track?.getBoundingClientRect().width || TRACK_DP };
+    this.drag = { pointer: event.pointerId, x: event.clientX, start: this.volume ?? this.currentVolume(), moved: false, width: this.track()?.getBoundingClientRect().width || TRACK_DP };
   };
 
   private move = (event: PointerEvent): void => {
@@ -166,12 +175,17 @@ export class WallViewMediaDetail extends WallViewDetail {
     this.throttle.run(() => this.sendVolume());
   };
 
-  private up = (event: PointerEvent): void => {
+  private end = (event: PointerEvent): void => {
     const d = this.drag;
     if (!d || event.pointerId !== d.pointer) return;
+    if (event.type !== "pointerup") {
+      this.resetVolume();
+      this.paintVolume();
+      return;
+    }
     this.drag = undefined;
     if (!d.moved) {
-      const track = this.renderRoot.querySelector<HTMLElement>(".tr")?.getBoundingClientRect();
+      const track = this.track()?.getBoundingClientRect();
       const touch = track ? (event.clientX - track.left) / track.width : d.start;
       this.volume = Math.max(0, Math.min(1, d.start + (touch > d.start ? VOLUME_STEP : -VOLUME_STEP)));
       this.paintVolume();
@@ -182,17 +196,18 @@ export class WallViewMediaDetail extends WallViewDetail {
   private sendVolume(): void {
     const s = this.stateObj;
     if (this.dropIfInactive()) return;
-    if (!s || !this.hass || this.volume === undefined) return;
+    if (!s || !this.hass || this.volume === undefined || !(this.features() & VOLUME_SET)) return;
     this.ignoreUntil = Date.now() + ECHO_IGNORE_MS;
     this.hass.callService("media_player", "volume_set", { volume_level: Math.round(this.volume * 100) / 100 }, { entity_id: s.entity_id });
   }
 
   private paintVolume(): void {
     const v = this.volume ?? this.currentVolume();
-    const fill = this.renderRoot.querySelector<HTMLElement>(".tr i");
-    const knob = this.renderRoot.querySelector<HTMLElement>(".tr b");
+    const track = this.track();
+    const fill = track?.querySelector("i");
+    const knob = track?.querySelector("b");
     const n = this.renderRoot.querySelector<HTMLElement>(".vol .n");
-    const width = this.renderRoot.querySelector<HTMLElement>(".tr")?.clientWidth || TRACK_DP;
+    const width = track?.clientWidth || TRACK_DP;
     if (fill) fill.style.transform = `scaleX(${v})`;
     if (knob) knob.style.transform = `translateX(${v * width}px)`;
     const text = String(Math.round(v * 100));
@@ -241,7 +256,7 @@ export class WallViewMediaDetail extends WallViewDetail {
         <button class="s" data-press="next" ?disabled=${!(features & NEXT)} aria-label="next">${icon("next")}</button>
       </div>
       ${features & VOLUME_SET
-        ? html`<div class="vol" @pointerdown=${this.down} @pointermove=${this.move} @pointerup=${this.up} @pointercancel=${this.up}><div class="back" style="width:44px;height:44px;display:grid;place-items:center">${icon("vol")}</div><div class="tr"><i></i><b></b></div><div class="n"></div></div>`
+        ? html`<div class="vol" @pointerdown=${this.down} @pointermove=${this.move} @pointerup=${this.end} @pointercancel=${this.end} @lostpointercapture=${this.end}><div class="back" style="width:44px;height:44px;display:grid;place-items:center">${icon("vol")}</div><div class="tr"><i></i><b></b></div><div class="n"></div></div>`
         : nothing}`;
   }
 }
