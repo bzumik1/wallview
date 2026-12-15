@@ -394,7 +394,7 @@ is_touchscreen(int fd)
     unsigned long abs_bits[(ABS_CNT + 63) / 64] = { 0 };
     struct input_id id;
 
-    if (ioctl(fd, EVIOCGID, &id) < 0 || (id.vendor == 0x1209 && id.product == 0x5754))
+    if (ioctl(fd, EVIOCGID, &id) < 0 || id.bustype == BUS_VIRTUAL)
         return false;
     if (ioctl(fd, EVIOCGPROP(sizeof(props)), props) < 0 || !has_bit(props, INPUT_PROP_DIRECT))
         return false;
