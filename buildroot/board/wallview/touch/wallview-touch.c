@@ -4,6 +4,7 @@
 #include <linux/uinput.h>
 #include <poll.h>
 #include <sched.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -380,6 +381,28 @@ create_output(int input)
     return fd;
 }
 
+static bool
+has_bit(const unsigned long *bits, int bit)
+{
+    return bits[bit / (8 * sizeof(*bits))] & (1ul << (bit % (8 * sizeof(*bits))));
+}
+
+static bool
+is_touchscreen(int fd)
+{
+    unsigned long props[(INPUT_PROP_CNT + 63) / 64] = { 0 };
+    unsigned long abs_bits[(ABS_CNT + 63) / 64] = { 0 };
+    struct input_id id;
+
+    if (ioctl(fd, EVIOCGID, &id) < 0 || (id.vendor == 0x1209 && id.product == 0x5754))
+        return false;
+    if (ioctl(fd, EVIOCGPROP(sizeof(props)), props) < 0 || !has_bit(props, INPUT_PROP_DIRECT))
+        return false;
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs_bits)), abs_bits) < 0)
+        return false;
+    return has_bit(abs_bits, ABS_MT_SLOT) && has_bit(abs_bits, ABS_MT_POSITION_X) && has_bit(abs_bits, ABS_MT_POSITION_Y);
+}
+
 static int
 open_touchscreen(const char *device)
 {
@@ -387,14 +410,13 @@ open_touchscreen(const char *device)
         return open(device, O_RDONLY | O_NONBLOCK);
     for (int i = 0; i < 32; i++) {
         char path[32];
-        char name[128] = "";
         int fd;
 
         snprintf(path, sizeof(path), "/dev/input/event%d", i);
         fd = open(path, O_RDONLY | O_NONBLOCK);
         if (fd < 0)
             continue;
-        if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) >= 0 && !strncmp(name, "Hynitron", 8))
+        if (is_touchscreen(fd))
             return fd;
         close(fd);
     }
