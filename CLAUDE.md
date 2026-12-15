@@ -26,11 +26,11 @@ Jakub's agents (claude.ai project threads, T3 Code and Claude Code on his Mac) w
 
 There is one working panel, the development panel; agents share it. The first unit has not booted since 2026-11-11 (`docs/incident-2026-11-11-recovery-boot.md`), so there is no second panel to compare against.
 - Every command that changes the panel's state (unbinding a driver, restarting a service, rebooting, installing, kexec, measurements that need the panel quiet) runs under the panel lock: `tools/panel-lock.sh root@PANEL acquire "<agent> · <task>"`, then `release` with the same text when done (`status` shows who holds it). A held lock means wait or ask Jakub, never break it. Read-only looks (`cat`, `dmesg`, `ps`) need no lock.
-- Never flash the touch controller (`tools/touchfw/cstfw flash`) without Jakub's explicit approval in your own thread, and a modified image only after `boot-check` and a no-op re-flash of the vendor image have succeeded (`docs/touch-controller.md`). After a failed flash only `panel-cstfw.sh ... recover` touches the chip.
+- Never flash the touch controller (`tools/touchfw/cstfw flash`) without Jakub's explicit approval in your own thread, and a modified image only after `boot-check` and a flash of the vendor image have succeeded with the same tool, for an application that is not vendor code as the first write of the same session (`docs/touch-controller.md`). After a failed flash only `panel-cstfw.sh ... recover` touches the chip.
 - A risky change (anything on the panel that is not trivially undone, kernel, firmware, boot) is reviewed by an independent senior reviewer subagent before it runs, and must have a written way back (Jakub, 2026-11-27). The reviewer is `reviewer` (Opus 5.5). Only these very risky steps get `risk-reviewer` (Fable 5.2) (Jakub, 2026-12-03):
   - writes to golden, except `wallview-boot promote` of an image that has passed its install and health trial; writes to the `loader`/recovery slot, the bootloader area or the partition table;
   - OTA migration M2 and later (`docs/ota.md`);
-  - touch controller flashing;
+  - touch controller flashing, where Neon (through T3 Code) does the pre-flash risk review in place of Fable (Jakub, 2026-12-15);
   - overclocking beyond what was tested.
 
   Until Jakub decides otherwise, also treat as very risky: writes to the BCB in `misc` or the U-Boot environment, and installing a change that could cut the only remote path (Wi-Fi, network, sshd, init, the health supervisor, boot counters) without a tested automatic way back.
