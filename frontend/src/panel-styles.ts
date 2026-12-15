@@ -130,6 +130,19 @@ ${css`
     top: 0;
     height: 288px;
   }
+  @media (max-aspect-ratio: 5/7) {
+    .grid {
+      height: auto;
+      bottom: 40px;
+    }
+    .home {
+      height: auto;
+      bottom: 32px;
+    }
+    .home > .slot {
+      height: 100%;
+    }
+  }
   .slot {
     min-width: 0;
     min-height: 0;

@@ -53,6 +53,10 @@ export const background = css`
   }
 `;
 
+export const TALL_QUERY = "(max-aspect-ratio: 5/7)";
+
+export const isTall = (): boolean => typeof window !== "undefined" && !!window.matchMedia?.(TALL_QUERY).matches;
+
 export const tileStyles = css`
   :host {
     display: block;
@@ -169,6 +173,14 @@ export const tileStyles = css`
   }
   .tile > .name {
     margin-right: -4px;
+  }
+  @media (max-aspect-ratio: 5/7) {
+    .tile:not(.compact) .name {
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
   }
   .val {
     font-size: 26px;

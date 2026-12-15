@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateDashboard } from "../src/strategy";
 import { fakeHass, type FakeEntity } from "./fake-hass";
 
@@ -111,5 +111,23 @@ describe("generateDashboard", () => {
   it("does not depend on time or call order", () => {
     const hass = home();
     expect(JSON.stringify(generateDashboard({}, hass))).toBe(JSON.stringify(generateDashboard({}, hass)));
+  });
+});
+
+describe("a tall display", () => {
+  const tall = (matches: boolean) => vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({ matches, media: query }) as MediaQueryList);
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("gets six tiles per page unless the dashboard says otherwise", () => {
+    tall(true);
+    const rooms = generateDashboard({}, home()).views.filter((view) => view.area);
+    expect(rooms.some((view) => view.tiles === 6)).toBe(true);
+    expect(generateDashboard({ tiles_per_page: 4 }, home()).views.some((view) => view.tiles === 6)).toBe(false);
+  });
+
+  it("keeps four on a square display", () => {
+    tall(false);
+    expect(generateDashboard({}, home()).views.some((view) => view.tiles === 6)).toBe(false);
   });
 });

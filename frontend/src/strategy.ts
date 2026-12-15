@@ -1,6 +1,7 @@
 import { domainOf, type HomeAssistant } from "./hass";
 import { t } from "./i18n";
 import { isStrip } from "./names";
+import { isTall } from "./tokens";
 
 export interface HomeOptions {
   weather?: string;
@@ -183,7 +184,7 @@ const homeCard = (hass: HomeAssistant, config: StrategyConfig, panelBucket: Area
 };
 
 export const generateDashboard = (config: StrategyConfig, hass: HomeAssistant): DashboardConfig => {
-  const perPage = config.tiles_per_page === 6 ? 6 : 4;
+  const perPage = config.tiles_per_page === 6 ? 6 : config.tiles_per_page === 4 ? 4 : isTall() ? 6 : 4;
   const panelArea = config.panel ? deviceArea(hass, config.panel) : undefined;
   const buckets = bucketize(hass, config);
   const views: ViewConfig[] = [{ type: VIEW, path: "home", title: t(hass.locale?.language, "home"), cards: [homeCard(hass, config, panelArea ? buckets.get(panelArea) : undefined)] }];

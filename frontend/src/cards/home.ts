@@ -151,6 +151,14 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       .scene[data-holding] .bar{animation:fill ${HOLD_MS}ms linear forwards;will-change:transform}
       @keyframes fill{to{transform:scaleX(1)}}
       [data-pressed]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--wv-pressed);pointer-events:none}
+      @media (max-aspect-ratio: 5/7){
+        :host{height:100%;display:flex;flex-direction:column;justify-content:center;gap:14px}
+        .clock,.date,.vals,.slot,.scenes{position:static}
+        .clock{font-size:104px;line-height:104px}
+        .vals{height:auto;margin:4px 12px 0}
+        .slot{margin:8px 12px 0;height:64px;flex:none}
+        .scenes{margin:0 12px;height:72px;flex:none}
+      }
     `,
   ];
 

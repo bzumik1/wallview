@@ -10,6 +10,7 @@ import { panelStyles } from "./panel-styles";
 import { atRest, guardKey, READY_HASH, reloadReason, withoutReadyHash } from "./rest";
 import { generateDashboard, type CardConfig, type DashboardConfig, type PanelSettings, type ViewConfig } from "./strategy";
 import { registriesChanged, UpdateIndex, type Watcher } from "./updates";
+import { isTall } from "./tokens";
 import { reloadOnce, VERSION } from "./version";
 import { dependencies, visible, type Dependencies } from "./visibility";
 
@@ -838,7 +839,7 @@ export class WallViewPanel extends HTMLElement {
       slot.className = "slot";
       const card = this.createCard(config, view);
       card.managed = true;
-      card.compact = six;
+      card.compact = six && !isTall();
       card.offline = this.offline;
       if (config.type === HOME) this.latestCards.add(card);
       cards.push(card);
