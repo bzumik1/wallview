@@ -25,6 +25,8 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 - [WallView OS](wallview-os.md): eMMC layout, boot flow, health supervisor, root file system and its upstream version watch, logs, `/data` and `userdata`, thermal protection, DRAM rate, crash records, building a slot.
 - [Logging and diagnostics](logging.md): what the panel records after a crash, a power cut, a reset or a failed update, and what reaches Home Assistant (design of issue #76, implemented; status at the top).
 - [Writing the open boot chain](open-boot-chain-write.md): mainline TPL, SPL, TF-A and U-Boot on the dev panel: protection design, pins, the staged write S1 to S5 with its results, failure modes.
+- [BOOT key in the open boot chain](open-boot-chain-boot-key.md) — How the bootloader reads the button and selects a boot path.
+- [BOOT key write plan](open-boot-chain-boot-key-write.md) — Historical test plan for one development panel, including checks and recovery limits.
 - [Open boot chain without USB](open-boot-chain-no-usb.md): the study behind it, the `kexec` trials and the reset measurements.
 - [Open boot chain rescue](open-boot-chain-rescue.md): micro-USB rescue after opening the panel, a last resort.
 - [Mainline U-Boot](mainline-uboot.md): replacing the vendor U-Boot without USB access (analysis of 2026-12-01).
@@ -65,6 +67,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 ## Audio and voice
 
 - [Voice assistant](voice-assistant.md): audio hardware and the Home Assistant Assist satellite in the agent (study of 2026-11-29; the agent part is implemented; its status line says not yet tested on the panel, but the document records a run on the development panel with injected audio).
+- [Voice assistant screen](design/voice-assistant-screen.md) — Design of the native screen shown during a voice conversation.
 - [Media player](media-player.md): the panel as a Home Assistant speaker, and the speaker tuning switch.
 - [Speaker acoustics](speaker-acoustics.md): speaker measurements with the panel's microphones and the evidence behind the tuning chain.
 - [Acoustic echo cancellation](aec.md): removing the panel's own speaker from the microphone signal (design and offline bench; in the agent behind a setting that is off by default).

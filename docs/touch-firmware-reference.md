@@ -334,7 +334,7 @@ pointer tables (pin modes, per-RX offsets and results) are not in this table; th
 | `0x00f8` | `irq0_default` | IRQ0 handler: branch to self; IRQ0 is never enabled | IRQ0 vector | **[C]** |
 | `0x00fa` | `irq1_tick` | IRQ1 timer 0x40000200: ack, tick counter 0x20000aa0++, feed 0x40000204 while < 24 | IRQ1 vector | **[C]** |
 | `0x011a` | `irq2_gpio_wake` | IRQ2 GPIO: clear cfg[9] mask in 0x40001006, write it to 0x40001009, tick=1 | IRQ2 vector | **[C]** |
-| `0x0136` | `irq3_afe` | IRQ3 AFE line done: 0x40001084 |= 0x80, then ROM 0xcfe4 via veneer 0xdf20 | IRQ3 vector | **[C]** |
+| `0x0136` | `irq3_afe` | IRQ3 AFE line done: `0x40001084 \|= 0x80`, then ROM 0xcfe4 via veneer 0xdf20 | IRQ3 vector | **[C]** |
 | `0x014a` | `irq4_i2c` | IRQ4 I2C: in polled mode (flag bit6) set bit7 and mask IRQ, else 0x0d58 | IRQ4 vector | **[C]** |
 | `0x0180` | `cb_afe_loader` | callback +0x14: loads 0x40001082/86/88/8a and 0x4000106e from cfg | pointer 0x20000ac4 | **[C]** |
 | `0x01ce` | `app_init` | init: cfg/table/callback pointers, .data by hand, I2C regs, ROM init calls | 0x03ba | **[C]** |
@@ -354,7 +354,7 @@ pointer tables (pin modes, per-RX offsets and results) are not in this table; th
 | `0x096c` | `gesture_post` | calls ROM gesture 0x9378 when 0x20000a71 and cfg word 0x17fc are set | 0x02d8 | **[C]** |
 | `0x09e8` | `i2c_vars_init` | clears 0x20000064-0x2000006c and 0xD04B | 0x01ce | **[C]** |
 | `0x09fc` | `proximity` | proximity-like state in 0xD04B, active only when the host writes 0xD04B != 0 | 0x02d8 | **[C]** |
-| `0x0aa8` | `cb_edge` | callback +0x0c: edge sub-position `(off_u8, axis, *peak, *inner, row, col)`; ignores r0 and reads the offset cfg[0x5b..0x5e] itself as signed, `min(|*inner| << 7 / *peak, 127)`, mirrored at the last row or column, plus the offset, clamped 0..256 (touch-firmware.md 14.4) | pointer 0x20000abc | **[C]** |
+| `0x0aa8` | `cb_edge` | callback +0x0c: edge sub-position `(off_u8, axis, *peak, *inner, row, col)`; ignores r0 and reads the offset cfg[0x5b..0x5e] itself as signed, `min(\|*inner\| << 7 / *peak, 127)`, mirrored at the last row or column, plus the offset, clamped 0..256 (touch-firmware.md 14.4) | pointer 0x20000abc | **[C]** |
 | `0x0b1e` | `dead_b1e` | unreferenced function over 0x20000668 (no caller, no pointer) | none | **[C]** |
 | `0x0c32` | `dead_report_clone` | unreferenced clone of the report builder; calls 0x88ce/0x8690 | none | **[C]** |
 | `0x0d58` | `i2c_slave` | flash I2C slave state machine and register decode | 0x014a | **[C]** |
@@ -431,7 +431,7 @@ Stack: own frame / deepest static path in bytes, callbacks not included.
 | `0xb236` | `cal_line_minmax` | converts one row and returns its minimum and maximum (algorithms 9) | 0xb2bc | 40 / 72 | **[C]** |
 | `0xb2bc` | `cal_line_gain` | per-row search of 0x4000108c in two successive-approximation phases until row min >= cfg[0x2a] and row max <= cfg16(0xa4) - cfg[0x2b] (160) with code 0; result in 0x20000884 (algorithms 9) | 0xb3d0 | 48 / 120 | **[C]** |
 | `0xb3d0` | `recal` | recalibration when flag bit0, ends with 0x8e92 | 0x02d8 via 0xdfa8 | 24 / 144 | **[C]** |
-| `0xb4b4` | `timer_load` | tick/watchdog timer reload: 0x4000020a = 0x8000|n<<5 | 0x01ce via 0xdfd8, 0x0d58 via 0xdfd8, 0x8452, 0x8e12, 0xb3d0 | 0 / 0 | **[C]** |
+| `0xb4b4` | `timer_load` | tick/watchdog timer reload: `0x4000020a = 0x8000\|n<<5` | 0x01ce via 0xdfd8, 0x0d58 via 0xdfd8, 0x8452, 0x8e12, 0xb3d0 | 0 / 0 | **[C]** |
 | `0xb4d8` | `afe_loader_default` | ROM default AFE loader (only if callback +0x14 is 0) | 0x8452, 0xb3d0, default when 0x20000ac4 is 0 | 8 / 8 | **[C]** |
 | `0xb524` | `rx_pins_mode` | sets all RX (or key) channel pins to mode 0..3 | 0x82be, 0xb3d0, 0xb6e6, 0xb8ec, 0xc0fc, 0xca68 | 20 / 20 | **[C]** |
 | `0xb660` | `rx_comp_load` | per-RX compensation registers: 0, 0xf00, or map 0x200007d0 for a line | 0x82be, 0xb0a0, 0xb236, 0xb3d0, 0xb6e6, 0xb8ec, 0xc0fc, 0xc2c8, 0xc318, 0xcb88, 0xcfe4 | 20 / 20 | **[C]** |
