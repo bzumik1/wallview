@@ -137,12 +137,12 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
   protected command(expected: (hass: HomeAssistant) => boolean, call: () => Promise<unknown>, shown?: S): boolean {
     if (!this._hass || this.disconnected) return false;
     window.clearTimeout(this.pending?.timer);
-    const timer = window.setTimeout(() => this.fail(), CONFIRM_TIMEOUT_MS);
-    this.pending = { expected, timer, shown };
+    const pending: Pending<S> = { expected, timer: window.setTimeout(() => this.fail(pending), CONFIRM_TIMEOUT_MS), shown };
+    this.pending = pending;
     this.failedUntil = 0;
     fire(this, "wallview-pending", { card: this, on: true });
     this.requestUpdate();
-    call().catch(() => this.fail());
+    call().catch(() => this.fail(pending));
     return true;
   }
 
@@ -172,12 +172,11 @@ export abstract class WallViewCard<C extends CardConfig = CardConfig, S = string
     return Date.now() - seen >= STOP_ARM_MS;
   }
 
-  private fail(): void {
-    if (!this.pending) return;
-    const expected = this.pending.expected;
-    this.settle();
-    this.failedExpected = expected;
+  private fail(pending: Pending<S>): void {
+    if (this.pending !== pending) return;
+    this.failedExpected = pending.expected;
     this.failedUntil = Date.now() + FAILED_SHOWN_MS;
+    this.settle();
     window.clearTimeout(this.failTimer);
     this.failTimer = window.setTimeout(() => this.requestUpdate(), FAILED_SHOWN_MS);
     this.requestUpdate();

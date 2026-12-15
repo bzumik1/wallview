@@ -166,8 +166,9 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   private lastStates?: unknown;
   private aggregateTimer = 0;
   private clockTimer = 0;
-  private undo?: { lights: LightSnapshot[]; armedAt: number };
+  private undo?: { lights: LightSnapshot[]; armedAt: number; expiresAt: number };
   private undoTimer = 0;
+  private armTimer = 0;
   private done = new Map<string, number>();
   private failedScene = new Map<string, number>();
   private hint = new Map<string, number>();
@@ -208,6 +209,17 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
 
   protected validate(): void {}
 
+  setConfig(config: HomeConfig): void {
+    super.setConfig(config);
+    this.resetLights();
+  }
+
+  private resetLights(): void {
+    this.endUndo();
+    this.optimistic = undefined;
+    this.lastStates = undefined;
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
     if (!this.managed) this.setActive(true);
@@ -217,7 +229,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.setActive(false);
-    window.clearTimeout(this.undoTimer);
+    this.resetLights();
     this.hold.detach();
   }
 
@@ -299,6 +311,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   protected onLongPress(): void {}
 
   protected settled(): void {
+    if (this.failed) this.endUndo();
     this.optimistic = undefined;
     this.lastStates = undefined;
     this.aggregate();
@@ -337,14 +350,18 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       const lightList = snapshot(this.source ?? hass, ids);
       this.lightsOn = [];
       this.optimistic = { add: [], remove: new Set(ids) };
-      this.undo = { lights: lightList, armedAt: Date.now() + UNDO_ARM_MS };
-      window.clearTimeout(this.undoTimer);
+      this.endUndo();
+      const now = Date.now();
+      this.undo = { lights: lightList, armedAt: now + UNDO_ARM_MS, expiresAt: now + UNDO_MS };
       this.undoTimer = window.setTimeout(() => this.endUndo(), UNDO_MS);
-      window.setTimeout(() => this.requestUpdate(), UNDO_ARM_MS);
+      this.armTimer = window.setTimeout(() => this.requestUpdate(), UNDO_ARM_MS);
       this.command((h) => ids.every((id) => h.states[id]?.state !== "on"), () => hass.callService("light", "turn_off", {}, { entity_id: ids }));
       return;
     }
-    if (action === "undo" && this.undo && Date.now() >= this.undo.armedAt) {
+    if (action === "undo" && this.undo) {
+      const now = Date.now();
+      if (now >= this.undo.expiresAt) return this.endUndo();
+      if (now < this.undo.armedAt) return;
       const lightList = this.undo.lights;
       const ids = lightList.map((l) => l.entity_id);
       this.lightsOn = ids;
@@ -380,6 +397,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   }
 
   private endUndo(): void {
+    window.clearTimeout(this.armTimer);
     window.clearTimeout(this.undoTimer);
     this.undo = undefined;
     this.requestUpdate();
@@ -403,7 +421,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
     const source = this.source ?? hass;
     if (this.showsOffline) return html`<div class="badge warn">${icon("unlink")}</div><div class="tx"><div>${t(lang, "connecting_short")}</div><div>${t(lang, "to_home_assistant")}</div></div>`;
     const openNames = this.open.filter((id) => source.states[id]).map((id) => entityName(source, source.states[id]));
-    if (this.undo) {
+    if (this.undo && Date.now() < this.undo.expiresAt) {
       const armed = Date.now() >= this.undo.armedAt;
       const ids = this.undo.lights.map((l) => l.entity_id);
       return html`<div class="badge">${icon("check")}</div><div class="tx"><div>${t(lang, "turned_off")}</div><div>${lights(lang, ids.length)} · ${this.rooms(source, ids)}</div></div>
