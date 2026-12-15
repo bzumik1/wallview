@@ -163,7 +163,7 @@ A Home Assistant maintainer closed [core#198398](https://github.com/home-assista
 1. Wait until Voice Support runs whole pipelines. On 2026-12-15 (version 0.3.1) it only verifies wake words and finds the start and end of a command. Source: [OHF-Voice/app-voice-support](https://github.com/OHF-Voice/app-voice-support) (Python, Apache-2.0); watch its `voice_support/CHANGELOG.md` and `PROTOCOL.md`. The Home Assistant side is the `voice_support` integration in core.
 2. Get a clear yes first: ask in an issue there, or where the maintainers point us, with the user problem, the behaviour below and a link to [feature request #5137](https://github.com/orgs/home-assistant/discussions/5137). No code before that.
 3. Write it new for the app. Reusable are the behaviour, the test cases and the texts, probably not the core code.
-4. Open a draft PR from a fork with the repository's template, one change per PR, and the frontend and documentation parts linked. Jakub reads and understands every change, confirms the checkboxes and answers maintainers in his own words ([AI policy](https://developers.home-assistant.io/docs/ai_policy)).
+4. Open a draft PR from a fork with the repository's template, one change per PR, and the frontend and documentation parts linked. Jakub reads and understands every change, confirms the checkboxes and answers maintainers personally ([AI policy](https://developers.home-assistant.io/docs/ai_policy)).
 
 Behaviour that reviews and tests settled:
 
