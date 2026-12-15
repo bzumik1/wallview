@@ -276,14 +276,14 @@ impl Sweeper {
     }
 }
 
-fn restore(from: &[u8], to: &mut [u8], area: Area) {
+pub(super) fn restore(from: &[u8], to: &mut [u8], area: Area) {
     for y in area.top..area.bottom {
         let range = (y * SIDE + area.left) * 4..(y * SIDE + area.right) * 4;
         to[range.clone()].copy_from_slice(&from[range]);
     }
 }
 
-fn swizzle(from: &[u8], to: &mut [u8], area: Area) {
+pub(super) fn swizzle(from: &[u8], to: &mut [u8], area: Area) {
     debug_assert_eq!(to.len(), BUFFER_BYTES);
     for y in area.top..area.bottom {
         let range = (y * SIDE + area.left) * 4..(y * SIDE + area.right) * 4;

@@ -129,6 +129,7 @@ pub fn draw(canvas: &mut Canvas, view: &View) {
         Kind::DashboardProblem => dashboard_problem(canvas, view),
         Kind::Clock { night, style: ClockStyle::Digits } => screensaver(canvas, view, night),
         Kind::Clock { night, style: ClockStyle::Analog } => analog::draw(canvas, view, night),
+        Kind::Clock { night, style } => crate::clock::draw(canvas, view, style, night, false),
         Kind::Voice => voice_screen::draw(canvas, view),
     }
 }

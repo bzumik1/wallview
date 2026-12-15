@@ -6,9 +6,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::analog::Sweeper;
 use crate::centre::Centre;
-use crate::clock::ClockStyle;
+use crate::clock::{Minute, Sweeper, WallTime, SWEEP_BUSY_RETRY};
 use crate::facts::{Facts, Tracker};
 use crate::fade::{Hide, Show};
 use crate::indicator::{Contents, Indicator};
@@ -36,8 +35,6 @@ const AGENT_STALL: Duration = Duration::from_secs(5);
 const STUCK_TOUCH: Duration = Duration::from_secs(5);
 const OWN_WAKE: Duration = Duration::from_secs(2);
 const AFTER_LIFT: Duration = Duration::from_millis(250);
-const SWEEP_EVERY: Duration = Duration::from_millis(50);
-const SWEEP_BUSY_RETRY: Duration = Duration::from_millis(4);
 
 pub struct Options {
     pub fonts: PathBuf,
@@ -293,7 +290,7 @@ pub fn heartbeat_text(pid: u32, screen: Screen, wayland: bool, pending: Option<D
 
 #[derive(Clone, PartialEq)]
 enum Drawn {
-    Frame(Kind, Box<Facts>, Option<(u32, u32, u32)>, Overlay),
+    Frame(Kind, Box<Facts>, Option<Minute>, Overlay),
     Black,
 }
 
@@ -421,21 +418,13 @@ fn stuck(held: bool, last_touch: Option<Instant>, now: Instant) -> bool {
     held && last_touch.is_none_or(|at| now.saturating_duration_since(at) >= STUCK_TOUCH)
 }
 
-fn minute_clock() -> (u64, f32) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    (now.as_secs() / 60, (now.as_millis() % 60_000) as f32 / 1000.0)
-}
-
 fn sweeps(drawn: &Drawn) -> bool {
     matches!(drawn, Drawn::Frame(Kind::Clock { night, style }, ..) if style.sweeps(*night))
 }
 
 fn surface_name(drawn: &Drawn) -> &'static str {
     match drawn {
-        Drawn::Frame(Kind::Clock { night: false, style: ClockStyle::Digits }, ..) => "clock",
-        Drawn::Frame(Kind::Clock { night: true, style: ClockStyle::Digits }, ..) => "night clock",
-        Drawn::Frame(Kind::Clock { night: false, style: ClockStyle::Analog }, ..) => "analog clock",
-        Drawn::Frame(Kind::Clock { night: true, style: ClockStyle::Analog }, ..) => "night analog clock",
+        Drawn::Frame(Kind::Clock { night, style }, ..) => style.name(*night),
         Drawn::Frame(Kind::Voice, ..) => "voice",
         Drawn::Frame(..) => "frame",
         Drawn::Black => "black",
@@ -460,7 +449,7 @@ fn chosen_screen(stated: Option<Screen>, silent: bool) -> Screen {
     }
 }
 
-fn drawn(kind: Kind, facts: &Facts, minute: Option<(u32, u32, u32)>, overlay: &Overlay) -> Drawn {
+fn drawn(kind: Kind, facts: &Facts, minute: Option<Minute>, overlay: &Overlay) -> Drawn {
     let language_only = || Box::new(Facts { language: facts.language.clone(), ..Facts::default() });
     match kind {
         Kind::Clock { .. } => Drawn::Frame(kind, language_only(), minute, overlay.over_clock()),
@@ -546,7 +535,7 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut seen_generation = 0;
     let mut stage: Option<Stage> = None;
     let mut sweep: Option<Sweeper> = None;
-    let mut sweep_at = start;
+    let mut sweep_ready = start;
     let mut left_for: Option<Option<Drawn>> = None;
     let mut levels_sent = false;
     let badge = crate::voice_screen::badge_layer(&fonts);
@@ -577,8 +566,9 @@ pub fn run(options: Options) -> Result<(), String> {
         }
         let screen = chosen_screen(facts.as_ref().map(|_| screen::service_screen(&situation)), silent);
         agent.report(screen, now);
-        let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(crate::local_time);
-        let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
+        let wall = WallTime::now();
+        let minute = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(|zone| wall.local(zone));
+        let time = minute.map(|m| m.local);
         let offered = control_centre && !silent && current.api_key;
         let plan = plan::plan(screen, &situation, time, current.dark_room, current.clock_style, offered);
         let centre_active = plan.control_centre && hiding.is_none() && stage.is_none();
@@ -630,7 +620,7 @@ pub fn run(options: Options) -> Result<(), String> {
                 shown = Some(Shown { screen, drawn: drawn.clone() });
             }
             (_, Some(active)) if left_for.as_ref() != Some(&wanted) => {
-                let hand = time.map(|time| LocalTime { second: Some(minute_clock().1 as u32), ..time });
+                let hand = time.map(|time| LocalTime { second: Some(wall.second() as u32), ..time });
                 let under = picture_of(wanted.as_ref(), |kind, overlay| {
                     crate::draw(&fonts, &View { kind, facts: &current, strings, time: hand, overlay }).0
                 });
@@ -687,10 +677,9 @@ pub fn run(options: Options) -> Result<(), String> {
                         Drawn::Frame(kind, _, _, drawn_overlay) => {
                             let view = View { kind: *kind, facts: &current, strings, time, overlay: drawn_overlay };
                             let base = crate::draw(&fonts, &view).0;
-                            match time {
-                                Some(time) if sweeps(&wanted) => {
-                                    let (minute, second) = minute_clock();
-                                    let sweeper = Sweeper::new(base, time, minute, second);
+                            match minute {
+                                Some(minute) if sweeps(&wanted) => {
+                                    let sweeper = current.clock_style.start(base, minute.local, minute.epoch, wall.second());
                                     let pixmap = sweeper.live().clone();
                                     sweep = Some(sweeper);
                                     Pending::Frame(pixmap)
@@ -717,7 +706,7 @@ pub fn run(options: Options) -> Result<(), String> {
                         frame = Some(pixmap);
                     }
                     if let Some(sweeper) = sweep.as_mut() {
-                        frame = Some(sweeper.frame(minute_clock().1).clone());
+                        frame = Some(sweeper.frame(wall.second()).clone());
                     }
                     match (current.alpha(now), &frame) {
                         (Some(alpha), Some(_)) => {
@@ -817,7 +806,7 @@ pub fn run(options: Options) -> Result<(), String> {
             if presented {
                 if let Some(sweeper) = sweep.as_mut() {
                     sweeper.forget_buffers();
-                    sweep_at = now + SWEEP_EVERY;
+                    sweep_ready = current.clock_style.ready_after_commit(now, None);
                 }
             }
             match next {
@@ -845,34 +834,25 @@ pub fn run(options: Options) -> Result<(), String> {
                 }
             }
         }
-        let mut sweeping = false;
-        let mut minute_rolled = false;
-        if let Some(sweeper) = sweep.as_mut() {
-            let steady = stage.is_none()
-                && showing.is_none()
-                && hiding.is_none()
-                && pending.is_none()
-                && sleep_committed
-                && surface_alpha == 255
-                && shown.as_ref().is_some_and(|shown| sweeps(&shown.drawn));
-            let (minute, second) = minute_clock();
-            sweeping = steady && sweeper.minute() == minute;
-            minute_rolled = steady && sweeper.minute() != minute;
-            if sweeping && now >= sweep_at {
-                let presented = presenter.present_part(
-                    |index, target| {
-                        let area = sweeper.paint(index, target, second);
-                        (area.left as i32, area.top as i32, area.width() as i32, area.height() as i32)
-                    },
-                    true,
-                )?;
+        let steady_clock = stage.is_none()
+            && showing.is_none()
+            && hiding.is_none()
+            && pending.is_none()
+            && sleep_committed
+            && surface_alpha == 255
+            && shown.as_ref().is_some_and(|shown| sweeps(&shown.drawn));
+        if let Some(sweeper) = sweep.as_mut().filter(|_| steady_clock) {
+            let sample = WallTime::now();
+            if sweeper.wait_in_minute(sample, sweep_ready, Instant::now()) == Some(Duration::ZERO) {
+                let second = sample.second();
+                let presented = presenter.present_part(|index, target| sweeper.paint(index, target, second), true)?;
                 if presented {
                     if presenter.has_feedback() {
                         committed_at.get_or_insert(now);
                     }
-                    sweep_at = (sweep_at + SWEEP_EVERY).max(now);
+                    sweep_ready = current.clock_style.ready_after_commit(now, Some(sweep_ready));
                 } else {
-                    sweep_at = now + SWEEP_BUSY_RETRY;
+                    sweep_ready = now + SWEEP_BUSY_RETRY;
                 }
             }
         }
@@ -913,15 +893,6 @@ pub fn run(options: Options) -> Result<(), String> {
         if agent.stream.is_none() {
             timeout = timeout.min(agent.next_attempt.saturating_duration_since(now));
         }
-        if shown.as_ref().is_some_and(|shown| matches!(shown.drawn, Drawn::Frame(Kind::Clock { .. }, ..))) {
-            timeout = timeout.min(crate::until_next_minute() + MINUTE_LATE);
-        }
-        if sweeping {
-            timeout = timeout.min(sweep_at.saturating_duration_since(now));
-        }
-        if minute_rolled {
-            timeout = timeout.min(SWEEP_EVERY);
-        }
         if let Some(change) = hiding.and_then(|current| current.next_change(now)) {
             timeout = timeout.min(change);
         }
@@ -948,6 +919,17 @@ pub fn run(options: Options) -> Result<(), String> {
         }
         if let Some(active) = &stage {
             timeout = timeout.min(active.wait(after_render));
+        }
+        if shown.as_ref().is_some_and(|shown| matches!(shown.drawn, Drawn::Frame(Kind::Clock { .. }, ..))) {
+            let sample = WallTime::now();
+            let wait = if let Some(sweeper) = sweep.as_ref().filter(|_| steady_clock) {
+                sweeper.wait_in_minute(sample, sweep_ready, Instant::now()).unwrap_or_default()
+            } else if minute.is_some_and(|m| m.epoch != sample.epoch_minute()) {
+                Duration::ZERO
+            } else {
+                sample.until_minute() + MINUTE_LATE
+            };
+            timeout = timeout.min(wait);
         }
         let (events, agent_ready) = presenter.wait_with(timeout, agent.fd(), !agent.outgoing.is_empty())?;
         if !clock_checked && presenter.mapped() {
@@ -1064,6 +1046,7 @@ pub fn run(options: Options) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::ClockStyle;
     use crate::screen::{service_screen, Situation, Sleep};
 
     #[test]
@@ -1377,8 +1360,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_analog_clock_by_day_sweeps() {
+    fn clock_dispatch_respects_the_face_and_dark_room() {
         let clock = |night, style| drawn(Kind::Clock { night, style }, &Facts::default(), None, &Overlay::NONE);
+        for style in ClockStyle::ALL {
+            assert_eq!(sweeps(&clock(false, style)), style.sweeps(false));
+            assert!(!sweeps(&clock(true, style)));
+        }
         assert!(sweeps(&clock(false, ClockStyle::Analog)));
         assert!(!sweeps(&clock(true, ClockStyle::Analog)));
         assert!(!sweeps(&clock(false, ClockStyle::Digits)));
@@ -1389,10 +1376,30 @@ mod tests {
 
     #[test]
     fn a_new_clock_style_is_a_new_picture() {
-        let at = Some((1, 2, 3));
+        let at = Some(Minute { epoch: 123, local: LocalTime { hour: 2, minute: 3, second: None, weekday: 0, day: 1, month: 0 } });
         let digits = drawn(Kind::Clock { night: false, style: ClockStyle::Digits }, &Facts::default(), at, &Overlay::NONE);
         let analog = drawn(Kind::Clock { night: false, style: ClockStyle::Analog }, &Facts::default(), at, &Overlay::NONE);
         assert!(digits != analog);
+    }
+
+    #[test]
+    fn repeated_local_minutes_and_calendar_changes_replace_the_cached_face() {
+        let local = LocalTime { hour: 2, minute: 5, second: None, weekday: 6, day: 25, month: 9 };
+        let first = Minute { epoch: 1000, local };
+        let repeated = Minute { epoch: first.epoch + 60, local };
+        let month = Minute { local: LocalTime { month: 10, ..local }, ..first };
+        let weekday = Minute { local: LocalTime { weekday: 2, ..local }, ..first };
+        let midnight = Minute { epoch: 1001, local: LocalTime { hour: 0, minute: 0, day: 26, weekday: 0, ..local } };
+        let before = Minute { local: LocalTime { hour: 23, minute: 59, ..local }, ..first };
+        for style in ClockStyle::ALL {
+            for night in [false, true] {
+                let frame = |minute| drawn(Kind::Clock { night, style }, &Facts::default(), Some(minute), &Overlay::NONE);
+                assert!(frame(first) != frame(repeated));
+                assert!(frame(first) != frame(month));
+                assert!(frame(first) != frame(weekday));
+                assert!(frame(before) != frame(midnight));
+            }
+        }
     }
 
     #[test]

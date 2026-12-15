@@ -4,6 +4,7 @@ mod centre;
 mod clock;
 mod control;
 mod control_view;
+mod damage;
 mod facts;
 #[cfg(any(target_os = "linux", test))]
 mod fade;
@@ -384,6 +385,37 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
         ),
     ];
     fixtures.extend(analog_fixtures(&facts));
+    let clock = |name, style, night, hour, minute, second| {
+        let time = Some(LocalTime { hour, minute, second: Some(second), weekday: 2, day: 30, month: 11 });
+        (name, Kind::Clock { night, style }, facts.clone(), time)
+    };
+    fixtures.extend([
+        clock("screensaver-beam", ClockStyle::Beam, false, 10, 8, 22),
+        clock("screensaver-beam-night", ClockStyle::Beam, true, 10, 8, 22),
+        clock("screensaver-beam-midnight", ClockStyle::Beam, false, 0, 0, 0),
+        clock("screensaver-beam-overlap", ClockStyle::Beam, false, 3, 16, 8),
+        clock("screensaver-split", ClockStyle::Split, false, 20, 48, 36),
+        clock("screensaver-split-night", ClockStyle::Split, true, 20, 48, 36),
+        clock("screensaver-split-narrow", ClockStyle::Split, false, 11, 11, 0),
+        clock("screensaver-split-midnight", ClockStyle::Split, false, 0, 0, 0),
+        clock("screensaver-split-morning", ClockStyle::Split, false, 7, 5, 0),
+        clock("screensaver-trace", ClockStyle::Trace, false, 18, 42, 37),
+        clock("screensaver-trace-night", ClockStyle::Trace, true, 18, 42, 37),
+        clock("screensaver-trace-narrow", ClockStyle::Trace, false, 11, 11, 15),
+        clock("screensaver-trace-wide", ClockStyle::Trace, false, 20, 48, 45),
+        clock("screensaver-trace-before-midnight", ClockStyle::Trace, false, 23, 59, 59),
+        (
+            "screensaver-trace-midnight",
+            Kind::Clock { night: false, style: ClockStyle::Trace },
+            facts.clone(),
+            Some(LocalTime { hour: 0, minute: 0, second: Some(0), weekday: 3, day: 31, month: 11 }),
+        ),
+        clock("screensaver-ripple", ClockStyle::Ripple, false, 6, 21, 56),
+        clock("screensaver-ripple-night", ClockStyle::Ripple, true, 6, 21, 56),
+        clock("screensaver-ripple-overlap", ClockStyle::Ripple, false, 3, 16, 15),
+        clock("screensaver-ripple-noon", ClockStyle::Ripple, false, 12, 0, 0),
+        clock("screensaver-ripple-midnight", ClockStyle::Ripple, true, 0, 0, 0),
+    ]);
     fixtures
 }
 
@@ -439,6 +471,25 @@ fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
                 problems.extend(shortened.into_iter().map(|text| at(text, "shortened")));
             }
         }
+        for style in [ClockStyle::Beam, ClockStyle::Split, ClockStyle::Trace, ClockStyle::Ripple] {
+            let time = Some(LocalTime { hour: 10, minute: 8, second: Some(8), weekday: 2, day: 30, month: 11 });
+            let kind = Kind::Clock { night: false, style };
+            let overlay = Overlay { badge: Some(voice::Badge { id: None }), ..Overlay::NONE };
+            let view = View { kind, facts: &sample(), strings: language.strings(), time, overlay: &overlay };
+            save(&draw(&fonts, &view).0, &directory.join(format!("screensaver-{}-badge.png", style.key())))?;
+        }
+        for style in [ClockStyle::Split, ClockStyle::Trace] {
+            for (hour, minute, night) in [(0, 0, false), (11, 11, false), (12, 0, true), (20, 48, false)] {
+                let time = Some(LocalTime { hour, minute, second: Some(37), weekday: 2, day: 30, month: 11 });
+                let kind = Kind::Clock { night, style };
+                let view = View { kind, facts: &sample(), strings: language.strings(), time, overlay: &Overlay::NONE };
+                let mut canvas = Canvas::new(&fonts, screens::background());
+                clock::draw(&mut canvas, &view, style, night, true);
+                let name = format!("screensaver-{}-12h-{hour:02}{minute:02}", style.key());
+                save(&canvas.pixmap, &directory.join(format!("{name}.png")))?;
+                problems.extend(canvas.clipped.into_iter().map(|text| format!("{}/{name}: clipped: {text}", language.code())));
+            }
+        }
         save(&black(), &directory.join("display-off.png"))?;
         for (name, controls) in control_view::fixtures() {
             let sheet = control_view::draw(&fonts, language.strings(), &controls);
@@ -465,12 +516,12 @@ extern "C" {
     fn tzset();
 }
 
-fn local_time(zone: &str) -> Option<LocalTime> {
+fn local_time(zone: &str, seconds: u64) -> Option<LocalTime> {
+    let now = libc::time_t::try_from(seconds).ok()?;
     std::env::set_var("TZ", zone);
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe {
         tzset();
-        let now = libc::time(std::ptr::null_mut());
         if libc::localtime_r(&now, &mut tm).is_null() {
             return None;
         }
@@ -485,11 +536,10 @@ fn local_time(zone: &str) -> Option<LocalTime> {
     })
 }
 
-type Shown = (Screen, Surface, Facts, Option<(u32, u32, u32)>);
+type Shown = (Screen, Surface, Facts, Option<clock::Minute>);
 
 fn until_next_minute() -> Duration {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    Duration::from_secs(60) - Duration::from_millis((now.as_millis() % 60_000) as u64)
+    clock::WallTime::now().until_minute()
 }
 
 fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result<(), String> {
@@ -520,9 +570,10 @@ fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result
         };
         let situation = tracker.situation(current, Instant::now());
         let screen = screen::service_screen(&situation);
-        let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(local_time);
+        let wall = clock::WallTime::now();
+        let minute = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(|zone| wall.local(zone));
+        let time = minute.map(|m| m.local);
         let surface = surface(screen, &situation, time, current.dark_room, current.clock_style);
-        let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
         if shown.as_ref().is_some_and(|(screen_shown, surface_shown, facts_shown, minute_shown)| {
             *screen_shown == screen && *surface_shown == surface && facts_shown == current && *minute_shown == minute
         }) {
@@ -533,6 +584,12 @@ fn follow(fonts: &Path, socket: &Path, png: &Path, language: Language) -> Result
         }
         match surface {
             Surface::Frame(kind) => {
+                let time = match kind {
+                    Kind::Clock { style: ClockStyle::Beam | ClockStyle::Trace | ClockStyle::Ripple, night: false } => {
+                        time.map(|t| LocalTime { second: Some(wall.second() as u32), ..t })
+                    }
+                    _ => time,
+                };
                 let view = View { kind, facts: current, strings: current.language(language).strings(), time, overlay: &Overlay::NONE };
                 save(&draw(&fonts, &view).0, png)?;
             }

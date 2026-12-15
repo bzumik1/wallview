@@ -1837,7 +1837,7 @@ mod tests {
             .find(|select| select.key == CLOCK_STYLE)
             .unwrap();
         assert_eq!((style.object_id.as_str(), style.name.as_str()), ("clock_style", "Clock style"));
-        assert_eq!(style.options, ["Digits", "Analog"]);
+        assert_eq!(style.options, ["Digits", "Analog", "Beam", "Split", "Trace", "Ripple"]);
         assert_eq!(style.entity_category, EntityCategory::Config as i32);
         let keys = [SCREENSAVER, CLOCK_STYLE, SCREENSAVER_DELAY, WAKE_ON_PRESENCE, SCREEN];
         let others = [DISPLAY, MICROPHONE_MUTE, FOLLOW_UP, PRESENCE_SENSITIVITY, VOICE_ASSISTANT, 55, 56];

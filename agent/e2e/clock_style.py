@@ -117,7 +117,7 @@ async def session(key):
 async def without_a_key(ui):
     api, home_assistant = await session(ZERO)
     select = home_assistant.entities["clock_style"]
-    check("the Clock style select offers Digits and Analog", list(select.options) == ["Digits", "Analog"], select.options)
+    check("the Clock style select offers every face", list(select.options) == ["Digits", "Analog", "Beam", "Split", "Trace", "Ripple"], select.options)
     check("the Clock style select is a configuration entity", select.entity_category == EntityCategory.CONFIG, select.entity_category)
     check("the Clock style select is named Clock style", select.name == "Clock style", select.name)
     check("a new panel shows the digits", home_assistant.value("clock_style") == "Digits", home_assistant.value("clock_style"))
@@ -142,6 +142,10 @@ async def without_a_key(ui):
 
 async def chosen(home_assistant, ui):
     screensaver = home_assistant.value("screensaver")
+    for choice in home_assistant.entities["clock_style"].options[2:]:
+        home_assistant.choose("clock_style", choice)
+        await until(f"{choice} is shown and stored", lambda: home_assistant.value("clock_style") == choice and stored().get("style") == choice.lower())
+        check(f"the UI socket follows {choice}", ui.style_is(choice.lower()), ui.style())
     home_assistant.choose("clock_style", "Analog")
     await until("choosing Analog is shown by Home Assistant", lambda: home_assistant.value("clock_style") == "Analog", detail=lambda: home_assistant.value("clock_style"))
     check("the UI socket follows at once", ui.style_is("analog"), ui.style())

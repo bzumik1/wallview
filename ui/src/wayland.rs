@@ -11,6 +11,7 @@ use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_prese
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use crate::damage::Damage;
 use crate::fade;
 use crate::gesture;
 use crate::sheetmath;
@@ -207,7 +208,7 @@ pub struct Presenter {
     _solid_memory: Memory,
     window: Option<Window>,
     serial: u64,
-    damage: Option<(i32, i32, i32, i32)>,
+    damage: Option<Damage>,
     last: Option<Content>,
     pub globals: Vec<String>,
 }
@@ -499,14 +500,14 @@ impl Presenter {
         Ok(true)
     }
 
-    pub fn present_part(&mut self, fill: impl FnOnce(usize, &mut [u8]) -> (i32, i32, i32, i32), opaque: bool) -> Result<bool, String> {
+    pub fn present_part<D: Into<Damage>>(&mut self, fill: impl FnOnce(usize, &mut [u8]) -> D, opaque: bool) -> Result<bool, String> {
         if !self.mapped() {
             return Ok(false);
         }
         let Some(index) = self.state.busy.iter().position(|busy| !busy) else {
             return Ok(false);
         };
-        self.damage = Some(fill(index, self.memory.buffer(index)));
+        self.damage = Some(fill(index, self.memory.buffer(index)).into());
         self.state.busy[index] = true;
         self.last = Some(Content::Buffer(index));
         let buffer = self.buffers[index].clone();
@@ -553,8 +554,14 @@ impl Presenter {
         }
         let surface = &window.surface;
         surface.attach(Some(buffer), 0, 0);
-        let (x, y, width, height) = self.damage.take().unwrap_or(if solid { (0, 0, 1, 1) } else { (0, 0, WIDTH, HEIGHT) });
-        surface.damage_buffer(x, y, width, height);
+        if let Some(damage) = self.damage.take() {
+            for area in damage.areas() {
+                surface.damage_buffer(area.left as i32, area.top as i32, area.width() as i32, area.height() as i32);
+            }
+        } else {
+            let (width, height) = if solid { (1, 1) } else { (WIDTH, HEIGHT) };
+            surface.damage_buffer(0, 0, width, height);
+        }
         let region = self.compositor.create_region(&self.handle, ());
         if opaque {
             let (width, height) = self.surface_size();

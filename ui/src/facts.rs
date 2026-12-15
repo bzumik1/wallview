@@ -623,6 +623,10 @@ mod tests {
     fn reads_the_clock_style_and_falls_back_to_the_digits() {
         let with = |display: &str| Facts::parse(&STATE.replace(r#""display":{"on":true}"#, display)).unwrap();
         assert_eq!(Facts::parse(STATE).unwrap().clock_style, ClockStyle::Digits);
+        for style in ClockStyle::ALL {
+            let display = format!(r#""display":{{"on":true,"clock_style":"{}"}}"#, style.key());
+            assert_eq!(with(&display).clock_style, style);
+        }
         assert_eq!(with(r#""display":{"on":true,"clock_style":"analog"}"#).clock_style, ClockStyle::Analog);
         assert_eq!(with(r#""display":{"on":true,"clock_style":"digits"}"#).clock_style, ClockStyle::Digits);
         assert_eq!(with(r#""display":{"on":true,"clock_style":"roman"}"#).clock_style, ClockStyle::Digits);
