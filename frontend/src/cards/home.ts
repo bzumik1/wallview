@@ -5,6 +5,7 @@ import { domainOf, type HassEntity, type HomeAssistant } from "../hass";
 import { lights, lightsOn, t } from "../i18n";
 import { icon, type IconName } from "../icons";
 import { entityName } from "../names";
+import { type HoldClaim, HoldController } from "../press";
 import type { CardConfig } from "../strategy";
 import { disabledOpacity, tokens } from "../tokens";
 import { FormatCache } from "../updates";
@@ -173,7 +174,11 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   private done = new Map<string, number>();
   private failedScene = new Map<string, number>();
   private hint = new Map<string, number>();
-  private holding?: { id: string; pointer: number; x: number; y: number; timer: number };
+  private hold = new HoldController(this, {
+    claim: (target) => this.holdClaim(target.dataset.hold),
+    done: (_target, claim) => this.runScene(claim.action),
+    released: (claim) => this.flash(this.hint, claim.action, HINT_MS),
+  });
   private optimistic?: { add: string[]; remove: Set<string> };
   private modePending?: { option: string; timer: number };
   private modeFailed?: { option: string; until: number };
@@ -209,20 +214,14 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   connectedCallback(): void {
     super.connectedCallback();
     if (!this.managed) this.setActive(true);
-    this.addEventListener("pointerdown", this.holdStart);
-    this.addEventListener("pointermove", this.holdMove);
-    this.addEventListener("pointerup", this.holdEnd);
-    this.addEventListener("pointercancel", this.holdEnd);
+    this.hold.attach();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.setActive(false);
     window.clearTimeout(this.undoTimer);
-    this.removeEventListener("pointerdown", this.holdStart);
-    this.removeEventListener("pointermove", this.holdMove);
-    this.removeEventListener("pointerup", this.holdEnd);
-    this.removeEventListener("pointercancel", this.holdEnd);
+    this.hold.detach();
   }
 
   setActive(active: boolean): void {
@@ -230,7 +229,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
     super.setActive(active);
     window.clearInterval(this.aggregateTimer);
     window.clearTimeout(this.clockTimer);
-    if (!active) return;
+    if (!active) return this.hold.cancel();
     this.lastStates = undefined;
     this.aggregate();
     this.aggregateTimer = window.setInterval(() => this.aggregate(), AGGREGATE_MS);
@@ -294,38 +293,13 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
     return super.hass;
   }
 
-  private holdStart = (event: PointerEvent): void => {
-    const target = event.composedPath().find((n) => n instanceof HTMLElement && n.dataset.hold) as HTMLElement | undefined;
-    if (!target || !event.isPrimary || this.disconnected) return;
-    const id = target.dataset.hold!;
-    const timer = window.setTimeout(() => {
-      if (this.holding?.id !== id) return;
-      this.holding = undefined;
-      target.removeAttribute("data-holding");
-      this.runScene(id);
-    }, HOLD_MS);
-    this.holding = { id, pointer: event.pointerId, x: event.clientX, y: event.clientY, timer };
-    target.toggleAttribute("data-holding", true);
-  };
-
-  private holdMove = (event: PointerEvent): void => {
-    if (this.holding && event.pointerId === this.holding.pointer && Math.hypot(event.clientX - this.holding.x, event.clientY - this.holding.y) > 10) this.holdCancel();
-  };
-
-  private holdEnd = (event: PointerEvent): void => {
-    const id = this.holding?.id;
-    this.holdCancel();
-    if (id && event.type === "pointerup") this.flash(this.hint, id, HINT_MS);
-  };
+  private holdClaim(id: string | undefined): HoldClaim | undefined {
+    if (!id || this.disconnected || this.running.has(id) || !(this.config.hold_scenes ?? []).includes(id)) return undefined;
+    if (!this.hass?.states[id] || this.hass.states[id].state === "unavailable") return undefined;
+    return { key: `${id}|${this.hass.states[id].state}`, action: id, ms: HOLD_MS };
+  }
 
   protected onLongPress(): void {}
-
-  private holdCancel(): void {
-    if (!this.holding) return;
-    window.clearTimeout(this.holding.timer);
-    this.renderRoot.querySelector("[data-holding]")?.removeAttribute("data-holding");
-    this.holding = undefined;
-  }
 
   protected settled(): void {
     this.optimistic = undefined;
@@ -517,6 +491,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   }
 
   protected updated(): void {
+    this.hold.verify();
     const clock = this.renderRoot.querySelector<HTMLElement>(".clock");
     if (!clock?.querySelector("small") || !clock.clientWidth || this.periodFit?.key === this.clockKey) return;
     const tight = clock.scrollWidth > clock.clientWidth;

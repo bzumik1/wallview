@@ -2,6 +2,7 @@ import { html, render } from "lit";
 import type { WallViewCard } from "./cards/base";
 import { hasDetails } from "./cards/tile";
 import { loadDetails } from "./lazy";
+import { GESTURE_RESET } from "./press";
 import { formatTime, numberFormat, useHomeTimeZone } from "./fmt";
 import { domainOf, type HomeAssistant, type PanelInfo } from "./hass";
 import { t } from "./i18n";
@@ -280,6 +281,7 @@ export class WallViewPanel extends HTMLElement {
       if (this.wanted) this.tryWanted();
       return;
     }
+    this.display?.receive(this._hass);
     this.connection(this._hass.connected);
     const urlPath = this.dashboardPath();
     if (urlPath && !this.unsubscribe) this.subscribe(urlPath).catch(() => undefined);
@@ -751,6 +753,7 @@ export class WallViewPanel extends HTMLElement {
     entry.wrap.style.display = "";
     entry.wrap.style.visibility = "";
     entry.wrap.classList.add("open");
+    window.dispatchEvent(new Event(GESTURE_RESET));
     entry.element.setActive(!this.displayOff);
     if (first) for (const card of this.latestCards) card.paused = true;
     this.touched();
@@ -926,6 +929,8 @@ export class WallViewPanel extends HTMLElement {
         const off = h.states[id]?.state === "off";
         if (off === this.displayOff) return;
         this.displayOff = off;
+        this.toggleAttribute("data-display-off", off);
+        window.dispatchEvent(new Event(GESTURE_RESET));
         this.stack.at(-1)?.element.setActive(!off);
         if (off) for (const card of this.latestCards) card.paused = true;
         else {
@@ -970,6 +975,7 @@ export class WallViewPanel extends HTMLElement {
       this.handOut(this.deferredFrom, hass);
       this.deferredFrom = undefined;
     }
+    window.dispatchEvent(new Event(GESTURE_RESET));
     this.pages.forEach((page, i) => {
       for (const card of page.cards) {
         card.setActive(i === index || (page.home && Math.abs(i - index) === 1));
@@ -986,7 +992,12 @@ export class WallViewPanel extends HTMLElement {
   }
 
   private updatePageVisibility(page: Page): void {
-    for (const s of page.slots) if (s.visibility) s.slot.hidden = !visible(this._hass!, s.visibility);
+    for (const s of page.slots) if (s.visibility) this.showSlot(s.slot, visible(this._hass!, s.visibility));
+  }
+
+  private showSlot(slot: HTMLElement, shown: boolean): void {
+    if (!shown && !slot.hidden) window.dispatchEvent(new CustomEvent(GESTURE_RESET, { detail: slot }));
+    slot.hidden = !shown;
   }
 
   private updateVisibility(previous: HomeAssistant | undefined, timedOnly: boolean): void {
@@ -995,7 +1006,7 @@ export class WallViewPanel extends HTMLElement {
       for (const s of page.slots) {
         if (!s.visibility || !s.deps) continue;
         const changed = timedOnly ? s.deps.timed : !previous || s.deps.entities.some((id) => previous.states[id] !== hass.states[id]);
-        if (changed) s.slot.hidden = !visible(hass, s.visibility);
+        if (changed) this.showSlot(s.slot, visible(hass, s.visibility));
       }
   }
 

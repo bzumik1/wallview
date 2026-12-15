@@ -31,7 +31,7 @@ export class WallViewLockDetail extends WallViewDetail {
     const reached = action === "lock" ? ["locking", "locked"] : ["unlocking", "unlocked", "opening", "open"];
     this.action = action;
     this.expect.set("hold", (h) => reached.includes(h.states[id]?.state ?? ""));
-    this.hass.callService("lock", action, {}, { entity_id: id }).catch(() => this.expect.fail("hold"));
+    this.hass.callService("lock", action, {}, { entity_id: id }).catch(this.expect.catcher("hold"));
   }
 
   protected resetState(): void {

@@ -62,7 +62,7 @@ export class WallViewCoverDetail extends WallViewDetail {
   private call(service: string, data: Record<string, unknown> = {}, key?: string): void {
     const s = this.stateObj;
     if (!s || !this.hass || this.disconnected) return;
-    this.hass.callService("cover", service, data, { entity_id: s.entity_id }).catch(() => key && this.expect.fail(key));
+    this.hass.callService("cover", service, data, { entity_id: s.entity_id }).catch(key ? this.expect.catcher(key) : () => undefined);
   }
 
   private move(direction: Direction, key: string): void {
@@ -199,6 +199,7 @@ export class WallViewCoverDetail extends WallViewDetail {
   }
 
   updated(): void {
+    super.updated();
     this.paint();
   }
 

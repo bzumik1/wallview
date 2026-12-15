@@ -213,6 +213,7 @@ export class WallViewMediaDetail extends WallViewDetail {
   }
 
   updated(): void {
+    super.updated();
     this.paintVolume();
     this.paintProgress();
   }

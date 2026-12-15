@@ -85,7 +85,7 @@ export class WallViewClimateDetail extends WallViewDetail {
       this.pendingMode = mode;
       this.showModes = false;
       this.expect.set("mode", (h) => h.states[id]?.state === mode);
-      hass.callService("climate", "set_hvac_mode", { hvac_mode: mode }, { entity_id: id }).catch(() => this.expect.fail("mode"));
+      hass.callService("climate", "set_hvac_mode", { hvac_mode: mode }, { entity_id: id }).catch(this.expect.catcher("mode"));
     }
   }
 
@@ -102,7 +102,7 @@ export class WallViewClimateDetail extends WallViewDetail {
     const id = s.entity_id;
     const { step } = this.limits(s);
     this.expect.set("target", (h) => sameTarget(h.states[id]?.attributes.temperature, target, step));
-    this.hass.callService("climate", "set_temperature", { temperature: target }, { entity_id: id }).catch(() => this.expect.fail("target"));
+    this.hass.callService("climate", "set_temperature", { temperature: target }, { entity_id: id }).catch(this.expect.catcher("target"));
   }
 
   protected flushPending(): void {
