@@ -9,7 +9,7 @@ Status values:
 - **merged**: with a link or commit.
 - **not for upstream**: with the reason.
 
-Only the Home Assistant intents bug report has been sent upstream, as far as the repository records. Whether newer upstream versions already contain an equivalent change has not been checked for any entry (unknown). Sending anything upstream needs Jakub.
+Only the Home Assistant intents bug report and the Assist waiting phrases (closed, see [below](#home-assistant-waiting-phrases-how-to-try-again)) have been sent upstream, as far as the repository records. Whether newer upstream versions already contain an equivalent change has not been checked for any entry (unknown). Sending anything upstream needs Jakub.
 
 ## Closest to submittable
 
@@ -145,12 +145,44 @@ Debian packages in the Chromium tree (`tools/build-chromium-root.sh`) are assemb
 | Linux `rtw88_8723ds` | Once, a `kexec`ed kernel had no Wi-Fi: `failed to dump efuse logical map`. Worked around in the initramfs with an SDIO power cycle ([test log](test-log.md)). | not sent | root cause unknown; reproducer; check a current kernel |
 | Home Assistant ESPHome integration (2026.11.3) | `media_player.py` maps only the media player states idle, playing and paused; a device that reports `MediaPlayerState.ANNOUNCING` (4, in the ESPHome API) raises `KeyError` in the state update (seen on the panel 2026-12-05, #41). Worked around in our agent since PR #154: announcements are reported as `playing`. | not sent | check current Home Assistant; whether the API state should be mapped or never sent |
 | Home Assistant intents (`cs`, Home Assistant 2026.11.3, unchanged in 2026.12.0) | `HassBroadcast` sentence `<oznam> [<vsude>] [že] {message}` with `oznam: (oznam\|řekni)` matches any sentence that starts with „řekni“: „řekni mi kdy přijde úterní dodávka“ became a broadcast of „mi kdy přijde úterní dodávka“ (checked with the `conversation/agent/homeassistant/debug` WebSocket command). With "Prefer handling commands locally" on, such questions never reach the LLM agent; Home Assistant answers „Hotovo“ and broadcasts the text to the other satellites. | sent: [OHF-Voice/intents#4420](https://github.com/OHF-Voice/intents/issues/4420) | upstream fix |
-| Home Assistant Assist pipeline | When a command falls through to an LLM conversation agent, a satellite stays silent until the answer: no short spoken acknowledgement ("Moment.") from Home Assistant, which knows the hand-off and has the pipeline's TTS. WallView does it on the panel instead (thinking sound #371, filler words synthesized by the integration through the pipeline TTS and played by the agent, #367, #372, #373). Proposal: the pipeline streams a cached, universal filler phrase in the pipeline's own voice when the agent is slow, then the answer in the same stream. An open feature request asks for the same: [home-assistant discussion #5137](https://github.com/orgs/home-assistant/discussions/5137) (2026-10-11); no other request found on 2026-12-13. | not sent | panel measurements of #372/#373; a comment on #5137 with them |
+| Home Assistant Assist pipeline | When a command falls through to an LLM conversation agent, a satellite stays silent until the answer: no short spoken acknowledgement ("Moment.") from Home Assistant, which knows the hand-off and has the pipeline's TTS. WallView does it on the panel instead (thinking sound #371, filler words synthesized by the integration through the pipeline TTS and played by the agent, #367, #372, #373). Proposal: the pipeline streams a cached, universal filler phrase in the pipeline's own voice when the agent is slow, then the answer in the same stream. An open feature request asks for the same: [home-assistant discussion #5137](https://github.com/orgs/home-assistant/discussions/5137) (2026-10-11); no other request found on 2026-12-13. | sent 2026-12-15, closed unmerged the same day: [core#198398](https://github.com/home-assistant/core/pull/198398) | [how to try again](#home-assistant-waiting-phrases-how-to-try-again) |
 | Linux `stk3310` | Chip id `0x5f` is unknown to the driver (register map works); the default gain and integration time read 0 indoors. Its light integration times are about 25.7 ms × 2ⁿ with n capped at 6, not the driver's table (the 0.189440 s entry integrates 1.64 s), and proximity refreshes once per light integration ([sensor timing](home-assistant.md#sensor-timing), 2026-12-12). | not sent | patch for the id and its own time table; part identification |
 | Cog | The DRM `modeset` renderer crashed (SIGSEGV) loading Home Assistant on 2026-11-26; we use `gles`. | not sent | backtrace, version, check a current release; cause unknown |
 | Home Assistant frontend | The loading spinner animates an SVG stroke dash forever, costing a frame's layout (#10). We fix the engine instead (WebKit `0008`). | not sent | whether the frontend should change is not decided |
 | Linux `dw-mipi-dsi` | No interrupt handler, so link errors are never reported ([display refresh](display-refresh.md)). A gap, not a confirmed bug. | not sent | patch |
 | Linux and TF-A, PX30 DRAM frequency scaling | Neither has it ([DRAM at 666 MHz](dram-666-open.md)). A missing feature. | not sent | open implementation; a 666 MHz table for the U-Boot TPL is `0012` (U-Boot table above) |
+
+## Home Assistant waiting phrases: how to try again
+
+What we proposed: a pipeline setting `waiting_phrases`. When an LLM agent has not started to answer within one second, the pipeline speaks a short phrase as the first text of the streamed answer. The panel does not depend on it, it has its own filler words.
+
+A Home Assistant maintainer closed [core#198398](https://github.com/home-assistant/core/pull/198398) on 2026-12-15: pipelines move into the Voice Support application, the pipeline integration should not get more complicated, and "when voice support supports pipelines, this can be considered there". The reason was direction, not the code; all checks passed. It is an opening, not a promise. No date is known. Our question where to follow the plans is [in the same PR](https://github.com/home-assistant/core/pull/198398#issuecomment-7740197300).
+
+**Do not reopen or extend the core PR.** The way in is the app:
+
+1. Wait until Voice Support runs whole pipelines. On 2026-12-15 (version 0.3.1) it only verifies wake words and finds the start and end of a command. Source: [OHF-Voice/app-voice-support](https://github.com/OHF-Voice/app-voice-support) (Python, Apache-2.0); watch its `voice_support/CHANGELOG.md` and `PROTOCOL.md`. The Home Assistant side is the `voice_support` integration in core.
+2. Get a clear yes first: ask in an issue there, or where the maintainers point us, with the user problem, the behaviour below and a link to [feature request #5137](https://github.com/orgs/home-assistant/discussions/5137). No code before that.
+3. Write it new for the app. Reusable are the behaviour, the test cases and the texts, probably not the core code.
+4. Open a draft PR from a fork with the repository's template, one change per PR, and the frontend and documentation parts linked. Jakub reads and understands every change, confirms the checkboxes and answers maintainers in his own words ([AI policy](https://developers.home-assistant.io/docs/ai_policy)).
+
+Behaviour that reviews and tests settled:
+
+- The agent keeps working while the phrase is spoken. The phrase comes first, the answer follows in the same audio stream, and the phrase is not in the chat log.
+- No phrase for commands the built-in agent handles, for agents that answer within a second, or for a text-to-speech engine without streaming input.
+- Whitespace is not the start of an answer, also before a tool call.
+- An error after a phrase or after a partial answer is spoken once.
+- When the phrase cannot start, the run behaves as if there were no phrase.
+- Open: Google Chirp 3 HD voices end a call after 5 seconds without text, so a later answer is lost. A separate fix for the `google_cloud` integration exists on a local branch only (`google-cloud-tts-stream-limits`) and never ran against the real service.
+
+Where the work is:
+
+| Part | Place |
+|---|---|
+| Core code and tests | branch `assist-pipeline-waiting-phrases` in the fork `bzumik1/core` (a7eaccd3) |
+| Frontend field | [frontend#56946](https://github.com/home-assistant/frontend/pull/56946) (draft), branch `voice-assistant-waiting-phrases` |
+| User documentation | [home-assistant.io#51962](https://github.com/home-assistant/home-assistant.io/pull/51962) (draft) |
+| Developer documentation | [contributors.home-assistant.io#326](https://github.com/home-assistant/contributors.home-assistant.io/pull/326) (draft) |
+| Design, review decisions, test kit | `~/ha-upstream/notes` and `~/ha-upstream/test-kit` on Jakub's Mac only |
 
 ## Not upstream projects
 
