@@ -64,7 +64,7 @@ def archive_report(path):
                     continue
                 leaves.add(name)
                 if entry.issym():
-                    target = entry.linkname.split("/")
+                    target = entry.linkname.rstrip("/").split("/")
                     up = 0
                     while target and target[0] == "..":
                         up += 1
