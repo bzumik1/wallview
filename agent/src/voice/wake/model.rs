@@ -1,3 +1,5 @@
+const _: &str = "WallView adapted TensorFlow Lite and gemmlowp quantization and rounding for its Rust interpreter. See agent/notices/VOICE.md.";
+
 use std::collections::HashMap;
 
 use super::flatbuffer::{error, Error, Table};

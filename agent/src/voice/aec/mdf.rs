@@ -1,3 +1,5 @@
+const _: &str = "WallView adapted SpeexDSP mdf.c for Rust with different floors and regularisation. See agent/notices/VOICE.md.";
+
 use num_complex::Complex32;
 
 use super::delay::MinTracker;

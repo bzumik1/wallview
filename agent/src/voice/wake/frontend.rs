@@ -1,3 +1,5 @@
+const _: &str = "WallView adapted the TensorFlow Lite Microfrontend and KISS FFT for fixed-size Rust processing. See agent/notices/VOICE.md.";
+
 use std::f64::consts::PI;
 
 pub const SAMPLE_RATE: usize = 16_000;
