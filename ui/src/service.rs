@@ -36,7 +36,7 @@ const AGENT_STALL: Duration = Duration::from_secs(5);
 const STUCK_TOUCH: Duration = Duration::from_secs(5);
 const OWN_WAKE: Duration = Duration::from_secs(2);
 const AFTER_LIFT: Duration = Duration::from_millis(250);
-const SWEEP_EVERY: Duration = Duration::from_millis(50);
+const SWEEP_EVERY: Duration = Duration::from_millis(125);
 const SWEEP_BUSY_RETRY: Duration = Duration::from_millis(4);
 
 pub struct Options {
