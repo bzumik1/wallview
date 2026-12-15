@@ -119,6 +119,7 @@ During development, images are also tried in RAM with `tools/kexec-panel.sh`, an
 | Path | Content |
 |---|---|
 | `kernel/` | device tree (`dts/`), configuration fragments (`config/`), patches against Linux 6.18 (`patches/`), boot logo |
+| `bootloader/u-boot/` | NSPanel Pro 86 defconfig, configuration fragments, device tree include, board and SoC patches and optional kexec trial patches ([licences](#u-boot-source-licences)) |
 | `initramfs/` | `init` (loader, A/B boot, rescue system), `ab.sh`, `wallview-boot`, the state tool and guard (`state/`), the boot splash (`splash/`) |
 | `buildroot/` | `BR2_EXTERNAL` tree: defconfigs, init scripts and overlay, `post-build.sh`, RAUC configuration and keyrings, package patches (`patches/`, cage and WebKit), the WebKit browser and touch helpers |
 | `agent/` | `wallview-agent`, the Chromium supervisor `wallview-kiosk` and the echo canceller test tool `aec-replay` (Rust) |
@@ -128,6 +129,14 @@ During development, images are also tried in RAM with `tools/kexec-panel.sh`, an
 | `blueprints/` | Home Assistant blueprints |
 | `radio-firmware/` | build manifests of the EFR32MG21 radio images |
 | `tools/` | image, bundle and release scripts, panel access scripts, VM and CI tests, touch firmware tools (`touchfw/`), measurement tools |
-| `tests/` | tests of the integration (pytest) and of the shell services |
+| `tests/` | integration and shell service tests, UI tests including the [Cage input patch](../tests/ui/cage-test-input.patch) applied only to the [test compositor](../.github/workflows/cage.yml) |
 | `reference/vendor/` | the decompiled vendor device tree |
 | `.github/workflows/` | CI: builds (boot image, root file system, bundle, Chromium tree, radio firmware) and tests |
+
+### U-Boot source licences
+
+The [bootloader script](../tools/build-bootloader.sh) pins [U-Boot v2026.10](https://github.com/u-boot/u-boot/blob/v2026.10/Licenses/README). Its licence guide specifies GPL version 2 and allows later versions for much of the tree. Check each file touched by the [regular patches](../bootloader/u-boot/patches/) and [trial patches](../bootloader/u-boot/trial-patches/) against that revision.
+
+- The [device tree include](../bootloader/u-boot/dts/px30-itead-nspanel-pro-u-boot.dtsi), the marked board sources, headers and Makefile in patches 0001, 0003, 0004, 0013 and 0014, and [trial patch 0101’s `wv_progress.h`](../bootloader/u-boot/trial-patches/0101-kexec-trial-progress-codes.patch) carry `GPL-2.0+` (GPL-2.0-or-later).
+- The same trial patch changes [`px30.c`](https://github.com/u-boot/u-boot/blob/v2026.10/arch/arm/mach-rockchip/px30/px30.c), marked `GPL-2.0` (GPL-2.0-only), as are the Rockchip RAM drivers `sdram_px30.c` and `sdram_pctl_px30.c`. Trial patch 0102 also changes [`cmd/read.c`](https://github.com/u-boot/u-boot/blob/v2026.10/cmd/read.c), whose Chromium OS notice offers BSD-style terms or GPL version 2.
+- Some files have no individual SPDX identifier, including the board environment and the two DRAM parameter includes added by patch 0012. Their individual terms still need confirmation. See the [repository licence map](../README.md#licence) for the distinction between source files and assembled images.

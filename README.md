@@ -79,14 +79,17 @@ Backups, firmware dumps and build outputs are intentionally excluded (`.gitignor
 
 ## Licence
 
-MIT (`LICENSE`), with these exceptions:
+The [MIT licence](LICENSE) covers WallView’s original work unless otherwise marked. The following paths include material with separate terms or attribution.
 
 | Path | Licence |
 |---|---|
-| `kernel/patches/` | the licence of the kernel files they change or add (GPL-2.0 for the drivers) |
+| `kernel/patches/` | the licence of the kernel files they change or add (GPL-2.0-only for the added drivers) |
 | `kernel/dts/` | GPL-2.0-or-later OR MIT, as stated in the file header (the usual licence of Linux device trees) |
+| [`bootloader/u-boot/`](docs/architecture.md#u-boot-source-licences) | GPL-2.0-or-later for the device tree include and board files marked `GPL-2.0+`. The regular and trial patches span files with different terms. |
+| [`tests/ui/cage-test-input.patch`](tests/ui/cage-test-input.patch) | Test-only changes to Cage’s `cage.c` and `meson.build` ([Cage v0.2.1, MIT](https://github.com/cage-kiosk/cage/blob/v0.2.1/LICENSE)) and a new `test_input.c` |
 | `buildroot/patches/` | the licence of the upstream files they change (cage, WPE WebKit) |
 | `reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts` | GPL-2.0-or-later OR MIT: decompiled from the vendor firmware, matching Rockchip's device tree sources that ITEAD publishes; compiled into the boot images for the vendor U-Boot ([reference/vendor/README.md](reference/vendor/README.md)) |
+| `agent/src/voice/` | The [echo canceller](docs/aec.md) adapts SpeexDSP’s MDF algorithm. The [wake word frontend](docs/voice-assistant.md) ports TensorFlow Lite Micro’s audio microfrontend. Attribution notices for both adaptations are pending. |
 | `agent/proto/` | MIT, from aioesphomeapi, unchanged |
 | `buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2`, `custom_components/wallview/frontend/inter.woff2` | SIL Open Font License 1.1 (the Inter font), licence text in `Inter-LICENSE.txt` next to each |
 | `custom_components/wallview/frontend/*.js` | built from `frontend/`; the bundle includes Lit (BSD-3-Clause), whose notices it keeps |
@@ -94,4 +97,4 @@ MIT (`LICENSE`), with these exceptions:
 | `docs/img/board/uart-console-86.jpg` | [Contributor photo](docs/board-nspanel-pro-86.md#debug-console), used with permission. The project’s MIT licence does not cover this photo. |
 | `radio-firmware/` | the manifests are MIT; the images built from them are not ([radio-firmware/README.md](radio-firmware/README.md#licences)) |
 
-Images built from this repository contain third-party software under its own licences, among them the Linux kernel (GPL-2.0), the Buildroot packages, the Rust crates built into `wallview-agent` and `wallview-ui` and, in the A/B slot images, a Debian root with Chromium.
+The MIT licence does not cover an assembled WallView OS image as a whole. Each third-party component retains its own licence. Examples include the Linux kernel (GPL-2.0-only), the Buildroot packages, the Rust crates built into `wallview-agent` and `wallview-ui` and, in the A/B slot images, a Debian root with Chromium.
