@@ -112,6 +112,7 @@ pub const VOICE_FILLERS_PUT: u32 = 81;
 pub const VOICE_FILLERS_COMMIT: u32 = 82;
 pub const LANGUAGE: u32 = 83;
 pub const HOME_ASSISTANT_LANGUAGE: u32 = 84;
+pub const CLOCK_STYLE: u32 = 85;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -700,6 +701,18 @@ fn screensaver_entities() -> Vec<Encoded> {
             },
         ),
         encode(
+            message_type::LIST_ENTITIES_SELECT,
+            ListEntitiesSelectResponse {
+                object_id: "clock_style".into(),
+                key: CLOCK_STYLE,
+                name: "Clock style".into(),
+                icon: "mdi:clock-outline".into(),
+                options: screensaver::ClockStyle::ALL.iter().map(|style| style.label().to_string()).collect(),
+                entity_category: EntityCategory::Config as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
             message_type::LIST_ENTITIES_NUMBER,
             ListEntitiesNumberResponse {
                 object_id: "screensaver_delay".into(),
@@ -748,6 +761,10 @@ pub fn screensaver_states(device: &Device) -> Vec<Encoded> {
         encode(
             message_type::SELECT_STATE,
             SelectStateResponse { key: SCREENSAVER, state: settings.mode.label().into(), missing_state: false, ..Default::default() },
+        ),
+        encode(
+            message_type::SELECT_STATE,
+            SelectStateResponse { key: CLOCK_STYLE, state: settings.style.label().into(), missing_state: false, ..Default::default() },
         ),
         encode(
             message_type::NUMBER_STATE,
@@ -1497,6 +1514,11 @@ pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
         change_screensaver(device, keyed, mode.map(Change::Mode));
         return;
     }
+    if command.key == CLOCK_STYLE {
+        let style = screensaver::ClockStyle::from_label(&command.state).ok_or("an unknown clock style option");
+        change_screensaver(device, keyed, style.map(Change::Style));
+        return;
+    }
     if command.key == RADIO_MODE {
         if let Some(mode) = Mode::from_label(&command.state) {
             device.radio.select(mode);
@@ -1808,7 +1830,16 @@ mod tests {
         assert_eq!((wake.object_id.as_str(), wake.name.as_str(), wake.entity_category), ("wake_on_presence", "Wake on presence", EntityCategory::Config as i32));
         let screen = entities.iter().find_map(|(kind, bytes)| (*kind == message_type::LIST_ENTITIES_TEXT_SENSOR).then(|| ListEntitiesTextSensorResponse::decode(bytes.as_slice()).unwrap())).unwrap();
         assert_eq!((screen.object_id.as_str(), screen.name.as_str(), screen.entity_category), ("screen", "Screen", EntityCategory::Diagnostic as i32));
-        let keys = [SCREENSAVER, SCREENSAVER_DELAY, WAKE_ON_PRESENCE, SCREEN];
+        let style = entities
+            .iter()
+            .filter(|(kind, _)| *kind == message_type::LIST_ENTITIES_SELECT)
+            .map(|(_, bytes)| ListEntitiesSelectResponse::decode(bytes.as_slice()).unwrap())
+            .find(|select| select.key == CLOCK_STYLE)
+            .unwrap();
+        assert_eq!((style.object_id.as_str(), style.name.as_str()), ("clock_style", "Clock style"));
+        assert_eq!(style.options, ["Digits", "Analog"]);
+        assert_eq!(style.entity_category, EntityCategory::Config as i32);
+        let keys = [SCREENSAVER, CLOCK_STYLE, SCREENSAVER_DELAY, WAKE_ON_PRESENCE, SCREEN];
         let others = [DISPLAY, MICROPHONE_MUTE, FOLLOW_UP, PRESENCE_SENSITIVITY, VOICE_ASSISTANT, 55, 56];
         assert!(keys.iter().all(|key| !others.contains(key)));
     }
@@ -1820,6 +1851,9 @@ mod tests {
         assert_eq!(screensaver_change(false, Ok(Change::WakeOnPresence(false))), Err("no API key is provisioned"));
         assert_eq!(screensaver_change(true, screensaver::delay_from(29.0).map(Change::Delay)), Err("a delay that is not 30 to 3600 s"));
         assert_eq!(screensaver_change(true, screensaver::delay_from(f32::NAN).map(Change::Delay)), Err("a delay that is not a number"));
+        assert_eq!(screensaver_change(false, Ok(Change::Style(screensaver::ClockStyle::Analog))), Err("no API key is provisioned"));
+        assert_eq!(screensaver::ClockStyle::from_label("Roman"), None);
+        assert_eq!(screensaver::ClockStyle::from_label("Analog").map(Change::Style), Some(Change::Style(screensaver::ClockStyle::Analog)));
         assert_eq!(screensaver::Mode::from_label("Photos"), None);
         assert_eq!(screensaver::Mode::from_label("Black").map(Change::Mode), Some(Change::Mode(screensaver::Mode::Black)));
     }

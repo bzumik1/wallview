@@ -8,13 +8,15 @@ use tiny_skia::PathBuilder;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Weight {
+    ExtraLight,
     Light,
     Regular,
     Medium,
     SemiBold,
 }
 
-const FILES: [(Weight, &str); 4] = [
+const FILES: [(Weight, &str); 5] = [
+    (Weight::ExtraLight, "Inter-ExtraLightDigits.ttf"),
     (Weight::Light, "Inter-Light.ttf"),
     (Weight::Regular, "Inter-Regular.ttf"),
     (Weight::Medium, "Inter-Medium.ttf"),
@@ -305,6 +307,23 @@ impl Fonts {
         (style.line_height - content) / 2.0 + ascender
     }
 
+    pub fn ink_box(&self, text: &str, style: &Style) -> Option<InkBox> {
+        let face = self.face(style.weight);
+        let scale = style.size / face.units_per_em() as f32;
+        let (glyphs, _) = self.shape(text, style);
+        glyphs
+            .iter()
+            .filter_map(|glyph| {
+                face.glyph_bounding_box(GlyphId(glyph.id)).map(|bounds| InkBox {
+                    left: glyph.x + bounds.x_min as f32 * scale,
+                    right: glyph.x + bounds.x_max as f32 * scale,
+                    top: glyph.y - bounds.y_max as f32 * scale,
+                    bottom: glyph.y - bounds.y_min as f32 * scale,
+                })
+            })
+            .reduce(InkBox::union)
+    }
+
     pub fn ink(&self, text: &str, style: &Style) -> Option<(f32, f32)> {
         let face = self.face(style.weight);
         let scale = style.size / face.units_per_em() as f32;
@@ -314,6 +333,33 @@ impl Fonts {
                 .map(|bounds| (glyph.x + bounds.x_min as f32 * scale, glyph.x + bounds.x_max as f32 * scale))
         };
         Some((glyphs.iter().find_map(edges)?.0, glyphs.iter().rev().find_map(edges)?.1))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct InkBox {
+    pub left: f32,
+    pub right: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl InkBox {
+    pub fn width(&self) -> f32 {
+        self.right - self.left
+    }
+
+    pub fn height(&self) -> f32 {
+        self.bottom - self.top
+    }
+
+    fn union(self, other: InkBox) -> InkBox {
+        InkBox {
+            left: self.left.min(other.left),
+            right: self.right.max(other.right),
+            top: self.top.min(other.top),
+            bottom: self.bottom.max(other.bottom),
+        }
     }
 }
 

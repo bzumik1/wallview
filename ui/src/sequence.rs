@@ -2,6 +2,8 @@ use std::path::Path;
 
 use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 
+use crate::analog::Sweeper;
+use crate::clock::ClockStyle;
 use crate::motion::Source;
 use crate::paint::{rgb, Canvas, SIZE};
 use crate::screens::{Kind, LocalTime, View};
@@ -253,10 +255,15 @@ fn dashboard(fonts: &Fonts) -> Vec<u8> {
 }
 
 fn clock_picture(fonts: &Fonts) -> Vec<u8> {
-    let time = Some(LocalTime { hour: 14, minute: 27, weekday: 0, day: 1, month: 11 });
+    let time = Some(LocalTime { hour: 14, minute: 27, second: None, weekday: 0, day: 1, month: 11 });
     let facts = crate::sample();
-    let view =
-        View { kind: Kind::Clock { night: false }, facts: &facts, strings: Language::ENGLISH.strings(), time, overlay: &Overlay::NONE };
+    let view = View {
+        kind: Kind::Clock { night: false, style: crate::clock::ClockStyle::Digits },
+        facts: &facts,
+        strings: Language::ENGLISH.strings(),
+        time,
+        overlay: &Overlay::NONE,
+    };
     let pixmap = crate::draw(fonts, &view).0;
     let mut bytes = vec![0; BUFFER_BYTES];
     for (target, source) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data().as_chunks::<4>().0) {
@@ -362,7 +369,51 @@ pub fn bench(fonts: &Path) -> Result<(), String> {
     }
     all.sort_unstable();
     report("every frame", &all);
+    analog_bench(&fonts);
     Ok(())
+}
+
+const SWEEP_FRAMES: usize = 1_200;
+const MINUTE_FRAMES: usize = 20;
+
+fn analog_bench(fonts: &Fonts) {
+    let time = LocalTime { hour: 10, minute: 9, second: None, weekday: 1, day: 15, month: 11 };
+    let facts = crate::sample();
+    let view = View {
+        kind: Kind::Clock { night: false, style: ClockStyle::Analog },
+        facts: &facts,
+        strings: Language::ENGLISH.strings(),
+        time: Some(time),
+        overlay: &Overlay::NONE,
+    };
+    let mut minute_times = Vec::new();
+    let mut base = None;
+    for _ in 0..MINUTE_FRAMES {
+        let started = thread_time();
+        let pixmap = crate::draw(fonts, &view).0;
+        minute_times.push(thread_time().saturating_sub(started));
+        base = Some(pixmap);
+    }
+    minute_times.sort_unstable();
+    report("analog minute frame", &minute_times);
+    let mut sweeper = Sweeper::new(base.expect("a rendered frame"), time, 0, 0.0);
+    let mut buffers: [Vec<u8>; BUFFERS] = std::array::from_fn(|_| vec![0; BUFFER_BYTES]);
+    let mut times = Vec::new();
+    let mut painted = 0usize;
+    for frame in 0..SWEEP_FRAMES {
+        let second = (frame as f32 * 0.05) % 60.0;
+        let index = frame % BUFFERS;
+        let started = thread_time();
+        let area = sweeper.paint(index, &mut buffers[index], second);
+        let spent = thread_time().saturating_sub(started);
+        if frame >= BUFFERS {
+            times.push(spent);
+            painted += area.width() * area.height();
+        }
+    }
+    times.sort_unstable();
+    report("analog sweep frame", &times);
+    println!("analog sweep damage: {} px per frame on average", painted / times.len().max(1));
 }
 
 fn report(name: &str, times: &[u64]) {

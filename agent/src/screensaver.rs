@@ -92,9 +92,43 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ClockStyle {
+    #[default]
+    Digits,
+    Analog,
+}
+
+impl ClockStyle {
+    pub const ALL: [ClockStyle; 2] = [ClockStyle::Digits, ClockStyle::Analog];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ClockStyle::Digits => "Digits",
+            ClockStyle::Analog => "Analog",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<ClockStyle> {
+        ClockStyle::ALL.into_iter().find(|style| style.label() == label)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ClockStyle::Digits => "digits",
+            ClockStyle::Analog => "analog",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<ClockStyle> {
+        ClockStyle::ALL.into_iter().find(|style| style.key() == key)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Change {
     Mode(Mode),
+    Style(ClockStyle),
     Delay(u32),
     WakeOnPresence(bool),
 }
@@ -102,13 +136,14 @@ pub enum Change {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
     pub mode: Mode,
+    pub style: ClockStyle,
     pub delay: u32,
     pub wake_on_presence: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { mode: Mode::Clock, delay: DEFAULT_DELAY, wake_on_presence: true }
+        Settings { mode: Mode::Clock, style: ClockStyle::Digits, delay: DEFAULT_DELAY, wake_on_presence: true }
     }
 }
 
@@ -122,6 +157,10 @@ impl Settings {
                 ("mode", value) => match Mode::from_key(value) {
                     Some(mode) => settings.mode = mode,
                     None => problems.push("an unknown mode"),
+                },
+                ("style", value) => match ClockStyle::from_key(value) {
+                    Some(style) => settings.style = style,
+                    None => problems.push("an unknown clock style"),
                 },
                 ("delay", value) => match value.parse::<u32>().ok().filter(|delay| (MINIMUM_DELAY..=MAXIMUM_DELAY).contains(delay)) {
                     Some(delay) => settings.delay = delay,
@@ -138,12 +177,13 @@ impl Settings {
 
     fn render(&self) -> String {
         let wake = if self.wake_on_presence { "on" } else { "off" };
-        format!("mode={}\ndelay={}\nwake_on_presence={wake}\n", self.mode.key(), self.delay)
+        format!("mode={}\nstyle={}\ndelay={}\nwake_on_presence={wake}\n", self.mode.key(), self.style.key(), self.delay)
     }
 
     fn with(self, change: Change) -> Settings {
         match change {
             Change::Mode(mode) => Settings { mode, ..self },
+            Change::Style(style) => Settings { style, ..self },
             Change::Delay(delay) => Settings { delay: delay.clamp(MINIMUM_DELAY, MAXIMUM_DELAY), ..self },
             Change::WakeOnPresence(wake_on_presence) => Settings { wake_on_presence, ..self },
         }
@@ -631,10 +671,14 @@ impl Screensaver {
         if settings.mode != core.settings.mode {
             core.saver.forget_black_next();
         }
+        let restyled = settings.style != core.settings.style;
         core.settings = settings;
         drop(core);
         self.changed();
         self.store();
+        if restyled {
+            crate::push::notify();
+        }
     }
 
     fn store(&self) {
@@ -885,7 +929,7 @@ mod tests {
 
     #[test]
     fn the_defaults_are_the_clock_after_two_minutes_with_wake_on_presence() {
-        assert_eq!(Settings::default(), Settings { mode: Mode::Clock, delay: 120, wake_on_presence: true });
+        assert_eq!(Settings::default(), Settings { mode: Mode::Clock, style: ClockStyle::Digits, delay: 120, wake_on_presence: true });
         assert_eq!(Settings::parse(""), (Settings::default(), Vec::new()));
     }
 
@@ -893,18 +937,40 @@ mod tests {
     fn settings_round_trip_through_their_file() {
         for settings in [
             Settings::default(),
-            Settings { mode: Mode::Off, delay: 30, wake_on_presence: false },
-            Settings { mode: Mode::Black, delay: 3600, wake_on_presence: true },
+            Settings { mode: Mode::Off, style: ClockStyle::Digits, delay: 30, wake_on_presence: false },
+            Settings { mode: Mode::Clock, style: ClockStyle::Analog, delay: 600, wake_on_presence: true },
+            Settings { mode: Mode::Black, style: ClockStyle::Digits, delay: 3600, wake_on_presence: true },
         ] {
             assert_eq!(Settings::parse(&settings.render()), (settings, Vec::new()));
         }
-        assert_eq!(Settings::default().render(), "mode=clock\ndelay=120\nwake_on_presence=on\n");
+        assert_eq!(Settings::default().render(), "mode=clock\nstyle=digits\ndelay=120\nwake_on_presence=on\n");
+    }
+
+    #[test]
+    fn the_clock_style_is_stored_and_an_unknown_one_falls_back_to_the_digits() {
+        let (settings, problems) = Settings::parse("mode=clock\nstyle=analog\n");
+        assert_eq!((settings.style, problems.len()), (ClockStyle::Analog, 0));
+        let (settings, problems) = Settings::parse("mode=off\nstyle=roman\ndelay=45\n");
+        assert_eq!(settings, Settings { mode: Mode::Off, style: ClockStyle::Digits, delay: 45, ..Settings::default() });
+        assert_eq!(problems, vec!["an unknown clock style"]);
+        assert_eq!(Settings::parse("mode=clock\ndelay=120\n").0.style, ClockStyle::Digits);
+        assert_eq!(Settings::default().with(Change::Style(ClockStyle::Analog)).style, ClockStyle::Analog);
+    }
+
+    #[test]
+    fn the_clock_style_labels_and_keys_find_their_style() {
+        for style in ClockStyle::ALL {
+            assert_eq!(ClockStyle::from_label(style.label()), Some(style));
+            assert_eq!(ClockStyle::from_key(style.key()), Some(style));
+        }
+        assert_eq!(ClockStyle::from_label("digits"), None);
+        assert_eq!(ClockStyle::from_label("Roman"), None);
     }
 
     #[test]
     fn an_invalid_field_falls_back_alone_and_is_reported() {
         let (settings, problems) = Settings::parse("mode=photos\ndelay=45\nwake_on_presence=off\n");
-        assert_eq!(settings, Settings { mode: Mode::Clock, delay: 45, wake_on_presence: false });
+        assert_eq!(settings, Settings { mode: Mode::Clock, style: ClockStyle::Digits, delay: 45, wake_on_presence: false });
         assert_eq!(problems.len(), 1);
         for delay in ["29", "3601", "-5", "abc", "120.5", ""] {
             let (settings, problems) = Settings::parse(&format!("mode=black\ndelay={delay}\n"));

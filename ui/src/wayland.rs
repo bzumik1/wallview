@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface, wl_touch,
+    wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface,
+    wl_surface, wl_touch,
 };
 use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
@@ -11,6 +12,8 @@ use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
 use crate::fade;
+use crate::gesture;
+use crate::sheetmath;
 use crate::touch::Contact;
 
 pub const WIDTH: i32 = 480;
@@ -19,6 +22,9 @@ const STRIDE: i32 = WIDTH * 4;
 const BUFFER_BYTES: usize = (STRIDE * HEIGHT) as usize;
 const BUFFERS: usize = 2;
 const SOLID_BYTES: usize = 4;
+const SHEET_ROWS: i32 = HEIGHT + 1;
+const SHEET_BYTES: usize = (STRIDE * SHEET_ROWS) as usize;
+const SHEET_FRAME_TIMEOUT_NS: u64 = 100_000_000;
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,6 +35,9 @@ pub enum Event {
     Callback(u64),
     Feedback { serial: u64, presented: bool },
     Released,
+    SheetCallback(u64),
+    SheetPresented { at: u64 },
+    SheetDiscarded,
     Touch(Contact),
     Closed,
 }
@@ -43,6 +52,7 @@ pub fn now_ns() -> u64 {
 pub struct State {
     events: Vec<Event>,
     busy: [bool; BUFFERS],
+    sheet_busy: [bool; BUFFERS],
     configure: Option<u32>,
     size: Option<(i32, i32)>,
     clock: Option<u32>,
@@ -52,6 +62,7 @@ pub struct State {
 struct Window {
     viewport: Option<wp_viewport::WpViewport>,
     solid: bool,
+    strip: bool,
     surface: wl_surface::WlSurface,
     xdg_surface: xdg_surface::XdgSurface,
     toplevel: xdg_toplevel::XdgToplevel,
@@ -67,6 +78,10 @@ impl Memory {
         unsafe { std::slice::from_raw_parts_mut(self.address.add(index * BUFFER_BYTES), BUFFER_BYTES) }
     }
 
+    fn sheet(&mut self, index: usize) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.address.add(index * SHEET_BYTES), SHEET_BYTES) }
+    }
+
     pub(crate) fn bytes(&mut self) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.address, self.size) }
     }
@@ -79,6 +94,97 @@ impl Drop for Memory {
 }
 
 struct Solid;
+
+struct SheetBuffer(usize);
+
+struct SheetSerial(u64);
+
+struct Layer {
+    surface: wl_surface::WlSurface,
+    viewport: wp_viewport::WpViewport,
+    subsurface: wl_subsurface::WlSubsurface,
+}
+
+struct Layers {
+    scrim: Layer,
+    sheet: Layer,
+}
+
+struct Drawer {
+    subcompositor: wl_subcompositor::WlSubcompositor,
+    buffers: Vec<wl_buffer::WlBuffer>,
+    memory: Memory,
+    scrim_buffers: Vec<wl_buffer::WlBuffer>,
+    _scrim_memory: Memory,
+    clear: wl_buffer::WlBuffer,
+    _clear_memory: Memory,
+    layers: Option<Layers>,
+    current: Option<usize>,
+    attach: Option<usize>,
+    version: Option<u64>,
+    scrim_level: Option<usize>,
+    serial: u64,
+    committed: Option<(gesture::Frame, bool)>,
+    pending: Option<(u64, u64)>,
+}
+
+pub fn missing_for_control_centre(globals: &[String]) -> Option<&'static str> {
+    ["wl_subcompositor", "wp_viewporter"].into_iter().find(|name| !globals.iter().any(|global| global == name))
+}
+
+fn build_drawer(
+    shm: &wl_shm::WlShm,
+    subcompositor: wl_subcompositor::WlSubcompositor,
+    handle: &QueueHandle<State>,
+) -> Result<Drawer, String> {
+    let (fd, memory) = shared_memory(SHEET_BYTES * BUFFERS)?;
+    let pool = shm.create_pool(fd.as_fd(), (SHEET_BYTES * BUFFERS) as i32, handle, ());
+    let buffers = (0..BUFFERS)
+        .map(|index| {
+            pool.create_buffer(
+                (index * SHEET_BYTES) as i32,
+                WIDTH,
+                SHEET_ROWS,
+                STRIDE,
+                wl_shm::Format::Argb8888,
+                handle,
+                SheetBuffer(index),
+            )
+        })
+        .collect();
+    pool.destroy();
+    let (fd, mut scrim_memory) = shared_memory(SOLID_BYTES * sheetmath::SCRIM_LEVELS)?;
+    for (level, bytes) in scrim_memory.bytes().as_chunks_mut::<SOLID_BYTES>().0.iter_mut().enumerate() {
+        bytes.copy_from_slice(&[0, 0, 0, sheetmath::scrim_alpha(level)]);
+    }
+    let pool = shm.create_pool(fd.as_fd(), (SOLID_BYTES * sheetmath::SCRIM_LEVELS) as i32, handle, ());
+    let scrim_buffers = (0..sheetmath::SCRIM_LEVELS)
+        .map(|level| pool.create_buffer((level * SOLID_BYTES) as i32, 1, 1, SOLID_BYTES as i32, wl_shm::Format::Argb8888, handle, Solid))
+        .collect();
+    pool.destroy();
+    let (fd, mut clear_memory) = shared_memory(SOLID_BYTES)?;
+    clear_memory.bytes().fill(0);
+    let pool = shm.create_pool(fd.as_fd(), SOLID_BYTES as i32, handle, ());
+    let clear = pool.create_buffer(0, 1, 1, SOLID_BYTES as i32, wl_shm::Format::Argb8888, handle, Solid);
+    pool.destroy();
+    Ok(Drawer {
+        subcompositor,
+        buffers,
+        memory,
+        scrim_buffers,
+        _scrim_memory: scrim_memory,
+        clear,
+        _clear_memory: clear_memory,
+        layers: None,
+        current: None,
+        attach: None,
+        version: None,
+        scrim_level: None,
+        serial: 0,
+        committed: None,
+        pending: None,
+    })
+}
 
 #[derive(Clone, Copy)]
 enum Content {
@@ -94,6 +200,7 @@ pub struct Presenter {
     wm_base: xdg_wm_base::XdgWmBase,
     presentation: Option<wp_presentation::WpPresentation>,
     viewporter: Option<wp_viewporter::WpViewporter>,
+    drawer: Option<Drawer>,
     buffers: Vec<wl_buffer::WlBuffer>,
     memory: Memory,
     solids: Vec<wl_buffer::WlBuffer>,
@@ -123,7 +230,7 @@ pub(crate) fn shared_memory(size: usize) -> Result<(OwnedFd, Memory), String> {
 }
 
 impl Presenter {
-    pub fn connect() -> Result<Presenter, String> {
+    pub fn connect(control_centre: bool) -> Result<Presenter, String> {
         let connection = Connection::connect_to_env().map_err(|error| format!("wayland: {error}"))?;
         let (globals, queue) = registry_queue_init::<State>(&connection).map_err(|error| format!("wayland registry: {error}"))?;
         let handle = queue.handle();
@@ -134,6 +241,12 @@ impl Presenter {
         let presentation = globals.bind(&handle, 1..=1, ()).ok();
         let viewporter = globals.bind(&handle, 1..=1, ()).ok();
         let _seat: Option<wl_seat::WlSeat> = globals.bind(&handle, 1..=7, ()).ok();
+        let subcompositor: Option<wl_subcompositor::WlSubcompositor> =
+            if control_centre && viewporter.is_some() { globals.bind(&handle, 1..=1, ()).ok() } else { None };
+        let drawer = match subcompositor {
+            Some(subcompositor) => Some(build_drawer(&shm, subcompositor, &handle)?),
+            None => None,
+        };
         let (fd, memory) = shared_memory(BUFFER_BYTES * BUFFERS)?;
         let pool = shm.create_pool(fd.as_fd(), (BUFFER_BYTES * BUFFERS) as i32, &handle, ());
         let buffers = (0..BUFFERS)
@@ -162,6 +275,7 @@ impl Presenter {
             wm_base,
             presentation,
             viewporter,
+            drawer,
             buffers,
             memory,
             solids,
@@ -180,7 +294,7 @@ impl Presenter {
         self.queue.roundtrip(&mut self.state).map(|_| ()).map_err(|error| format!("wayland: {error}"))
     }
 
-    pub fn map(&mut self) -> Result<(), String> {
+    fn new_window(&mut self) -> Result<(Window, u32), String> {
         let surface = self.compositor.create_surface(&self.handle, ());
         let xdg_surface = self.wm_base.get_xdg_surface(&surface, &self.handle, ());
         let toplevel = xdg_surface.get_toplevel(&self.handle, ());
@@ -188,31 +302,103 @@ impl Presenter {
         surface.commit();
         self.state.configure = None;
         self.state.size = None;
-        let window = Window { viewport: None, solid: false, surface, xdg_surface, toplevel };
+        let window = Window { viewport: None, solid: false, strip: false, surface, xdg_surface, toplevel };
         let deadline = Instant::now() + CONFIGURE_TIMEOUT;
         let mut held = std::mem::take(&mut self.state.events);
         while self.state.configure.is_none() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 self.state.events = held;
-                destroy(window);
+                self.discard(window);
                 return Err(format!("no configure within {} ms", CONFIGURE_TIMEOUT.as_millis()));
             }
             held.extend(self.wait(left)?);
         }
         self.state.events = held;
         let serial = self.state.configure.take().unwrap_or_default();
-        let mut window = window;
+        self.add_layers(&window);
+        Ok((window, serial))
+    }
+
+    fn add_layers(&mut self, window: &Window) {
+        let (Some(drawer), Some(viewporter)) = (self.drawer.as_mut(), self.viewporter.as_ref()) else {
+            return;
+        };
+        let layer = || {
+            let surface = self.compositor.create_surface(&self.handle, ());
+            let viewport = viewporter.get_viewport(&surface, &self.handle, ());
+            let subsurface = drawer.subcompositor.get_subsurface(&surface, &window.surface, &self.handle, ());
+            let none = self.compositor.create_region(&self.handle, ());
+            surface.set_input_region(Some(&none));
+            none.destroy();
+            Layer { surface, viewport, subsurface }
+        };
+        let scrim = layer();
+        let sheet = layer();
+        sheet.subsurface.place_above(&scrim.surface);
+        drawer.layers = Some(Layers { scrim, sheet });
+    }
+
+    pub fn map(&mut self) -> Result<(), String> {
+        if let Some(mut window) = self.window.take() {
+            if window.strip {
+                window.strip = false;
+                window.surface.set_input_region(None);
+                self.last = None;
+                self.damage = None;
+                match self.destination(false) {
+                    Ok(destination) => self.set_destination(&mut window, destination),
+                    Err(error) => {
+                        self.discard(window);
+                        return Err(error);
+                    }
+                }
+            }
+            self.window = Some(window);
+            return Ok(());
+        }
+        let (mut window, serial) = self.new_window()?;
         match self.destination(false) {
             Ok(destination) => self.set_destination(&mut window, destination),
             Err(error) => {
-                destroy(window);
+                self.discard(window);
                 return Err(error);
             }
         }
         window.xdg_surface.ack_configure(serial);
         self.window = Some(window);
         Ok(())
+    }
+
+    pub fn show_strip(&mut self, frame: gesture::Frame) -> Result<(), String> {
+        let Some(clear) = self.drawer.as_ref().map(|drawer| drawer.clear.clone()) else {
+            return Ok(());
+        };
+        let mut window = match self.window.take() {
+            Some(window) if window.strip => {
+                self.window = Some(window);
+                return Ok(());
+            }
+            Some(window) => window,
+            None => {
+                let (window, serial) = self.new_window()?;
+                window.xdg_surface.ack_configure(serial);
+                window
+            }
+        };
+        window.strip = true;
+        window.solid = false;
+        window.surface.attach(Some(&clear), 0, 0);
+        window.surface.damage_buffer(0, 0, 1, 1);
+        window.surface.set_opaque_region(None);
+        self.last = None;
+        self.damage = None;
+        self.window = Some(window);
+        self.commit_layers(frame).map(|_| ())
+    }
+
+    pub fn striped(&self) -> bool {
+        self.window.as_ref().is_some_and(|window| window.strip)
     }
 
     fn destination(&self, solid: bool) -> Result<Option<(i32, i32)>, String> {
@@ -254,11 +440,13 @@ impl Presenter {
             return Ok(());
         };
         if let Some(serial) = self.state.configure.take() {
-            match self.destination(window.solid) {
-                Ok(destination) => self.set_destination(&mut window, destination),
-                Err(error) => {
-                    destroy(window);
-                    return Err(error);
+            if !window.strip {
+                match self.destination(window.solid) {
+                    Ok(destination) => self.set_destination(&mut window, destination),
+                    Err(error) => {
+                        self.discard(window);
+                        return Err(error);
+                    }
                 }
             }
             window.xdg_surface.ack_configure(serial);
@@ -273,7 +461,7 @@ impl Presenter {
     }
 
     pub fn mapped(&self) -> bool {
-        self.window.is_some()
+        self.window.as_ref().is_some_and(|window| !window.strip)
     }
 
     pub fn serial(&self) -> u64 {
@@ -290,14 +478,14 @@ impl Presenter {
 
     pub fn unmap(&mut self) -> Result<(), String> {
         if let Some(window) = self.window.take() {
-            destroy(window);
+            self.discard(window);
         }
         self.last = None;
         self.queue.flush().map_err(|error| format!("wayland: {error}"))
     }
 
     pub fn present(&mut self, fill: impl FnOnce(&mut [u8]), opaque: bool) -> Result<bool, String> {
-        if self.window.is_none() {
+        if !self.mapped() {
             return Ok(false);
         }
         let Some(index) = self.state.busy.iter().position(|busy| !busy) else {
@@ -312,7 +500,7 @@ impl Presenter {
     }
 
     pub fn present_part(&mut self, fill: impl FnOnce(usize, &mut [u8]) -> (i32, i32, i32, i32), opaque: bool) -> Result<bool, String> {
-        if self.window.is_none() {
+        if !self.mapped() {
             return Ok(false);
         }
         let Some(index) = self.state.busy.iter().position(|busy| !busy) else {
@@ -335,7 +523,7 @@ impl Presenter {
     }
 
     pub fn present_solid(&mut self, alpha: u8, opaque: bool) -> Result<bool, String> {
-        if self.window.is_none() {
+        if !self.mapped() {
             return Ok(false);
         }
         let level = fade::nearest_level(alpha);
@@ -357,7 +545,7 @@ impl Presenter {
             match self.destination(solid) {
                 Ok(destination) => self.set_destination(&mut window, destination),
                 Err(error) => {
-                    destroy(window);
+                    self.discard(window);
                     return Err(error);
                 }
             }
@@ -380,6 +568,175 @@ impl Presenter {
             presentation.feedback(surface, &self.handle, self.serial);
         }
         surface.commit();
+        self.window = Some(window);
+        self.queue.flush().map_err(|error| format!("wayland: {error}"))
+    }
+
+    fn discard(&mut self, window: Window) {
+        if let Some(layers) = self.drawer.as_mut().and_then(|drawer| {
+            drawer.committed = None;
+            drawer.pending = None;
+            drawer.current = None;
+            drawer.attach = None;
+            drawer.version = None;
+            drawer.scrim_level = None;
+            drawer.layers.take()
+        }) {
+            for layer in [layers.sheet, layers.scrim] {
+                layer.viewport.destroy();
+                layer.subsurface.destroy();
+                layer.surface.destroy();
+            }
+        }
+        if let Some(viewport) = window.viewport {
+            viewport.destroy();
+        }
+        window.toplevel.destroy();
+        window.xdg_surface.destroy();
+        window.surface.destroy();
+    }
+
+    pub fn control_centre_available(&self) -> bool {
+        self.drawer.is_some()
+    }
+
+    pub fn sheet_paint(&mut self, version: u64, fill: impl FnOnce(&mut [u8])) -> bool {
+        let Some(drawer) = self.drawer.as_mut() else {
+            return false;
+        };
+        if drawer.version == Some(version) {
+            return true;
+        }
+        let Some(index) = (0..BUFFERS).find(|&index| !self.state.sheet_busy[index] && Some(index) != drawer.current) else {
+            return false;
+        };
+        fill(drawer.memory.sheet(index));
+        drawer.attach = Some(index);
+        drawer.version = Some(version);
+        true
+    }
+
+    pub fn sheet_waiting(&self) -> bool {
+        self.drawer.as_ref().is_some_and(|drawer| drawer.pending.is_some())
+    }
+
+    pub fn sheet_expire(&mut self, now_ns: u64) -> Option<u64> {
+        let drawer = self.drawer.as_mut()?;
+        let (serial, since) = drawer.pending?;
+        if now_ns.saturating_sub(since) <= SHEET_FRAME_TIMEOUT_NS {
+            return None;
+        }
+        drawer.pending = None;
+        Some(serial)
+    }
+
+    pub fn sheet_present(&mut self, frame: gesture::Frame) -> Result<bool, String> {
+        let Some(window) = &self.window else {
+            return Ok(false);
+        };
+        let covering = !window.strip;
+        if covering && self.last.is_none() {
+            return Ok(false);
+        }
+        let Some(drawer) = &self.drawer else {
+            return Ok(false);
+        };
+        if drawer.layers.is_none() || drawer.version.is_none() || drawer.pending.is_some() {
+            return Ok(false);
+        }
+        if drawer.attach.is_none() && drawer.committed == Some((frame, covering)) {
+            return Ok(false);
+        }
+        self.commit_layers(frame).map(|()| true)
+    }
+
+    pub fn sheet_close_now(&mut self) -> Result<bool, String> {
+        let closed = gesture::Frame { edge: 0, full: false };
+        let Some(window) = &self.window else {
+            return Ok(false);
+        };
+        let covering = !window.strip;
+        let Some(drawer) = &mut self.drawer else {
+            return Ok(false);
+        };
+        drawer.pending = None;
+        if drawer.layers.is_none() || drawer.version.is_none() || drawer.committed.is_none_or(|(frame, _)| frame == closed) {
+            return Ok(false);
+        }
+        if covering && self.last.is_none() {
+            return Ok(false);
+        }
+        self.commit_layers(closed).map(|()| true)
+    }
+
+    fn commit_layers(&mut self, frame: gesture::Frame) -> Result<(), String> {
+        let Some(mut window) = self.window.take() else {
+            return Ok(());
+        };
+        let covering = !window.strip;
+        let geometry = sheetmath::layers(frame.edge, frame.full, covering);
+        if let Some(area) = geometry.parent {
+            self.set_destination(&mut window, Some((area.width, area.height)));
+        }
+        let Some(drawer) = self.drawer.as_mut() else {
+            self.window = Some(window);
+            return Ok(());
+        };
+        let Some(layers) = drawer.layers.as_ref() else {
+            self.window = Some(window);
+            return Ok(());
+        };
+        if let Some(index) = drawer.attach.take() {
+            layers.sheet.surface.attach(Some(&drawer.buffers[index]), 0, 0);
+            layers.sheet.surface.damage_buffer(0, 0, WIDTH, SHEET_ROWS);
+            self.state.sheet_busy[index] = true;
+            drawer.current = Some(index);
+        }
+        let crop = geometry.crop;
+        layers.sheet.viewport.set_source(0.0, f64::from(crop.source_y), f64::from(WIDTH), f64::from(crop.height));
+        layers.sheet.viewport.set_destination(WIDTH, crop.height);
+        let opaque = self.compositor.create_region(&self.handle, ());
+        if geometry.opaque_height > 0 {
+            opaque.add(0, 0, WIDTH, geometry.opaque_height);
+        }
+        layers.sheet.surface.set_opaque_region(Some(&opaque));
+        opaque.destroy();
+        layers.sheet.subsurface.set_position(0, 0);
+        match geometry.scrim {
+            Some(scrim) => {
+                if drawer.scrim_level != Some(scrim.level) {
+                    layers.scrim.surface.attach(Some(&drawer.scrim_buffers[scrim.level]), 0, 0);
+                    layers.scrim.surface.damage_buffer(0, 0, 1, 1);
+                }
+                layers.scrim.viewport.set_destination(WIDTH, scrim.height);
+                layers.scrim.subsurface.set_position(0, scrim.top);
+            }
+            None => {
+                if drawer.scrim_level.is_some() {
+                    layers.scrim.surface.attach(None, 0, 0);
+                }
+            }
+        }
+        drawer.scrim_level = geometry.scrim.map(|scrim| scrim.level);
+        if let Some(area) = geometry.parent {
+            let input = self.compositor.create_region(&self.handle, ());
+            input.add(area.x, area.y, area.width, area.height);
+            window.surface.set_input_region(Some(&input));
+            input.destroy();
+        }
+        let shows = drawer.current.is_some();
+        if shows {
+            drawer.serial += 1;
+            layers.sheet.surface.frame(&self.handle, SheetSerial(drawer.serial));
+            if let Some(presentation) = &self.presentation {
+                presentation.feedback(&layers.sheet.surface, &self.handle, SheetSerial(drawer.serial));
+            }
+        }
+        layers.scrim.surface.commit();
+        layers.sheet.surface.commit();
+        window.surface.commit();
+        drawer.pending = shows.then(|| (drawer.serial, now_ns()));
+        drawer.committed = Some((frame, covering));
         self.window = Some(window);
         self.queue.flush().map_err(|error| format!("wayland: {error}"))
     }
@@ -414,17 +771,15 @@ impl Presenter {
         self.reconfigure()?;
         let mut events = pending;
         events.append(&mut self.state.events);
+        for event in &events {
+            if let (Event::SheetCallback(serial), Some(drawer)) = (event, self.drawer.as_mut()) {
+                if drawer.pending.is_some_and(|(pending, _)| *serial >= pending) {
+                    drawer.pending = None;
+                }
+            }
+        }
         Ok((events, other_ready))
     }
-}
-
-fn destroy(window: Window) {
-    if let Some(viewport) = window.viewport {
-        viewport.destroy();
-    }
-    window.toplevel.destroy();
-    window.xdg_surface.destroy();
-    window.surface.destroy();
 }
 
 pub fn copy_pixmap(pixmap: &tiny_skia::Pixmap, alpha: u8, target: &mut [u8]) {
@@ -474,6 +829,57 @@ impl Dispatch<wl_buffer::WlBuffer, usize> for State {
         if let wl_buffer::Event::Release = event {
             state.busy[*index] = false;
             state.events.push(Event::Released);
+        }
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, SheetBuffer> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        buffer: &SheetBuffer,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            state.sheet_busy[buffer.0] = false;
+            state.events.push(Event::Released);
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, SheetSerial> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        serial: &SheetSerial,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.events.push(Event::SheetCallback(serial.0));
+        }
+    }
+}
+
+impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, SheetSerial> for State {
+    fn event(
+        state: &mut Self,
+        _: &wp_presentation_feedback::WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        _: &SheetSerial,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wp_presentation_feedback::Event::Presented { tv_sec_hi, tv_sec_lo, tv_nsec, .. } => {
+                let seconds = ((tv_sec_hi as u64) << 32) | tv_sec_lo as u64;
+                state.events.push(Event::SheetPresented { at: seconds * 1_000_000_000 + tv_nsec as u64 });
+            }
+            wp_presentation_feedback::Event::Discarded => state.events.push(Event::SheetDiscarded),
+            _ => {}
         }
     }
 }
@@ -557,6 +963,8 @@ delegate_noop!(State: ignore wl_compositor::WlCompositor);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_surface::WlSurface);
+delegate_noop!(State: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(State: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(State: ignore wl_region::WlRegion);
 delegate_noop!(State: ignore wp_viewporter::WpViewporter);
 delegate_noop!(State: ignore wp_viewport::WpViewport);
