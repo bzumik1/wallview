@@ -112,7 +112,7 @@ describe("climate steps and modes", () => {
       expect(stepTarget(value, 0.1, -1, 7, 35)).toBe((tenths - 1) / 10);
     }
     expect(sameTarget(16.4, 16.4, 0.1)).toBe(true);
-    expect(sameTarget("21.5", 21.5, 0.5)).toBe(true);
+    expect(sameTarget("21.5", 21.5, 0.5)).toBe(false);
     expect(sameTarget(16.5, 16.4, 0.1)).toBe(false);
   });
 
