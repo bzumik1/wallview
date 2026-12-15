@@ -108,7 +108,7 @@ The bundle (`custom_components/wallview/frontend/wallview.js`) is built from `fr
 | Radio running firmware | text sensor, diagnostic | what the last probe found, for example `EmberZNet 9.1.1.2 (EZSP 19)` |
 | Radio client connected | binary sensor (connectivity), diagnostic | a host (ZHA, Zigbee2MQTT) is connected to the radio |
 | Bluetooth proxy | switch, config | `/data/wallview/bluetooth-proxy`: off (default) or on, see [Bluetooth proxy](#bluetooth-proxy) |
-| Voice assistant | select, config | `/data/wallview/voice`: Off (default), Wake word in Home Assistant, Button only; the panel is always an Assist satellite, Off keeps the microphone closed unless Sound sensor is on, see [Voice assistant](voice-assistant.md) |
+| Voice assistant | select, config | Off (default), Wake word on the panel, Wake word in Home Assistant or Button only. See [voice modes and microphone use](#voice-modes-and-microphone-use). Saved in `/data/wallview/voice`. |
 | Listen | button | starts a voice command without a wake word (ignored while Off, while a command is already running and while an answer plays) |
 | Microphone mute | switch | `/data/wallview/microphone-mute`: while on, the microphone stays closed in every mode, Listen plays the error tone and Voice status says "Microphone off" ("Mute not saved" if the file could not be written); timers, answers already playing, announcements and media still play, and the Voice assistant mode is kept, so turning it off restores the mode. No file means off; a file that holds anything but `on` or `off`, or cannot be read, counts as on, and so does the time before storage is ready. The panel's control centre sets it too, and Home Assistant can switch it either way. An agent older than this switch (after a rollback) does not know the file and opens the microphone per its mode, see [Voice assistant](voice-assistant.md#in-home-assistant) |
 | Speaker volume | number (%) | speaker volume of answers, chimes and the Speaker media player, in `/data/wallview/voice` |
@@ -301,6 +301,25 @@ The agent runs the idle timer itself, so the screensaver works without Home Assi
 - The settings and Screen are not available over MQTT; the MQTT Display light follows the same rules as the ESPHome one (`transition` counts as a brightness).
 
 Release note for the first release with the screensaver: "After this update the panel starts a screensaver by default: the clock after 2 minutes without a touch or presence, once the on-panel UI runs. Set Screensaver to Off on the panel's device to keep the dashboard on, for example for a camera or photo dashboard. A touch or a hand near the panel now wakes a display that Home Assistant turned off. With Screensaver Black the Display light turns off by itself after the delay; during the clock it stays on and shows the brightness the panel will wake to. A `light.turn_on` with a brightness or a transition (Adaptive Lighting, scenes) no longer wakes the panel from the clock; a plain one does. Without the on-panel UI the screensaver settings have no effect."
+
+## Voice modes and microphone use
+
+On the panel's ESPHome device, choose **Voice assistant**. For a first test, choose **Button only**, press **Listen** and wait for the listening indicator before speaking. Check **Voice status** if the panel does not respond.
+
+| Voice assistant | Microphone while waiting | Audio sent to Home Assistant |
+|---|---|---|
+| Off (default) | Closed unless **Sound sensor** is on | None. The panel ignores **Listen**. |
+| Wake word on the panel | The panel listens locally if a wake word model is installed and selected. Otherwise use **Listen**. | Speech after local detection or a **Listen** press. The waiting audio stays on the panel. |
+| Wake word in Home Assistant | The panel captures audio for Home Assistant's wake word detector while the screen can show the microphone badge. | A continuous wake word stream while the badge is confirmed, then speech during a command. See the fallback below. |
+| Button only | Closed unless **Sound sensor** is on | Speech after **Listen**, including a possible follow-up if enabled. |
+
+**A dark screen can change where detection happens.** In **Wake word in Home Assistant**, the panel stops sending wake audio if the display goes dark or the interface cannot confirm the microphone badge. It falls back to local detection with a selected, installed model. With none, use **Listen**. The selected mode stays the same. A visible clock can still show the badge. Check [when the stream can resume](voice-assistant.md#the-wake-stream-gate-391).
+
+**During a command**, look for the listening indicator. For a user-started command, a pulsing backlight can stand in for the on-screen indicator. The wake word badge and the [speech indicator](voice-assistant.md#the-microphone-gate-389) serve different purposes. With [Follow-up listening](voice-assistant.md#follow-up-listening) enabled, the panel can listen again after a question without a new wake word or button press. This is off by default.
+
+**To close the microphone, turn on Microphone mute.** It overrides every mode and the [Sound sensor](#sound-sensor). The sound sensor alone keeps the microphone open even in **Off** and reports levels and presence without sending audio. Local detection can also use the microphone without a streaming badge.
+
+For detection settings, see [Wake word on the panel](voice-assistant.md#wake-word-on-the-panel-185). Tests with injected audio check the software path. The [room measurements](test-log.md#2026-12-13--panel-2-voice-in-a-room-with-a-calibrated-talker-334) used [calibrated playback](voice-calibration.md). Neither establishes recognition accuracy for your voice in your room.
 
 ## Sound sensor
 
