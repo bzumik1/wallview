@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { groupTargets } from "../src/cards/group";
-import { candidates, isOpen, restoreCalls, snapshot } from "../src/cards/home";
+import { candidates, isOpen, restoreCalls, snapshot, type WallViewHome } from "../src/cards/home";
 import { hasDetails, tileKind } from "../src/cards/tile";
+import "../src/index";
+import { generateDashboard } from "../src/strategy";
 import { fakeHass } from "./fake-hass";
 
 const hass = fakeHass({
@@ -57,6 +59,49 @@ describe("group toggle", () => {
 });
 
 describe("home aggregates and undo", () => {
+  it("limits Turn off and Undo to lights still shown in the generated rooms", async () => {
+    const source = fakeHass({
+      areas: [["hall", "Hall"], ["private", "Private"]],
+      devices: [{ id: "fixture", area: "private" }],
+      entities: [
+        { id: "light.lamp", area: "hall", device: "fixture", state: "on" },
+        { id: "light.ceiling", area: "hall", state: "on" },
+        { id: "light.desk", area: "hall", state: "on" },
+        { id: "light.hidden", device: "fixture", state: "on" },
+        { id: "light.unassigned", state: "on" },
+        { id: "light.group", area: "hall", state: "on", attributes: { entity_id: ["light.hidden"] } },
+      ],
+    });
+    const call = vi.fn(source.callService);
+    source.callService = call;
+    const card = document.createElement("wallview-home") as WallViewHome;
+    card.setConfig(generateDashboard({ hidden_areas: ["private"] }, source).views[0].cards[0]);
+    card.hass = source;
+    const tap = (action: string) => {
+      const button = card.shadowRoot!.querySelector(`[data-press=${action}]`)!;
+      for (const type of ["pointerdown", "pointerup"])
+        button.dispatchEvent(new PointerEvent(type, { isPrimary: true, bubbles: true, composed: true }));
+    };
+    vi.useFakeTimers();
+    try {
+      document.body.append(card);
+      await card.updateComplete;
+      expect(card.shadowRoot!.querySelector(".num")!.textContent).toBe("3");
+      source.entities["light.desk"].area_id = "private";
+      tap("off");
+      expect(call).toHaveBeenCalledWith("light", "turn_off", {}, { entity_id: ["light.lamp", "light.ceiling"] });
+      source.entities["light.ceiling"].area_id = "private";
+      vi.advanceTimersByTime(700);
+      await card.updateComplete;
+      tap("undo");
+      expect(call).toHaveBeenLastCalledWith("light", "turn_on", {}, { entity_id: ["light.lamp"] });
+      expect(call).toHaveBeenCalledTimes(2);
+    } finally {
+      card.remove();
+      vi.useRealTimers();
+    }
+  });
+
   it("counts real lights and open things, never groups or panel devices", () => {
     const c = candidates(hass);
     expect(c.lights).toEqual(["light.ceiling", "light.strip", "light.mirror", "light.rgb"]);

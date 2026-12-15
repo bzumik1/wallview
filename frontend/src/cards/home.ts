@@ -5,7 +5,7 @@ import { domainOf, type HassEntity, type HomeAssistant } from "../hass";
 import { lights, lightsOn, t } from "../i18n";
 import { icon, type IconName } from "../icons";
 import { entityName } from "../names";
-import type { CardConfig } from "../strategy";
+import { type CardConfig, entityArea, shown } from "../strategy";
 import { disabledOpacity, tokens } from "../tokens";
 import { FormatCache } from "../updates";
 import { WallViewCard } from "./base";
@@ -13,6 +13,7 @@ import { WallViewCard } from "./base";
 const formats = new FormatCache();
 
 export interface HomeConfig extends CardConfig {
+  light_areas?: Record<string, string>;
   weather?: string;
   temperature?: string;
   humidity?: string;
@@ -43,17 +44,6 @@ const OPEN_CLASSES = new Set(["door", "window", "garage_door", "opening"]);
 const COLOR_KEYS: Record<string, string> = { color_temp: "color_temp_kelvin", hs: "hs_color", rgb: "rgb_color", rgbw: "rgbw_color", rgbww: "rgbww_color", xy: "xy_color" };
 const WEATHER_ICONS: Record<string, IconName> = { sunny: "sun", "clear-night": "moon", cloudy: "cloud", partlycloudy: "cloudsun", rainy: "rain", pouring: "rain", "lightning-rainy": "rain", snowy: "snow", "snowy-rainy": "snow", fog: "cloud" };
 
-const counted = (hass: HomeAssistant, id: string): boolean => {
-  const entry = hass.entities[id];
-  if (!entry || entry.hidden || entry.entity_category) return false;
-  return !(entry.device_id && hass.devices[entry.device_id]?.manufacturer === "WallView");
-};
-
-const areaOf = (hass: HomeAssistant, id: string): string | undefined => {
-  const entry = hass.entities[id];
-  return entry?.area_id ?? (entry?.device_id ? hass.devices[entry.device_id]?.area_id ?? undefined : undefined);
-};
-
 export const candidates = (hass: HomeAssistant): Candidates => {
   const lightIds: string[] = [];
   const open: string[] = [];
@@ -61,9 +51,8 @@ export const candidates = (hass: HomeAssistant): Candidates => {
     const dot = id.indexOf(".");
     const domain = id.slice(0, dot);
     if (domain !== "light" && domain !== "binary_sensor" && domain !== "lock" && domain !== "cover") continue;
-    if (!counted(hass, id)) continue;
+    if (!shown(hass, id)) continue;
     const s = hass.states[id];
-    if (!s) continue;
     const cls = String(s.attributes.device_class ?? "");
     if (domain === "light" && !Array.isArray(s.attributes.entity_id)) lightIds.push(id);
     else if (domain === "binary_sensor" && OPEN_CLASSES.has(cls)) open.push(id);
@@ -257,16 +246,21 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
     this.clockTimer = window.setTimeout(() => this.tick(), 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 20);
   }
 
+  private eligible(hass: HomeAssistant, id: string): boolean {
+    const areas = this.config.light_areas;
+    return (!areas || (id in areas && areas[id] === entityArea(hass, id))) && shown(hass, id) && !Array.isArray(hass.states[id].attributes.entity_id);
+  }
+
   private aggregate(): void {
     const hass = this.source;
-    if (!hass || hass.states === this.lastStates || this.skipping) return;
-    this.lastStates = hass.states;
+    if (!hass || this.skipping) return;
     if (!this.cache || this.cache.entities !== hass.entities || this.cache.devices !== hass.devices) this.cache = candidates(hass);
-    let on = this.cache.lights.filter((id) => hass.states[id]?.state === "on");
-    if (this.optimistic) {
-      const { add, remove } = this.optimistic;
-      on = [...new Set([...add, ...on.filter((id) => !remove.has(id))])].sort((a, b) => this.cache!.lights.indexOf(a) - this.cache!.lights.indexOf(b));
-    }
+    else if (hass.states === this.lastStates) return;
+    this.lastStates = hass.states;
+    const pending = this.optimistic;
+    const on = this.cache.lights.filter((id) =>
+      (pending?.add.includes(id) || (!pending?.remove.has(id) && hass.states[id]?.state === "on")) && this.eligible(hass, id),
+    );
     const open = this.cache.open.filter((id) => isOpen(hass.states[id]));
     if (on.join() !== this.lightsOn.join() || open.join() !== this.open.join()) {
       this.lightsOn = on;
@@ -368,9 +362,11 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
     const hass = this.hass;
     if (!hass || this.disconnected) return;
     const action = target.dataset.press;
-    if (action === "off" && this.lightsOn.length) {
-      const ids = this.lightsOn;
-      const lightList = snapshot(this.source ?? hass, ids);
+    const source = this.source ?? hass;
+    if (action === "off") {
+      const ids = this.lightsOn.filter((id) => this.eligible(source, id) && source.states[id].state === "on");
+      if (!ids.length) return;
+      const lightList = snapshot(source, ids);
       this.lightsOn = [];
       this.optimistic = { add: [], remove: new Set(ids) };
       this.undo = { lights: lightList, armedAt: Date.now() + UNDO_ARM_MS };
@@ -381,11 +377,12 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
       return;
     }
     if (action === "undo" && this.undo && Date.now() >= this.undo.armedAt) {
-      const lightList = this.undo.lights;
+      const lightList = this.undo.lights.filter((light) => this.eligible(source, light.entity_id));
+      this.endUndo();
+      if (!lightList.length) return;
       const ids = lightList.map((l) => l.entity_id);
       this.lightsOn = ids;
       this.optimistic = { add: ids, remove: new Set() };
-      this.endUndo();
       this.command(
         (h) => ids.every((id) => h.states[id]?.state === "on"),
         () => Promise.all(restoreCalls(lightList).map((call) => hass.callService("light", "turn_on", call.data, { entity_id: call.entity_id }))),
@@ -464,7 +461,7 @@ export class WallViewHome extends WallViewCard<HomeConfig> {
   }
 
   private rooms(hass: HomeAssistant, ids: string[]): string {
-    const names = [...new Set(ids.map((id) => areaOf(hass, id)).filter((a): a is string => !!a).map((a) => hass.areas[a]?.name ?? a))];
+    const names = [...new Set(ids.map((id) => entityArea(hass, id)).filter((a): a is string => !!a).map((a) => hass.areas[a]?.name ?? a))];
     return names.join(", ");
   }
 

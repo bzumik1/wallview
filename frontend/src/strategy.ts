@@ -73,7 +73,7 @@ interface Thing {
 const deviceArea = (hass: HomeAssistant, deviceId: string | undefined): string | undefined =>
   deviceId ? hass.devices[deviceId]?.area_id ?? undefined : undefined;
 
-const entityArea = (hass: HomeAssistant, entityId: string): string | undefined => {
+export const entityArea = (hass: HomeAssistant, entityId: string): string | undefined => {
   const entry = hass.entities[entityId];
   return entry?.area_id ?? deviceArea(hass, entry?.device_id);
 };
@@ -81,7 +81,7 @@ const entityArea = (hass: HomeAssistant, entityId: string): string | undefined =
 const isPanelDevice = (hass: HomeAssistant, deviceId: string | undefined): boolean =>
   !!deviceId && hass.devices[deviceId]?.manufacturer === WALLVIEW_MANUFACTURER;
 
-const shown = (hass: HomeAssistant, entityId: string): boolean => {
+export const shown = (hass: HomeAssistant, entityId: string): boolean => {
   const entry = hass.entities[entityId];
   if (!entry || entry.hidden || entry.entity_category) return false;
   if (isPanelDevice(hass, entry.device_id)) return false;
@@ -187,10 +187,14 @@ export const generateDashboard = (config: StrategyConfig, hass: HomeAssistant): 
   const perPage = config.tiles_per_page === 6 ? 6 : config.tiles_per_page === 4 ? 4 : isTall() ? 6 : 4;
   const panelArea = config.panel ? deviceArea(hass, config.panel) : undefined;
   const buckets = bucketize(hass, config);
-  const views: ViewConfig[] = [{ type: VIEW, path: "home", title: t(hass.locale?.language, "home"), cards: [homeCard(hass, config, panelArea ? buckets.get(panelArea) : undefined)] }];
+  const home = homeCard(hass, config, panelArea ? buckets.get(panelArea) : undefined);
+  const lightAreas: Record<string, string> = {};
+  home.light_areas = lightAreas;
+  const views: ViewConfig[] = [{ type: VIEW, path: "home", title: t(hass.locale?.language, "home"), cards: [home] }];
   for (const areaId of orderedAreas(hass, config, panelArea)) {
     const bucket = buckets.get(areaId);
     if (!bucket?.things.length) continue;
+    for (const { domain, entity } of bucket.things) if (domain === "light") lightAreas[entity] = areaId;
     const cards = fit(hass, bucket.things, perPage);
     const { temperature, humidity } = bucket;
     const base = areaId === "home" ? "area-home" : areaId;

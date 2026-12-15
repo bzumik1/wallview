@@ -46,7 +46,17 @@ describe("generateDashboard", () => {
   it("starts with Home and skips areas with nothing to control", () => {
     const config = generateDashboard({}, home());
     expect(config.views.map((v) => v.path)).toEqual(["home", "living_room", "living_room-2", "bathroom"]);
-    expect(config.views[0].cards[0]).toEqual({ type: "custom:wallview-home", weather: "weather.home", scenes: ["scene.evening"] });
+    const { light_areas, ...card } = config.views[0].cards[0];
+    expect(card).toEqual({ type: "custom:wallview-home", weather: "weather.home", scenes: ["scene.evening"] });
+    expect(light_areas).toEqual({
+      "light.ceiling": "living_room",
+      "light.floor_lamp": "living_room",
+      "light.bath_led_strip": "bathroom",
+      "light.ceiling_bath": "bathroom",
+      "light.mirror": "bathroom",
+      "light.shower": "bathroom",
+      "light.night": "bathroom",
+    });
   });
 
   it("leaves out hidden, categorised, panel and lock entities by default", () => {
