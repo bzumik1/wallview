@@ -1232,7 +1232,8 @@ def finish_scan(sim, scan, begun_ps, extra_ms, partners):
         sim.chip.run(until + MS_PS)
 
 
-def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, partners=None):
+def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, partners=None,
+               irq_latency_ps=None, attach=None):
     _, _, _, system = sim_imports()
     from host import mainline_driver
     _, fingers, duration_ms, driver = scenario
@@ -1249,6 +1250,8 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, p
     scan = mainscan.ScanLog(sim, profile, log)
     panel.judged = lambda t0_ns: t0_ns <= end_ps // 1000 or scan.call is not None and scan.call["t0"] <= end_ps
     events.rows = lambda: len(profile.row_counts)
+    if attach:
+        attach(sim, events, profile, log)
     at_end = {}
 
     def snapshot():
@@ -1258,7 +1261,8 @@ def frames_run(image, publish, scenario, table, corner, extra_ms, early=False, p
         at_end["rom_frames"] = list(profile.rom_frames)
     sim.chip.schedule(end_ps, snapshot, owner="accept")
     if driver:
-        sim.host.start("driver", mainline_driver)
+        sim.host.start("driver", mainline_driver,
+                       **({} if irq_latency_ps is None else {"irq_latency_ps": irq_latency_ps}))
     sim.run_ms(duration_ms + extra_ms)
     horizon_ps = end_ps + extra_ms * MS_PS
     finish_scan(sim, scan, horizon_ps if partners is None else end_ps, extra_ms, partners or ())
@@ -2825,7 +2829,8 @@ class PathTrace:
             self.reads0 += 1
             if self.reads0 == self.ack:
                 uc.mem_write(REPORT_RAM, bytes([ACK]))
-        self.events.append((self.target.chip.now(), kind, address, size, value & (1 << 8 * size) - 1))
+        masked = None if value is None else value & (1 << 8 * size) - 1
+        self.events.append((self.target.chip.now(), kind, address, size, masked))
 
     def run(self, name, setup, ack=None):
         t = self.target
