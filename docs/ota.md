@@ -503,6 +503,7 @@ Peak memory is about twice the image: the file and the current content of `backu
 ## Update mechanism: RAUC
 
 - Bundle format `verity`, one raw slot image (boot image padded to 64 MiB, then the EROFS), compatible `wallview-nspanel-pro-86`, `[update] version` in the signed manifest. RAUC passes no compressor to `mksquashfs`, so bundles are built with `--mksquashfs-args="-comp gzip"`, the only squashfs compressor in the kernel (`kernel/config/wallview.config` pins it with loop, device mapper, dm-verity and SHA-256).
+- One bundle for the NSPanel Pro 86 and the NSPanel Pro 120: the slot image carries both device trees and the loader takes its board's ([one boot image](board-nspanel-pro-120.md#one-boot-image-for-the-86-and-the-120)). The compatible stays `wallview-nspanel-pro-86` on both boards: every installed 86 has it in `/etc/rauc/system.conf`, and a bundle with another compatible would be refused there.
 - RAUC's order: pre-install handler, `set-state X bad` (the backend records X as `installing` and never touches the boot copy), write, `set-primary X`. A failing `set-primary` fails the install. The backend `wallview-ab` implements `get-primary`, `set-primary` (idempotent and resumable), `get-state` and `set-state`; `set-state <booted slot> bad` (`rauc status mark-bad` of the running slot) is refused. `get-current` is not needed.
 - Pre-install handler, using the signed manifest only:
   - the version is newer than the running one (a downgrade only over SSH with an explicit flag);
