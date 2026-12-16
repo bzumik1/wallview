@@ -1,0 +1,46 @@
+diff --git a/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c b/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
+index d5b1a4e2f..e40f7a464 100644
+--- a/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-dsidphy.c
+@@ -200,6 +200,7 @@ struct inno_video_phy_plat_data {
+ 	const struct inno_mipi_dphy_timing *inno_mipi_dphy_timing_table;
+ 	const unsigned int num_timings;
+ 	enum phy_max_rate max_rate;
++	bool txclkesc_no_invert;
+ };
+ 
+ struct inno_dsidphy {
+@@ -404,6 +405,9 @@ static void inno_dsidphy_mipi_mode_enable(struct inno_dsidphy *inno)
+ 	udelay(1);
+ 	phy_update_bits(inno, REGISTER_PART_ANALOG, 0x01,
+ 			REG_SYNCRST_MASK, REG_SYNCRST_NORMAL);
++	if (inno->pdata->txclkesc_no_invert)
++		phy_update_bits(inno, REGISTER_PART_DIGITAL, 0x01,
++				INVERT_TXCLKESC_MASK, INVERT_TXCLKESC_DISABLE);
+ 	/* Reset digital */
+ 	phy_update_bits(inno, REGISTER_PART_DIGITAL, 0x00,
+ 			REG_DIG_RSTN_MASK, REG_DIG_RSTN_RESET);
+@@ -688,6 +692,13 @@ static const struct inno_video_phy_plat_data max_2_5ghz_video_phy_plat_data = {
+ 	.max_rate = MAX_2_5GHZ,
+ };
+ 
++static const struct inno_video_phy_plat_data px30s_video_phy_plat_data = {
++	.inno_mipi_dphy_timing_table = inno_mipi_dphy_timing_table_max_2_5ghz,
++	.num_timings = ARRAY_SIZE(inno_mipi_dphy_timing_table_max_2_5ghz),
++	.max_rate = MAX_2_5GHZ,
++	.txclkesc_no_invert = true,
++};
++
+ static int inno_dsidphy_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -761,6 +772,9 @@ static const struct of_device_id inno_dsidphy_of_match[] = {
+ 	{
+ 		.compatible = "rockchip,px30-dsi-dphy",
+ 		.data = &max_1ghz_video_phy_plat_data,
++	}, {
++		.compatible = "rockchip,px30s-dsi-dphy",
++		.data = &px30s_video_phy_plat_data,
+ 	}, {
+ 		.compatible = "rockchip,rk3128-dsi-dphy",
+ 		.data = &max_1ghz_video_phy_plat_data,

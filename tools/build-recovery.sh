@@ -7,7 +7,23 @@ RTW88_FIRMWARE_REQUIRED=${RTW88_FIRMWARE:+1}
 RTW88_FIRMWARE=${RTW88_FIRMWARE:-$HOME/src/firmware/rtw88/rtw8723d_fw.bin}
 INITRAMFS_BASE=${INITRAMFS_BASE:-}
 OUT=${OUT:-$WALLVIEW/out}
-DTS_NAME=px30-itead-nspanel-pro
+WALLVIEW_BOARD=${WALLVIEW_BOARD:-nspanel-pro-86}
+case "$WALLVIEW_BOARD" in
+nspanel-pro-86)
+	VENDOR_DTS=${VENDOR_DTS:-$WALLVIEW/reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts}
+	;;
+nspanel-pro-120)
+	VENDOR_DTS=${VENDOR_DTS:-$WALLVIEW/reference/vendor/px30-evb-ddr3-v10-nspanel-pro-120-vendor.dts}
+	;;
+*)
+	echo "unknown WALLVIEW_BOARD $WALLVIEW_BOARD (nspanel-pro-86 or nspanel-pro-120)" >&2
+	exit 1
+	;;
+esac
+if [ ! -f "$VENDOR_DTS" ]; then
+	echo "vendor device tree $VENDOR_DTS not found (see docs/board-nspanel-pro-120.md)" >&2
+	exit 1
+fi
 ROCKCHIP_DTS=$LINUX/arch/arm64/boot/dts/rockchip
 CMDLINE="console=ttyS2,1500000n8 console=tty0 earlycon=uart8250,mmio32,0xff160000 rdinit=/init loglevel=7 ignore_loglevel panic=5 watchdog.open_timeout=60 dw_wdt.start_at_boot=1 fbcon=logo-count:1 fbcon=logo-pos:center vt.global_cursor_default=0 px30_dram_rate.boot_mhz=666 ${WALLVIEW_EXTRA_CMDLINE:-}"
 
@@ -23,20 +39,29 @@ for patch in "${PATCHES[@]}"; do
 	git -C "$LINUX" apply "$patch"
 done
 
-cp "$WALLVIEW/kernel/dts/$DTS_NAME.dts" "$ROCKCHIP_DTS/$DTS_NAME.dts"
+DTS_NAMES=(px30-itead-nspanel-pro px30-itead-nspanel-pro-120)
+for name in "${DTS_NAMES[@]}"; do
+	cp "$WALLVIEW/kernel/dts/$name.dts" "$ROCKCHIP_DTS/$name.dts"
+	grep -q "$name.dtb" "$ROCKCHIP_DTS/Makefile" ||
+		echo "dtb-\$(CONFIG_ARCH_ROCKCHIP) += $name.dtb" >> "$ROCKCHIP_DTS/Makefile"
+done
 cmp -s "$WALLVIEW/kernel/logo/logo_wallview_clut224.ppm" "$LINUX/drivers/video/logo/logo_linux_clut224.ppm" ||
 	cp "$WALLVIEW/kernel/logo/logo_wallview_clut224.ppm" "$LINUX/drivers/video/logo/logo_linux_clut224.ppm"
-grep -q "$DTS_NAME.dtb" "$ROCKCHIP_DTS/Makefile" ||
-	echo "dtb-\$(CONFIG_ARCH_ROCKCHIP) += $DTS_NAME.dtb" >> "$ROCKCHIP_DTS/Makefile"
 
 [ -f "$LINUX/.config" ] || make -C "$LINUX" -s defconfig
 (cd "$LINUX" && scripts/kconfig/merge_config.sh -m -Q .config "$WALLVIEW"/kernel/config/*.config >/dev/null)
 make -C "$LINUX" -s olddefconfig
 
-make -C "$LINUX" -j"$(nproc)" -s Image "rockchip/$DTS_NAME.dtb"
+DTB_TARGETS=()
+for name in "${DTS_NAMES[@]}"; do
+	DTB_TARGETS+=("rockchip/$name.dtb")
+done
+make -C "$LINUX" -j"$(nproc)" -s Image "${DTB_TARGETS[@]}"
 cp "$LINUX/arch/arm64/boot/Image" "$OUT/Image"
-cp "$ROCKCHIP_DTS/$DTS_NAME.dtb" "$OUT/$DTS_NAME.dtb"
-dtc -q -I dts -O dtb -o "$OUT/vendor.dtb" "$WALLVIEW/reference/vendor/px30-evb-ddr3-v10-nspanel-pro-86-vendor.dts"
+for name in "${DTS_NAMES[@]}"; do
+	cp "$ROCKCHIP_DTS/$name.dtb" "$OUT/$name.dtb"
+done
+dtc -q -I dts -O dtb -o "$OUT/vendor.dtb" "$VENDOR_DTS"
 
 rootfs=$(mktemp -d)
 trap 'rm -rf "$rootfs"' EXIT
@@ -50,7 +75,8 @@ install -m 0755 "$WALLVIEW/initramfs/init" "$rootfs/init"
 install -D -m 0644 "$WALLVIEW/initramfs/ab.sh" "$rootfs/lib/wallview/ab.sh"
 install -m 0755 "$WALLVIEW/initramfs/wallview-boot" "$rootfs/bin/wallview-boot"
 install -D -m 0755 "$WALLVIEW/initramfs/udhcpc.script" "$rootfs/etc/udhcpc.script"
-install -D -m 0644 "$OUT/$DTS_NAME.dtb" "$rootfs/boot/wallview.dtb"
+install -D -m 0644 "$OUT/px30-itead-nspanel-pro.dtb" "$rootfs/boot/wallview.dtb"
+install -D -m 0644 "$OUT/px30-itead-nspanel-pro-120.dtb" "$rootfs/boot/wallview-nspanel-pro-120.dtb"
 cc -O2 -s -static -Wall -Wextra -Werror -o "$rootfs/bin/wallview-splash" "$WALLVIEW/initramfs/splash/wallview-splash.c" -lm
 cc -O2 -s -static -Wall -Wextra -Werror -o "$rootfs/bin/wallview-state" "$WALLVIEW/initramfs/state/wallview-state.c"
 ln -s wallview-state "$rootfs/bin/wallview-guard"
@@ -110,10 +136,12 @@ python3 -I "$WALLVIEW/tools/mkbootimg.py" \
 	--kernel "$OUT/Image" \
 	--ramdisk "$OUT/initramfs.cpio.gz" \
 	--dtb "$OUT/vendor.dtb" \
+	${UBOOT_LOGO:+--logo "$UBOOT_LOGO"} \
 	--cmdline "$CMDLINE" \
 	--output "$OUT/recovery-wallview.img"
 printf '%s' "$CMDLINE" > "$OUT/cmdline"
 
 ls -lh "$OUT"
+echo "board: $WALLVIEW_BOARD, vendor device tree: $VENDOR_DTS"
 echo "initramfs base: ${INITRAMFS_BASE:-binaries of the build host}"
 echo "from $WALLVIEW/local:${included:- nothing (no Wi-Fi credentials, no SSH key, no vendor firmware)}"
