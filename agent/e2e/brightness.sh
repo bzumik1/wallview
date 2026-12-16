@@ -28,6 +28,7 @@ printf 'host=127.0.0.1\n' > /data/wallview/mqtt.conf
 '$PYTHON' '$HERE/brightness.py' prepare
 '$AGENT' > '$WORK/agent.log' 2>&1 &
 agent=\$!
+'$PYTHON' '$HERE/pairing.py'
 for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 6053 2>/dev/null && break; done
 status=0
 '$PYTHON' '$HERE/brightness.py' run || status=\$?

@@ -22,7 +22,7 @@ import zlib
 
 from aioesphomeapi import APIClient
 
-from pairing import setup
+from pairing import confirm_setup, setup
 
 AGENT = sys.argv[1]
 OTBR = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -349,6 +349,7 @@ def start_agent():
     )
     with open(AGENT_LOG, "a") as log:
         agent = subprocess.Popen([AGENT], env=environment, stdout=log, stderr=subprocess.STDOUT)
+    confirm_setup()
     for _ in range(50):
         time.sleep(0.2)
         try:
@@ -440,6 +441,7 @@ async def second_run(agent, dataset):
 async def third_run(agent, leftover):
     await until("without a stored address the proxy answers nobody", lambda: proxy_refuses("127.0.0.1"), 60, lambda: exchange("127.0.0.1"))
     check("the agent logs why nobody is forwarded", "no Home Assistant address is known yet" in log_text())
+    confirm_setup()
     keyless = await setup()
     await asyncio.sleep(1)
     check("a keyless session never sets the address", proxy_refuses("127.0.0.1") and not os.path.exists(CLIENT_FILE), (exchange("127.0.0.1"), os.path.exists(CLIENT_FILE)))
@@ -466,6 +468,7 @@ async def third_run(agent, leftover):
     await until("clearing the API key stops the proxy from forwarding anybody", lambda: proxy_refuses("127.0.0.1"), 10, lambda: exchange("127.0.0.1"))
     check("the agent logs that nobody is forwarded after the key was cleared", "answers nobody until Home Assistant connects over the encrypted API again" in log_text())
     await api.disconnect()
+    confirm_setup()
     keyless = await setup()
     check("the key can be provisioned again after it was cleared", await keyless.noise_encryption_set_key(KEY.encode()) is True)
     await keyless.disconnect()

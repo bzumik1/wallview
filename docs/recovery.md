@@ -66,10 +66,43 @@ SSH runs on every image, but CI and release images have no key built in: it is r
 
 1. Wait. The health supervisor restarts Wi-Fi after 3 minutes, power-cycles the Wi-Fi chip and finally reboots; with the router off it waits 12 hours on a proven slot ([Wi-Fi](wallview-os.md#wi-fi)).
 2. Wi-Fi password or network changed: the agent offers Improv over Bluetooth only when the panel has no address 120 s after `/data` is ready at the agent's start ([adding the panel](home-assistant.md#adding-the-panel)). A panel that loses its network later offers it after its next start: switch it off and on, or wait for the health supervisor's reboot (on a proven slot without earlier supervisor reboots 1 h with a changed password, 12 h when the old network is gone; [Wi-Fi](wallview-os.md#wi-fi), [reboots and the boot counter](wallview-os.md#reboots-and-the-boot-counter)). Inferred from the code; Improv without Wi-Fi has not been tried on the panel yet. Without Bluetooth near the panel this does not work ([known risk](panel-ui.md#known-risk-no-bluetooth-near-the-panel)).
-3. Home Assistant moved: remove the panel's ESPHome device in the old Home Assistant first, which clears the key on the panel; if that Home Assistant cannot reach the panel, it keeps the key ([WallView integration](home-assistant.md#automatic-wallview-integration-recommended)). Then add the panel again ([adding the panel](home-assistant.md#adding-the-panel)). Key lost or the old Home Assistant unreachable: **(SSH)** delete `/data/wallview/api.key` and run `killall wallview-agent` (its loop starts it again), then add the panel again.
+3. Home Assistant moved: remove the panel's ESPHome device in the old Home Assistant first, which clears the key on the panel; if that Home Assistant cannot reach the panel, it keeps the key ([WallView integration](home-assistant.md#automatic-wallview-integration-recommended)). Then add the panel again ([adding the panel](home-assistant.md#adding-the-panel)). For a lost or damaged key, see [Recover ESPHome pairing](#recover-esphome-pairing).
 4. Finding the panel on the network: [step 5: log in](bring-up-guide.md#step-5-log-in). The rescue system makes a new host key at every boot.
 5. A slot that boots but cannot be reached: the [breaker procedure](ota.md#breaker-procedure). On the legacy layout golden then stays with Wi-Fi and SSH until **(SSH)** `wallview-boot reset` and `reboot -f`. On the A/B layout golden is reachable for only about a minute before it retries the same slot (from the code). A second breaker procedure makes golden switch to the other good slot only if its first power cut comes before the retried slot has run 60 s: after that the slot reports itself up, which clears the retry flag and the repair counter, and golden retries the same slot again. After 3 repairs without such a reset golden stays in the rescue system ([golden](ota.md#golden)).
 6. Without any network, the last boot logs are in `misc` and can be read in Loader mode ([logs without a network](bring-up-guide.md#logs-without-a-network)). After a start of golden its slots describe golden's own boot, not the failed one.
+
+## Recover ESPHome pairing
+
+If the log says `ESPHome pairing locked`, the native screen still runs and the ESPHome API stays offline. The agent reports `home_assistant.pairing` as `locked` on the UI socket. It waits for the settings volume to become ready. A file that cannot be read, contains an invalid key or decodes to all zeros needs repair. Every five seconds the agent retries a locked volume. Before repairing the mount, permissions or key, stop the agent and hold its exclusive instance lock throughout the repair. The service loop retries startup every five seconds and reloads the key after you release the lock. An absent key never opens setup, even on a newly created volume.
+
+The local UI socket accepts `{"type":"confirm_pairing","sign_out":true}` from the native UI account or root only. The caller must obtain explicit owner confirmation first. This requests kiosk sign-out and allows one enrollment attempt within 120 seconds on ready writable storage with an absent key. It cannot remove a configured key or replace a damaged file. Use a trusted network during this window. The native screen has no confirmation or reset button yet. Without existing administrative access, keep a working pairing until the screen is available. The following repair needs existing SSH access, writable storage and free space.
+
+1. With SSH access, check `/run/wallview/storage-ready`, the `/data` mount and the system log. If storage is missing, read-only or reporting errors, recover the volume first under the same exclusive lock. Never write a replacement key to the underlying mount point.
+2. On a trusted computer, prepare a private file named `api.key` with the original ESPHome encryption key from Home Assistant or a backup. It is a single base64 line encoding 32 bytes. Keep it out of logs and shell history. If the key is lost, generate a fresh one on the computer with `(umask 077 && openssl rand -base64 32 > api.key)` in a new private directory. Home Assistant will need the same replacement key.
+3. On the computer, replace `PANEL` with the panel's SSH host. This stops the agent, takes its existing instance lock and replaces the file privately. The stop command alone leaves the service loop running. If the lock is busy, the command exits before writing anything. Retry from the beginning. Never remove the lock file or replace the key under a running agent. The lock is advisory and protects only cooperating writers.
+
+   ```sh
+   ssh root@PANEL '
+       set -eu
+       umask 077
+       exec 9>>/run/wallview-agent.lock
+       /etc/init.d/S60wallview-agent stop || true
+       flock -n 9
+       test -f /run/wallview/storage-ready
+       grep -q " /data ext4 rw[, ]" /proc/mounts
+       test ! -L /data/wallview
+       cd /data/wallview
+       temp=$(mktemp ./api-key.XXXXXX)
+       trap "rm -f $temp" EXIT
+       cat > "$temp"
+       test -s "$temp"
+       test ! -d api.key
+       mv -f "$temp" api.key
+       sync
+   ' < api.key
+   ```
+
+4. Verify that the agent reports `paired` and Home Assistant reconnects. If you generated a new key, use it when Home Assistant asks for the encryption key. Remove the temporary local copy securely. To remove the pairing, use the connected ESPHome entry so that the panel also signs the kiosk out. Replacing the key alone does not revoke a dashboard session or transfer ownership.
 
 ## No picture
 

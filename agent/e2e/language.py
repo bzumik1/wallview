@@ -13,7 +13,7 @@ SOCKET = "/run/wallview/ui.sock"
 CHOICE = "/data/wallview/language-choice"
 LANGUAGE = "/data/wallview/language"
 REQUESTED = "esphome.wallview_language_requested"
-RESTART = "engine: browser restart pending until the kiosk connects"
+RESTART = "engine: browser restart with a fresh profile pending until the kiosk connects"
 STUBS = os.environ["STUBS"]
 AGENT_LOG = os.environ["AGENT_LOG"]
 results = []
@@ -151,6 +151,7 @@ async def automatic(home_assistant, ui):
     home_assistant.listen()
     await until("a keyed connection asks Home Assistant for its language once", lambda: home_assistant.events.count(REQUESTED) == 1, detail=lambda: home_assistant.events)
     before = restarts()
+    check("confirmation queued a fresh browser profile", before >= 1, before)
     await home_assistant.tell("cs-CZ")
     await until("Automatic follows Home Assistant's cs-CZ to Czech", lambda: read(LANGUAGE) == "cs_CZ.UTF-8", detail=files)
     check("the UI socket says Czech", ui.language_is("cs"), ui.language())

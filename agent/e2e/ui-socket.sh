@@ -27,9 +27,11 @@ cp /etc/group '$WORK/group'
 echo 'wallview-ui:x:64990:' >> '$WORK/group'
 mount --bind '$WORK/group' /etc/group
 mkdir -p /data/wallview /run/wallview
+'$PYTHON' '$HERE/ui_socket.py' locked '$AGENT'
 touch /run/wallview/storage-ready
 '$AGENT' > '$WORK/agent.log' 2>&1 &
 agent=\$!
+'$PYTHON' '$HERE/pairing.py'
 for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 6053 2>/dev/null && break; done
 status=0
 TIME_EVENT='$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-time-event' '$PYTHON' '$HERE/ui_socket.py' /data/wallview || status=\$?

@@ -505,15 +505,32 @@ async def restarted():
     await api.disconnect()
 
 
+def api_listening():
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", 6053)) == 0
+
+
 async def storage_not_ready():
-    api, home_assistant = await connect(read(f"{STUBS}/key"))
+    panel = await Ui.open()
     check("the stored mute is off", read(MUTE_FILE) == "off", read(MUTE_FILE))
-    await home_assistant.until("before storage is ready the microphone counts as muted", lambda: home_assistant.value("microphone_mute") is True)
-    await home_assistant.until("and Voice status says Microphone off", lambda: home_assistant.value("voice_status") == "Microphone off")
+    check("pairing stays locked before storage is ready", panel.state["home_assistant"]["pairing"] == "locked")
+    check("ESPHome stays offline", not api_listening())
+    voice = panel.state["voice"]
+    check("before storage is ready the microphone counts as muted", voice["muted"] is True, voice)
+    check("and Voice status says Microphone off", voice["status"] == "Microphone off", voice)
     started = recorders_started()
-    home_assistant.select("voice_assistant", WAKE_WORD_IN_HA)
+    panel.screen("control-centre")
+    panel.set("voice_mode", "wake-word")
+    requested = await panel.until(lambda state: state["voice"]["mode"] == "wake-word")
+    check("the panel selects the remembered wake word", requested is not None, panel.state["voice"])
     await never("the wake word opens no microphone before storage is ready", lambda: recorders_started() != started, 2)
     write(STORAGE_READY, "")
+    paired = await panel.until(lambda state: state["home_assistant"]["pairing"] == "paired", 10)
+    check("the same agent loads the existing key", paired is not None)
+    panel.close()
+    await until("ESPHome listens after storage recovers", api_listening)
+    api, home_assistant = await connect(read(f"{STUBS}/key"))
     await home_assistant.until("once storage is ready the stored mute applies", lambda: home_assistant.value("microphone_mute") is False, 8)
     await until("and the wake word opens the microphone", lambda: live_recorders(), 5)
     check("the file is unchanged", read(MUTE_FILE) == "off", read(MUTE_FILE))

@@ -474,6 +474,12 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
                 centre.left(client, now)
             }
             Some(Event::Message(client, message)) => match message.get("type").and_then(Value::as_str) {
+                Some("confirm_pairing") if message.get("sign_out").and_then(Value::as_bool) == Some(true) => {
+                    if let Err(error) = keys.confirm_setup(&device) {
+                        crate::log_notice!("pairing confirmation refused: {error}");
+                    }
+                    Vec::new()
+                }
                 Some("screen") => {
                     let name = message.get("name").and_then(Value::as_str).unwrap_or_default();
                     device.screensaver.ui_screen(&device, client, name);

@@ -1,3 +1,4 @@
+import base64
 import os
 import signal
 import socket
@@ -61,6 +62,9 @@ def main():
     def check(name, ok):
         results.append((name, ok))
 
+    with open("/data/wallview/api.key", "xb") as file:
+        os.fchmod(file.fileno(), 0o600)
+        file.write(base64.b64encode(os.urandom(32)))
     first = start_agent()
     check("the first agent serves", wait_until_serving())
     identity = socket_identity()

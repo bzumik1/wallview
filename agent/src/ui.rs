@@ -575,6 +575,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
     let in_range: Vec<Value> = report.in_range.iter().map(|network| json!({"ssid": network.ssid, "signal_dbm": network.signal_dbm})).collect();
     let time_source = clock::source();
     let update = device.update.last_update();
+    let pairing = keys.pairing();
     json!({
         "type": "state",
         "panel": {
@@ -596,7 +597,8 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
         },
         "home_assistant": {
             "origin": device.url_configured().then(|| origin(&device.url())).flatten(),
-            "api_key": keys.current().is_some(),
+            "api_key": pairing == esphome::Pairing::Paired,
+            "pairing": pairing.name(),
             "connected": esphome::home_assistant_connected(),
             "signed_in": device.tokens.signed_in(),
         },

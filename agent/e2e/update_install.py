@@ -8,7 +8,7 @@ import sys
 
 from aioesphomeapi import UpdateCommand
 
-from pairing import paired_client
+from pairing import confirm_setup, paired_client
 
 AGENT = sys.argv[1]
 WORK = sys.argv[2]
@@ -137,6 +137,7 @@ class Panel:
     async def start(self):
         log = open(os.path.join(WORK, "agent.log"), "a")
         self.agent = subprocess.Popen([AGENT], stdout=log, stderr=subprocess.STDOUT)
+        confirm_setup()
         for _ in range(50):
             await asyncio.sleep(0.2)
             if subprocess.run(["nc", "-z", "127.0.0.1", "6053"], capture_output=True).returncode == 0:

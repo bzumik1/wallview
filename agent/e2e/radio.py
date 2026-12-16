@@ -15,7 +15,7 @@ import zlib
 
 from aioesphomeapi import EntityCategory
 
-from pairing import paired_client
+from pairing import confirm_setup, paired_client
 
 PINS_ONLY = sys.argv[1:] == ["--pins"]
 if not PINS_ONLY and len(sys.argv) != 4:
@@ -864,6 +864,7 @@ def start_agent(images, agent=None):
     environment = dict(os.environ, WALLVIEW_RADIO_SERIAL=SERIAL, WALLVIEW_RADIO_IMAGES=images, PATH=TOOLS + os.pathsep + os.environ.get("PATH", ""))
     with open(AGENT_LOG, "a") as log:
         agent = subprocess.Popen([agent or AGENT], env=environment, stdout=log, stderr=subprocess.STDOUT)
+    confirm_setup()
     for _ in range(50):
         time.sleep(0.2)
         try:

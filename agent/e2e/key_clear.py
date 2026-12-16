@@ -6,7 +6,7 @@ import sys
 from aioesphomeapi import APIClient
 from aioesphomeapi.core import APIConnectionError
 
-from pairing import ZERO, refused_during_setup
+from pairing import ZERO, confirm_setup, refused_during_setup
 
 HOST = "127.0.0.1"
 DATA = sys.argv[1]
@@ -101,9 +101,15 @@ async def main():
     results.append(("api.key removed", not os.path.exists(KEY_FILE)))
     results.append(("kiosk signed out", sign_in_generation() == before + 1))
 
-    client = APIClient(HOST, 6053, None)
-    await client.connect(login=True)
-    info = await client.device_info()
+    try:
+        unexpected = await session(None)
+    except APIConnectionError:
+        results.append(("removal leaves setup locked", True))
+    else:
+        unexpected.force_disconnect()
+        sys.exit("FAIL removal allowed a new connection without confirmation")
+    confirm_setup()
+    client = await session(None)
     await inventory(client, False, False, results)
     await client.disconnect()
 

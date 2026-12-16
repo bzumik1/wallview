@@ -2,9 +2,12 @@ mod entities;
 mod frame;
 pub mod logs;
 mod mdns;
+mod pairing;
 
-use std::fs;
+pub use pairing::Pairing;
+
 use std::io;
+use std::os::fd::AsRawFd;
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -131,20 +134,11 @@ pub struct KeyStore {
     path: String,
     key: Arc<Mutex<Option<[u8; 32]>>>,
     generation: Arc<AtomicU64>,
+    access: Arc<pairing::Access>,
+    advertisement: Arc<Mutex<Option<mdns::Advertisement>>>,
 }
 
 impl KeyStore {
-    pub fn load(path: &str) -> Self {
-        match crate::storage::make_private(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => crate::log_warning!("cannot restrict {path}: {error}"),
-            _ => {}
-        }
-        let key = fs::read_to_string(path).ok().and_then(|text| {
-            base64::engine::general_purpose::STANDARD.decode(text.trim()).ok()?.try_into().ok()
-        });
-        KeyStore { path: path.to_string(), key: Arc::new(Mutex::new(key)), generation: Arc::new(AtomicU64::new(0)) }
-    }
-
     pub fn current(&self) -> Option<[u8; 32]> {
         *self.key.lock().unwrap()
     }
@@ -253,26 +247,42 @@ pub struct Services {
 }
 
 pub fn serve(device: Device, keys: KeyStore, services: Services) {
-    let advertisement = mdns::Advertisement::start(&device, keys.current().is_some());
-    let listener = match TcpListener::bind(("0.0.0.0", PORT)) {
-        Ok(listener) => listener,
-        Err(error) => {
-            crate::log_err!("cannot listen on port {PORT}: {error}");
+    loop {
+        keys.wait_for_access();
+        let listener = match TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)) {
+            Ok(listener) => listener,
+            Err(error) => {
+                crate::log_err!("cannot listen on port {PORT}: {error}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(error) = listener.set_nonblocking(true) {
+            crate::log_err!("cannot configure ESPHome listener: {error}");
             std::process::exit(1);
         }
-    };
-    let advertisement = Arc::new(Mutex::new(advertisement));
-    for stream in listener.incoming().flatten() {
-        let device = device.clone();
-        let keys = keys.clone();
-        let advertisement = advertisement.clone();
-        let services = services.clone();
-        thread::spawn(move || {
-            let peer = stream.peer_addr().map(|address| address.to_string()).unwrap_or_default();
-            if let Err(error) = handle_client(stream, &device, &keys, &advertisement, &services) {
-                crate::log_notice!("{peer}: {error}");
+        keys.advertise(&device);
+        while keys.pairing() != Pairing::Locked {
+            let mut ready = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            if unsafe { libc::poll(&mut ready, 1, 1000) } <= 0 {
+                continue;
             }
-        });
+            let Ok((stream, _)) = listener.accept() else { continue };
+            if keys.pairing() == Pairing::Locked {
+                break;
+            }
+            let device = device.clone();
+            let keys = keys.clone();
+            let services = services.clone();
+            thread::spawn(move || {
+                let peer = stream.peer_addr().map(|address| address.to_string()).unwrap_or_default();
+                if let Err(error) = handle_client(stream, &device, &keys, &services) {
+                    crate::log_notice!("{peer}: {error}");
+                }
+            });
+        }
+        drop(listener);
+        keys.expire_setup(Instant::now());
+        keys.advertise(&device);
     }
 }
 
@@ -317,7 +327,6 @@ fn handle_client(
     stream: TcpStream,
     device: &Device,
     keys: &KeyStore,
-    advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
     services: &Services,
 ) -> io::Result<()> {
     let incidents = &services.incidents;
@@ -328,12 +337,15 @@ fn handle_client(
     let socket = stream.try_clone()?;
     socket.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let key_session = keys.snapshot();
+    if keys.pairing() == Pairing::Locked {
+        return Ok(());
+    }
     let connection = Connection::accept(stream, key_session.key, &device.node_name(), &device.id)?;
     socket.set_read_timeout(None)?;
     let _counted = key_session.key.is_some().then(KeyedConnection::open);
     let sender = connection.sender();
     let mut session = incidents.session(peer, Instant::now());
-    let result = serve_client(connection, &sender, device, keys, key_session, advertisement, services, &mut session, link);
+    let result = serve_client(connection, &sender, device, keys, key_session, services, &mut session, link);
     if sender.keyed() {
         device.tokens.api_closed(link.id);
         device.voice.fillers().closed(link.id);
@@ -400,7 +412,6 @@ fn serve_client(
     device: &Device,
     keys: &KeyStore,
     key_session: KeySession,
-    advertisement: &Arc<Mutex<Option<mdns::Advertisement>>>,
     services: &Services,
     session: &mut Session,
     link: ApiLink,
@@ -446,7 +457,7 @@ fn serve_client(
     let mut last_sensors = Instant::now();
     let mut last_states = Instant::now();
     loop {
-        if keys.generation() != key_session.generation {
+        if keys.generation() != key_session.generation || (key_session.key.is_none() && keys.pairing() != Pairing::Unprovisioned) {
             sender.close();
             return Ok(Ending::Closed);
         }
@@ -457,11 +468,11 @@ fn serve_client(
                 if key_session.key.is_some() {
                     *LAST_KEYED_MESSAGE.lock().unwrap() = Some(Instant::now());
                 }
-                if keys.generation() != key_session.generation {
+                if keys.generation() != key_session.generation || (key_session.key.is_none() && keys.pairing() != Pairing::Unprovisioned) {
                     sender.close();
                     return Ok(Ending::Closed);
                 }
-                let connection = ClientContext { sender, device, keys, key_session, advertisement, services, link };
+                let connection = ClientContext { sender, device, keys, key_session, services, link };
                 if !handle_message(&connection, message_type, &data, &mut subscriptions, session)? {
                     return Ok(Ending::Closed);
                 }
@@ -682,7 +693,6 @@ struct ClientContext<'a> {
     device: &'a Device,
     keys: &'a KeyStore,
     key_session: KeySession,
-    advertisement: &'a Arc<Mutex<Option<mdns::Advertisement>>>,
     services: &'a Services,
     link: ApiLink,
 }
@@ -895,7 +905,7 @@ fn setup_message(message_type: u16, encrypted: bool) -> bool {
 
 fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subscriptions: &mut Subscriptions, session: &mut Session) -> io::Result<bool> {
     use message_type::*;
-    let ClientContext { sender, device, keys, key_session, advertisement, services, .. } = *context;
+    let ClientContext { sender, device, keys, key_session, services, .. } = *context;
     let incidents = &services.incidents;
     if !subscriptions.hello && message_type != HELLO_REQUEST {
         return Ok(false);
@@ -1061,24 +1071,12 @@ fn handle_message(context: &ClientContext, message_type: u16, data: &[u8], subsc
                 .and_then(|request| base64::engine::general_purpose::STANDARD.decode(&request.key).ok())
                 .map_or(KeyChange::Reject, |key| key_change(&key, key_session.key.is_some()));
             let success = match change {
-                KeyChange::Store(key) => keys.store(key_session, key).is_ok(),
-                KeyChange::Clear => {
-                    let cleared = device.invalidate_sign_in().and_then(|()| keys.clear(key_session)).is_ok();
-                    if cleared {
-                        crate::radio::forget_rest_client();
-                        device.tokens.sign_out();
-                    }
-                    cleared
-                }
+                KeyChange::Store(key) => keys.install(key_session, key).is_ok(),
+                KeyChange::Clear => keys.remove_pairing(device, key_session).is_ok(),
                 KeyChange::Reject => false,
             };
             let reply = send_message(sender, NOISE_ENCRYPTION_SET_KEY_RESPONSE, NoiseEncryptionSetKeyResponse { success });
-            finish_key_change(change, success, reply, || {
-                let mut advertisement = advertisement.lock().unwrap();
-                let keyed = keys.current().is_some();
-                *advertisement = None;
-                *advertisement = mdns::Advertisement::start(device, keyed);
-            }, || device.restart_kiosk_signed_out())?;
+            finish_key_change(change, success, reply, || keys.advertise(device), || device.restart_kiosk_signed_out())?;
         }
         _ => {}
     }
@@ -1091,6 +1089,7 @@ fn custom_sounds_listing_stale(at_connect: bool, now: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use super::*;
     use crate::bluetooth::Advertisement;
 

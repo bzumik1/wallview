@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from aioesphomeapi import APIClient
 
@@ -172,6 +173,60 @@ async def provision_and_watch():
     return before, keyed, key
 
 
+def locked_boot(agent, reason, repair=None):
+    process = subprocess.Popen([agent], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(50):
+            try:
+                client, reader, state = first_state()
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.1)
+        else:
+            sys.exit("FAIL no panel state while " + reason)
+        with client, reader, socket.socket() as api:
+            api.settimeout(1)
+            if api.connect_ex(("127.0.0.1", 6053)) == 0:
+                sys.exit("FAIL API listener while " + reason)
+            ha = state["home_assistant"]
+            if ha.get("pairing") != "locked" or ha["api_key"] or ha["connected"]:
+                sys.exit("FAIL wrong panel status while " + reason)
+            if repair:
+                repair()
+                client.settimeout(10)
+                if not wait_for(reader, lambda line: line["home_assistant"]["pairing"] == "paired", timeout=10):
+                    sys.exit("FAIL no recovery without restart")
+                print("PASS the same agent recovers the repaired key")
+    finally:
+        process.terminate()
+        log, _ = process.communicate(timeout=5)
+    if b"ESPHome pairing locked" not in log:
+        sys.exit("FAIL missing log while " + reason)
+    print("PASS panel state available and API closed while " + reason)
+
+
+def locked_cases(agent):
+    key = Path("/data/wallview/api.key")
+    locked_boot(agent, "storage is starting")
+    Path("/run/wallview/storage-ready").touch()
+    locked_boot(agent, "the key is absent")
+    for reason, content in (("the key is malformed", "bad"), ("the key is zero", ZERO)):
+        key.write_text(content)
+        locked_boot(agent, reason)
+        if key.read_text() != content:
+            sys.exit("FAIL key file changed while " + reason)
+    key.write_bytes(base64.b64encode(os.urandom(32)))
+    key.chmod(0)
+    locked_boot(agent, "the key file has no read permission", lambda: key.chmod(0o600))
+    key.unlink()
+    key.symlink_to("missing")
+    locked_boot(agent, "the key is a dangling symlink")
+    key.unlink()
+    subprocess.run(["mount", "-o", "remount,bind,ro", "/data"], check=True)
+    locked_boot(agent, "the settings volume is read-only")
+    subprocess.run(["mount", "-o", "remount,bind,rw", "/data"], check=True)
+
+
 def main():
     results = []
     status = os.stat(SOCKET)
@@ -197,8 +252,8 @@ def main():
     results.append(("state pushed after the time event", synced is not None))
     before, keyed, key = asyncio.run(provision_and_watch())
     results.extend(asyncio.run(voice_facts_and_refusals(key)))
-    results.append(("no key before provisioning", before["api_key"] is False))
-    results.append(("state pushed when a key is stored", keyed is not None))
+    results.append(("no key before provisioning", before["api_key"] is False and before["pairing"] == "unprovisioned"))
+    results.append(("state pushed when a key is stored", keyed is not None and keyed["home_assistant"]["pairing"] == "paired"))
     client, reader, _ = first_state()
     during, idle, after = asyncio.run(keyed_connection(reader, key))
     client.close()
@@ -210,4 +265,7 @@ def main():
     sys.exit(0 if all(ok for _, ok in results) else 1)
 
 
-main()
+if sys.argv[1] == "locked":
+    locked_cases(sys.argv[2])
+else:
+    main()

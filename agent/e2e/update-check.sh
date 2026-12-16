@@ -30,6 +30,7 @@ mkdir -p '$WORK/www/channels'
 server=\$!
 '$AGENT' > '$WORK/agent.log' 2>&1 &
 agent=\$!
+'$PYTHON' '$HERE/pairing.py'
 for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 6053 2>/dev/null && nc -z 127.0.0.1 8765 2>/dev/null && break; done
 status=0
 '$PYTHON' '$HERE/update_check.py' '$WORK/www/channels' || status=\$?

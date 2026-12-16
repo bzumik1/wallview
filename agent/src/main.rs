@@ -129,7 +129,7 @@ fn main() {
     let radio = device.radio.clone();
     let (node_name, friendly_name, serial_number) = (device.node_name(), device.name.clone(), device.id.clone());
     thread::spawn(move || radio::run(radio, node_name, friendly_name, serial_number));
-    let keys = esphome::KeyStore::load(API_KEY);
+    let keys = esphome::KeyStore::open();
     let (ui_device, ui_keys) = (device.clone(), keys.clone());
     thread::spawn(move || ui::run(ui_device, ui_keys));
     let incidents = incidents::Incidents::new();

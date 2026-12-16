@@ -33,6 +33,7 @@ status=0
 for phase in choose restarted; do
 	'$AGENT' >> '$WORK/agent.log' 2>&1 &
 	agent=\$!
+	'$PYTHON' '$HERE/pairing.py'
 	for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 6053 2>/dev/null && break; done
 	'$PYTHON' '$HERE/language.py' \$phase || status=\$?
 	kill \$agent 2>/dev/null || true
