@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 
 from aioesphomeapi import APIClient, UpdateCommand
 
@@ -100,6 +101,7 @@ def pending_is(expected):
     record = fields(PENDING)
     identifier = record.pop("id", "")
     boot = record.pop("boot", "")
+    record.pop("requested", None)
     return record == expected and len(identifier) == 16 and boot == boot_id()
 
 
@@ -206,7 +208,7 @@ class Panel:
         self.client.update_command(key=update.key, command=UpdateCommand.CHECK)
         await asyncio.sleep(2)
         self.client.update_command(key=update.key, command=UpdateCommand.INSTALL)
-        if phase == "installing":
+        if phase in ("installing", "unknown"):
             return await self.last_update(phase, timeout)
         await self.wait(lambda: fields(RESULT).get("id") != before, timeout)
         return await self.last_update(phase, timeout, fields(RESULT).get("reason"))
@@ -246,15 +248,17 @@ async def recover_records(panel, check):
         check(f"the watcher retries the {broken} record with its own id", await panel.wait(lambda: not os.path.exists(PENDING)
               and fields(RESULT).get("id") == identifier and fields(RESULT).get("result") == "failed", 10))
         await panel.stop()
-    set_status(switched=1)
-    write_pending(identifier="00000000000000ad")
+    set_status(switched=1, b=("bad", "trial-failed", "2026.12.1"))
+    write_pending(boot=boot_id(), identifier="00000000000000ad")
+    with open(REFUSAL, "w") as file:
+        file.write("pre-install refused")
     with open(RESULT, "w") as file:
         file.write("result=good\nversion=2026.12.1\nreason=\nid=00000000000000ad\nhold_version=2026.12.0\nhold_reason=left\nswitched=A\n")
     await panel.start()
     check("recovery finishes the saved hold and switch before clearing pending", await panel.wait(lambda: not os.path.exists(PENDING))
           and fields(HOLD) == {"version": "2026.12.0", "reason": "left"} and read(SWITCHED).strip() == "A" and fields(RESULT).get("result") == "good")
     await panel.stop()
-    for path in (PENDING, RESULT, HOLD, SWITCHED):
+    for path in (PENDING, RESULT, HOLD, SWITCHED, REFUSAL):
         if os.path.exists(path):
             os.remove(path)
 
@@ -393,6 +397,99 @@ async def recover_retirement(panel, check):
         await panel.stop()
 
 
+async def recover_writer(panel, check):
+    operation = os.path.join(STATE, "operation")
+    identity = os.path.join(WORK, "boot-id")
+    original = read(identity)
+    set_running("2026.12.0")
+    for mode in ("empty", "unreadable", "queued"):
+        clear_logs()
+        set_status(b=("bad", "trial-failed", "2026.11.0"))
+        write_pending(boot="" if mode == "empty" else boot_id(), identifier="00000000000000da")
+        if mode == "queued":
+            with open(PENDING, "a") as file:
+                file.write(f"requested={int(time.clock_gettime(time.CLOCK_BOOTTIME))}\n")
+        else:
+            with open(operation, "w") as file:
+                file.write("installing")
+        if mode == "unreadable":
+            open(identity, "w").close()
+        before = read(RESULT)
+        await panel.start()
+        check(f"{mode} keeps stale trial failure pending", await panel.wait(lambda: panel.text(LAST_UPDATE) == "unknown", 8)
+              and os.path.exists(PENDING) and read(RESULT) == before and not os.path.exists(HOLD))
+        if mode == "queued":
+            with open(operation, "w") as file:
+                file.write("installing")
+            await asyncio.sleep(6)
+        if mode == "unreadable":
+            with open(identity, "w") as file:
+                file.write(original)
+        if mode == "empty":
+            with open(REFUSAL, "w") as file:
+                file.write("unattributed refusal")
+        set_status(primary="B", b=("trial", "none", "2026.12.1"))
+        os.remove(operation)
+        check(f"{mode} waits for the fresh trial without a restart", await panel.wait(lambda: panel.text(LAST_UPDATE) == "installing", 12)
+              and fields(PENDING).get("id") == "00000000000000da" and read(RESULT) == before and not os.path.exists(HOLD)
+              and "wallview-boot release" in read(CALLS) and "reboot" not in read(CALLS))
+        await panel.stop()
+        if os.path.exists(REFUSAL):
+            os.remove(REFUSAL)
+
+
+async def recover_idle_refusal(panel, check):
+    operation = os.path.join(STATE, "operation")
+    identity = os.path.join(WORK, "boot-id")
+    original = read(identity)
+    set_running("2026.12.0")
+    for number, mode in enumerate(("matched", "missing", "retry", "unreadable", "same-version"), start=0xdb):
+        identifier = f"{number:016x}"
+        clear_logs()
+        old_version = "2026.12.1" if mode in ("matched", "same-version") else "2026.11.0"
+        set_status(b=("bad", "trial-failed", old_version))
+        write_pending(boot="" if mode == "missing" else boot_id(), identifier=identifier)
+        with open(operation, "w") as file:
+            file.write("installing")
+        if mode in ("retry", "unreadable"):
+            open(identity, "w").close()
+        await panel.start()
+        check(f"{mode} observes the busy installer before idle", await panel.wait(lambda: panel.text(LAST_UPDATE) == "unknown"
+              and "wallview-boot hold 900" in read(CALLS), 8) and fields(PENDING).get("id") == identifier)
+        if mode in ("matched", "same-version"):
+            open(identity, "w").close()
+        if mode != "same-version":
+            with open(REFUSAL, "w") as file:
+                file.write("pre-install refused")
+        os.remove(operation)
+        check(f"{mode} reaches idle with the previous trial failure unchanged",
+              await panel.wait(lambda: "wallview-boot release" in read(CALLS), 12)
+              and fields(STATUS).get("slot_b_version") == old_version and fields(STATUS).get("slot_b_reason") == "trial-failed")
+        if mode == "matched":
+            check("the confirmed boot still identifies the refusal while its id is unreadable", await panel.wait(
+                lambda: fields(RESULT).get("id") == identifier and fields(RESULT).get("result") == "refused", 3))
+        if mode in ("retry", "unreadable"):
+            check(f"{mode} waits for another identity read", await panel.wait(
+                lambda: "boot id" in (panel.text(LAST_UPDATE_DETAIL) or ""), 3) and fields(PENDING).get("id") == identifier)
+        if mode in ("matched", "retry"):
+            with open(identity, "w") as file:
+                file.write(original)
+        expected = "failed" if mode in ("missing", "unreadable", "same-version") else "refused"
+        phase, detail = await panel.last_update(expected, 12)
+        reason = "trial failure" in detail if expected == "failed" else detail == "pre-install refused"
+        result = fields(RESULT)
+        check(f"{mode} settles the original request without borrowing an old verdict", phase == expected and reason
+              and result.get("result") == expected and result.get("id") == identifier and result.get("version") == "2026.12.1"
+              and not os.path.exists(PENDING) and not os.path.exists(HOLD) and not incident("update_rolled_back")
+              and not panel.event("rolled back") and "reboot" not in read(CALLS))
+        await panel.stop()
+        if mode in ("unreadable", "same-version"):
+            with open(identity, "w") as file:
+                file.write(original)
+        if mode != "same-version":
+            os.remove(REFUSAL)
+
+
 async def main():
     results = []
 
@@ -441,6 +538,29 @@ async def main():
     check("the reboot hold is released after a refusal", "wallview-boot release" in read(CALLS) and not os.path.exists(PENDING))
 
     clear_logs()
+    set_status(b=("bad", "trial-failed", "2026.12.1"))
+    publish("2026.12.1", bundle("2026.12.1", "lost-reply=1\nrefuse=try again later\n"))
+    await panel.install("unknown")
+    check("a lost reply keeps the original pending id while writing", await panel.wait(lambda: panel.text(LAST_UPDATE) == "unknown" and os.path.exists(PENDING)))
+    pending_id = fields(PENDING).get("id")
+    phase, detail = await panel.last_update("refused")
+    check("after idle the refusal belongs to that install", phase == "refused" and detail == "try again later" and fields(RESULT).get("id") == pending_id and not os.path.exists(PENDING))
+    check("a lost reply does not repeat the install or reboot", len([call for call in rauc_calls() if call["call"] == "install"]) == 1 and "reboot" not in read(CALLS))
+
+    clear_logs()
+    publish("2026.12.1", bundle("2026.12.1", "lost-reply=1\nfail=failed before writing\n"))
+    await panel.install("unknown")
+    pending_id = fields(PENDING).get("id")
+    phase, detail = await panel.last_update("failed")
+    installs = [call for call in rauc_calls() if call["call"] == "install"]
+    check("the retry clears the previous refusal before calling RAUC once", len(installs) == 1 and not installs[0]["refusal_present"])
+    check("a live same-version retry cannot roll back before reboot", pending_id and phase == "failed" and "trial failure" in detail
+          and fields(RESULT).get("id") == pending_id and fields(RESULT).get("result") == "failed"
+          and not os.path.exists(PENDING) and not os.path.exists(HOLD) and not incident("update_rolled_back")
+          and not panel.event("rolled back") and "reboot" not in read(CALLS))
+
+    clear_logs()
+    set_status()
     content = bundle("2026.12.1")
     publish("2026.12.1", content)
     update_key = panel.entities["WallView OS"].key
@@ -486,7 +606,36 @@ async def main():
     check("a replay sends the result again as a repeat", replayed.get("result_id") == good.get("result_id") and replayed.get("repeat") == "true")
     await panel.stop()
 
+    await recover_writer(panel, check)
+    await recover_idle_refusal(panel, check)
     set_running("2026.12.0")
+    operation = os.path.join(STATE, "operation")
+    for old, probe in [("good", "installing"), ("bad", "unavailable")]:
+        clear_logs()
+        set_status(b=(old, "trial-failed" if old == "bad" else "none", "2026.11.0"))
+        write_pending(boot=boot_id())
+        before = read(RESULT)
+        with open(operation, "w") as file:
+            file.write(probe)
+        await panel.start()
+        phase, detail = await panel.last_update("unknown")
+        check(f"RAUC {probe} defers the old {old} slot", phase == "unknown" and read(RESULT) == before and not os.path.exists(HOLD) and os.path.exists(PENDING))
+        check(f"RAUC {probe} holds supervisor restarts", await panel.wait(lambda: "wallview-boot hold 900" in read(CALLS)))
+        if old == "good":
+            set_status(primary="B", b=("trial", "none", "2026.12.1"))
+            os.remove(operation)
+            phase, detail = await panel.last_update("installing")
+            check("idle reads the new trial state without restarting", phase == "installing" and "next restart" in detail and "reboot" not in read(CALLS) and os.path.exists(PENDING))
+        else:
+            with open(REFUSAL, "w") as file:
+                file.write("pre-install refused")
+            os.remove(operation)
+            phase, detail = await panel.last_update("refused")
+            check("a recovered bus reports the refusal instead of an old rollback", phase == "refused" and detail == "pre-install refused" and fields(RESULT).get("id") == "00000000000000aa" and not os.path.exists(HOLD))
+            os.remove(REFUSAL)
+        check(f"RAUC idle releases the hold after {probe}", "wallview-boot release" in read(CALLS))
+        await panel.stop()
+
     set_status(booted="A", a=("good", "none", "2026.12.0"), b=("installing", "none", "2026.11.0"))
     write_pending(boot=boot_id())
     with open(os.path.join(STATE, "operation"), "w") as file:
@@ -506,7 +655,7 @@ async def main():
 
     clear_logs()
     set_status(booted="A", switched=1, a=("good", "none", "2026.12.0"), b=("bad", "trial-failed", "2026.12.1"))
-    write_pending(identifier="00000000000000cc")
+    write_pending(boot=f"{int(boot_id(), 16) ^ 1:08x}", identifier="00000000000000cc")
     for path in (HOLD, RESULT, SWITCHED):
         os.mkdir(path + ".new")
         await panel.start()

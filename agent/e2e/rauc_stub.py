@@ -81,6 +81,8 @@ class Installer(dbus.service.Object):
             return self.finish(0, "")
 
         GLib.timeout_add(400, step)
+        if "lost-reply" in fields:
+            raise dbus.exceptions.DBusException("reply lost", name="org.freedesktop.DBus.Error.NoReply")
 
     def finish(self, code, error):
         self.last_error = error
@@ -99,7 +101,10 @@ class Installer(dbus.service.Object):
         if name == "Operation":
             if os.path.exists(OPERATION):
                 with open(OPERATION) as file:
-                    return dbus.String(file.read().strip())
+                    operation = file.read().strip()
+                if operation == "unavailable":
+                    raise dbus.exceptions.DBusException("operation unavailable")
+                return dbus.String(operation)
             return dbus.String(self.operation)
         if name == "LastError":
             return dbus.String(self.last_error)

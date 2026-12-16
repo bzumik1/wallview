@@ -72,6 +72,8 @@ mount -o loop '$WORK/data.img' '$WORK/data'
 mount --bind '$WORK/data' /data
 mount -t tmpfs tmpfs /run
 mount --bind '$WORK/os-release' /etc/os-release
+cat /proc/sys/kernel/random/boot_id > '$WORK/boot-id'
+mount --bind '$WORK/boot-id' /proc/sys/kernel/random/boot_id
 mount -t overlay overlay -o 'lowerdir=/usr/lib,upperdir=$WORK/lib-upper,workdir=$WORK/lib-work' /usr/lib
 mkdir -p /data/wallview /run/wallview
 touch /run/wallview/storage-ready

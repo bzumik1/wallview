@@ -179,20 +179,111 @@ fn write_pending(pending: &Pending) -> Result<(), String> {
     storage::write_durably(PENDING_FILE, pending.format().as_bytes()).map_err(|error| format!("cannot record the update on /data: {error}"))
 }
 
-fn new_pending(kind: Kind, version: &str, from: &str, slot: Slot) -> Pending {
+fn new_pending(kind: Kind, version: &str, from: &str, slot: Slot, boot: String) -> Pending {
     Pending {
         kind,
         version: version.into(),
         from: from.into(),
         slot,
         id: format!("{:016x}", random_number()),
-        boot: clock::boot_id().unwrap_or_default(),
+        boot,
+        requested: None,
     }
 }
 
-fn still_writing(pending: &Pending) -> bool {
-    let same_boot = !pending.boot.is_empty() && clock::boot_id().as_deref() == Some(pending.boot.as_str());
-    same_boot && install::rauc_busy().unwrap_or(true)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallBoot {
+    Current,
+    Other,
+    Unknown,
+}
+
+fn valid_boot_id(saved: &str) -> bool {
+    saved.len() == 8 && saved.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn install_boot(saved: &str, current: Option<&str>, following: bool) -> InstallBoot {
+    if following {
+        return InstallBoot::Current;
+    }
+    match current {
+        Some(id) if valid_boot_id(saved) => {
+            if saved.eq_ignore_ascii_case(id) { InstallBoot::Current } else { InstallBoot::Other }
+        }
+        _ => InstallBoot::Unknown,
+    }
+}
+
+#[derive(Default)]
+struct Identity {
+    pending_id: String,
+    saved: String,
+    confirmed: bool,
+    retried: bool,
+}
+
+struct Writer {
+    identity: Identity,
+    start: Instant,
+    grace: Duration,
+    next_renewal: Duration,
+    polling: bool,
+    held: bool,
+}
+
+impl Writer {
+    fn new(start: Instant, grace: Duration) -> Self {
+        Self { identity: Identity::default(), start, grace, next_renewal: Duration::ZERO, polling: false, held: false }
+    }
+
+    fn identify(&mut self, id: &str, saved: &str, current: Option<&str>, following: bool) -> InstallBoot {
+        if self.identity.pending_id != id || self.identity.saved != saved {
+            self.identity = Identity { pending_id: id.into(), saved: saved.into(), ..Identity::default() };
+        }
+        let boot = install_boot(saved, current, following);
+        if boot == InstallBoot::Unknown && self.identity.confirmed {
+            return InstallBoot::Current;
+        }
+        self.identity.confirmed = boot == InstallBoot::Current;
+        boot
+    }
+
+    fn retry_identity(&mut self) -> bool {
+        if self.identity.retried || self.identity.confirmed || !valid_boot_id(&self.identity.saved) {
+            return false;
+        }
+        self.identity.retried = true;
+        self.polling = true;
+        true
+    }
+
+    fn waiting(&mut self, busy: Option<bool>, now: Instant) -> bool {
+        if busy == Some(true) {
+            self.grace = Duration::ZERO;
+        }
+        self.polling = busy != Some(false) || now.duration_since(self.start) < self.grace;
+        self.polling
+    }
+
+    fn renew_at(&mut self, now: Instant) -> bool {
+        let elapsed = now.duration_since(self.start);
+        if elapsed >= RENEW_LIMIT || elapsed < self.next_renewal {
+            return false;
+        }
+        self.next_renewal = elapsed + WAIT_INTERVAL;
+        true
+    }
+
+    fn renew(&mut self) {
+        if self.renew_at(Instant::now()) {
+            if command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
+                self.held = true;
+            } else {
+                self.next_renewal = Duration::ZERO;
+                crate::log_warning!("update: cannot renew the reboot hold while waiting for RAUC");
+            }
+        }
+    }
 }
 
 fn finish_switch(outcome: &Outcome, slot: Slot) -> std::io::Result<()> {
@@ -534,7 +625,7 @@ impl Update {
         }
     }
 
-    fn accept(offer: Option<Offer>, hold: Option<&Hold>, channel: Channel, source: &str) -> Result<(Offer, String, Slot), Finished> {
+    fn accept(offer: Option<Offer>, hold: Option<&Hold>, channel: Channel, source: &str) -> Result<(Offer, String, Slot, String), Finished> {
         let offer = offer.ok_or_else(|| refused("", "no update is offered; press Check for updates first"))?;
         let version = offer.version.clone();
         match channel::judge(os_release::version(), &offer, hold, channel) {
@@ -543,21 +634,21 @@ impl Update {
             Verdict::Refused(reason) => return Err(refused(&version, reason)),
         }
         let booted = ready_for_change().map_err(|reason| refused(&version, reason))?;
-        clock::boot_id().ok_or_else(|| refused(&version, "cannot read the boot id to record the update"))?;
+        let boot = clock::boot_id().ok_or_else(|| refused(&version, "cannot read the boot id to record the update"))?;
         install::check_space(offer.size).map_err(|reason| refused(&version, reason))?;
         let url = install::bundle_url(source, &offer.bundle).map_err(|reason| refused(&version, reason))?;
-        Ok((offer, url, booted))
+        Ok((offer, url, booted, boot))
     }
 
     fn install_offer(&self, offer: Option<Offer>, hold: Option<Hold>, channel: Channel, source: String) {
-        let (offer, url, booted) = match Update::accept(offer, hold.as_ref(), channel, &source) {
+        let (offer, url, booted, boot) = match Update::accept(offer, hold.as_ref(), channel, &source) {
             Ok(accepted) => accepted,
             Err(finished) => return self.conclude(finished),
         };
         let version = offer.version.clone();
         let target = booted.other();
         crate::log_info!("update: installing {version} from {url} into slot {}", target.letter());
-        let pending = new_pending(Kind::Install, &version, os_release::version_or_unknown(), target);
+        let mut pending = new_pending(Kind::Install, &version, os_release::version_or_unknown(), target, boot);
         let progress = |phase: Phase, percent: f32| {
             let detail = match phase {
                 Phase::Downloading => format!("downloading {version}"),
@@ -567,6 +658,7 @@ impl Update {
         };
         let mut recorded = false;
         match install::run(&url, &offer, &progress, || {
+            pending.requested = Some(clock::uptime() as u64);
             let result = write_pending(&pending);
             recorded = result.is_ok() || self.owns_pending(&pending);
             result
@@ -603,7 +695,7 @@ impl Update {
             Ok(accepted) => accepted,
             Err(reason) => return self.conclude(refused("", reason)),
         };
-        let pending = new_pending(Kind::Previous, &version, &running, target);
+        let pending = new_pending(Kind::Previous, &version, &running, target, clock::boot_id().unwrap_or_default());
         if let Err(reason) = write_pending(&pending) {
             let id = self.owns_pending(&pending).then_some(pending.id);
             return self.conclude(Finished { id, ..failed(&version, reason) });
@@ -750,27 +842,73 @@ impl Update {
         self.retry_record(|| read_record(SWITCHED_FILE, |text| Slot::parse(text.trim())))
     }
 
-    fn settle(&self, following: bool) -> Option<Duration> {
-        if !following {
+    fn settle(&self, owner: Option<&Pending>, writer: &mut Option<Writer>) -> Option<Duration> {
+        let following = owner.is_some();
+        if !following && !writer.as_ref().is_some_and(|watch| watch.polling) {
             let mut state = self.shared.state.lock().unwrap();
             if state.busy {
                 return Some(WAIT_INTERVAL);
             }
             state.busy = true;
         }
-        let pending = self.retry_record(read_pending);
-        let status = read_status();
-        let stored = self.saved_result(pending.as_ref(), status.as_ref());
-        if let (Some(record), Some(outcome)) = (&pending, &stored) {
-            if record.id == outcome.id {
-                let clear = status.as_ref().is_some_and(|state| state.valid && state.switched_by_golden == Some(false));
-                self.save_result(outcome.clone(), true, clear);
+        let pending = owner.cloned().or_else(|| self.retry_record(read_pending));
+        let install = pending.as_ref().filter(|record| record.kind == Kind::Install);
+        let boot = install.map(|record| {
+            let watch = writer.get_or_insert_with(|| {
+                let elapsed = record.requested.filter(|_| record.from == os_release::version_or_unknown()).map(|time| (clock::uptime() as u64).saturating_sub(time));
+                let grace = elapsed.map_or(Duration::ZERO, |secs| START_GRACE.saturating_sub(Duration::from_secs(secs)));
+                Writer::new(Instant::now(), grace)
+            });
+            watch.identify(&record.id, &record.boot, clock::boot_id().as_deref(), following)
+        });
+        let mut poll = WAIT_INTERVAL;
+        let writing = writer.as_mut().filter(|_| matches!(boot, Some(InstallBoot::Current | InstallBoot::Unknown))).is_some_and(|watch| {
+            let busy = install::rauc_busy();
+            if busy == Some(false) && boot == Some(InstallBoot::Current) && install::refusal().is_some() {
+                watch.grace = Duration::ZERO;
+            }
+            if !watch.waiting(busy, Instant::now()) {
+                return false;
+            }
+            watch.renew();
+            if watch.start.elapsed() < WAIT_INTERVAL.max(watch.grace) {
+                poll = START_POLL;
+            }
+            true
+        });
+        let (status, stored) = if writing {
+            (None, None)
+        } else {
+            let refusal = (boot == Some(InstallBoot::Current)).then(install::refusal).flatten();
+            if writer.as_mut().is_some_and(|watch| std::mem::take(&mut watch.held)) || refusal.is_some() {
+                release_reboots();
+            }
+            let status = read_status();
+            let stored = self.saved_result(pending.as_ref(), status.as_ref());
+            if let (Some(record), Some(outcome)) = (&pending, &stored) {
+                if record.id == outcome.id {
+                    let clear = status.as_ref().is_some_and(|state| state.valid && state.switched_by_golden == Some(false));
+                    self.save_result(outcome.clone(), true, clear);
+                    return None;
+                }
+            }
+            if boot == Some(InstallBoot::Unknown) && writer.as_mut().is_some_and(Writer::retry_identity) {
+                self.show(Live::new(Phase::Unknown, install.map_or("", |record| record.version.as_str()), "waiting to confirm the install boot id", None));
+                return Some(START_POLL);
+            }
+            if let (Some(record), Some(reason)) = (install, refusal) {
+                self.conclude(Finished { id: Some(record.id.clone()), ..refused(&record.version, reason) });
                 return None;
             }
-        }
-        let writing = pending.as_ref().is_some_and(still_writing);
+            (status, stored)
+        };
         let reported = self.reported_switch(status.as_ref(), pending.is_some());
-        let resolution = outcome::resolve(status.as_ref(), pending.as_ref(), reported, os_release::version_or_unknown(), writing);
+        let install_state = match (writing, boot) {
+            (true, _) => outcome::InstallState::Writing,
+            (false, Some(InstallBoot::Current)) => outcome::InstallState::IdleOnInstallBoot,
+            _ => outcome::InstallState::Idle,
+        };
+        let resolution = outcome::resolve(status.as_ref(), pending.as_ref(), reported, os_release::version_or_unknown(), install_state);
         let (live, interval) = match resolution {
             Resolution::Nothing => {
                 if let Some(outcome) = stored.filter(|_| status.as_ref().is_some_and(|state| state.valid && state.booted.is_some() && state.switched_by_golden.is_some())) {
@@ -785,7 +923,7 @@ impl Update {
             }
             Resolution::Verifying(version) => (Some(Live::new(Phase::Verifying, &version, format!("{version} runs on trial until it is marked good"), None)), Some(VERIFY_INTERVAL)),
             Resolution::Waiting(version) => (Some(Live::new(Phase::Installing, &version, format!("{version} starts at the next restart"), None)), Some(WAIT_INTERVAL)),
-            Resolution::Unknown(reason) => (Some(Live::new(Phase::Unknown, pending.as_ref().map_or("", |pending| pending.version.as_str()), reason, None)), Some(WAIT_INTERVAL)),
+            Resolution::Unknown(reason) => (Some(Live::new(Phase::Unknown, pending.as_ref().map_or("", |pending| pending.version.as_str()), reason, None)), Some(poll)),
             Resolution::Finished(finished) => {
                 self.conclude(finished);
                 return None;
@@ -795,43 +933,18 @@ impl Update {
             Some(live) => self.show(live),
             None => self.hide(),
         }
-        if !following || interval.is_none() {
+        if (!following && !writing) || interval.is_none() {
             self.shared.state.lock().unwrap().busy = false;
         }
         interval
     }
 
     fn follow(&self, pending: &Pending) {
-        let started = Instant::now();
-        while install::rauc_busy() != Some(true) && started.elapsed() < START_GRACE {
-            thread::sleep(START_POLL);
-        }
-        let mut held = true;
-        loop {
-            match install::rauc_busy() {
-                Some(true) if held && started.elapsed() < RENEW_LIMIT => {
-                    if !command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
-                        crate::log_warning!("update: cannot renew the reboot hold while RAUC writes");
-                    }
-                }
-                Some(false) if held => {
-                    release_reboots();
-                    held = false;
-                    if let Some(reason) = install::refusal() {
-                        let finished = Finished { id: Some(pending.id.clone()), ..refused(&pending.version, reason) };
-                        self.conclude(finished);
-                        return;
-                    }
-                }
-                _ => {}
-            }
-            match self.settle(true) {
-                Some(interval) => thread::sleep(interval),
-                None => break,
-            }
-        }
-        if held {
-            release_reboots();
+        let mut watch = Writer::new(Instant::now(), START_GRACE);
+        watch.renew();
+        let mut writer = Some(watch);
+        while let Some(interval) = self.settle(Some(pending), &mut writer) {
+            thread::sleep(interval);
         }
     }
 
@@ -921,7 +1034,8 @@ pub fn run(update: Update) {
 pub fn watch(update: Update) {
     install::unmount();
     storage::wait_until_ready("the update result");
-    while let Some(interval) = update.settle(false) {
+    let mut writer = None;
+    while let Some(interval) = update.settle(None, &mut writer) {
         thread::sleep(interval);
     }
 }
@@ -929,6 +1043,62 @@ pub fn watch(update: Update) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_other_boot_skips_the_writer() {
+        assert_eq!(install_boot("", None, false), InstallBoot::Unknown);
+        assert_eq!(install_boot("", Some("12345678"), false), InstallBoot::Unknown);
+        assert_eq!(install_boot("12345678", None, false), InstallBoot::Unknown);
+        assert_eq!(install_boot("12345678", Some("12345678"), false), InstallBoot::Current);
+        assert_eq!(install_boot("12345678", Some("abcdef01"), false), InstallBoot::Other);
+        assert_eq!(install_boot("12345678", None, true), InstallBoot::Current);
+        assert_eq!(install_boot("", None, true), InstallBoot::Current);
+    }
+
+    #[test]
+    fn a_matching_boot_survives_a_failed_read_only_for_the_same_record() {
+        let mut writer = Writer::new(Instant::now(), Duration::ZERO);
+        assert_eq!(writer.identify("first", "12345678", Some("12345678"), false), InstallBoot::Current);
+        assert_eq!(writer.identify("first", "12345678", None, false), InstallBoot::Current);
+        assert_eq!(writer.identify("second", "12345678", None, false), InstallBoot::Unknown);
+        assert!(writer.retry_identity());
+        assert!(!writer.retry_identity());
+        assert_eq!(writer.identify("second", "12345678", Some("12345678"), false), InstallBoot::Current);
+        assert_eq!(writer.identify("second", "", Some("12345678"), false), InstallBoot::Unknown);
+        assert!(!writer.retry_identity());
+    }
+
+    #[test]
+    fn no_completion_and_unavailable_probes_keep_a_bounded_hold() {
+        let start = Instant::now();
+        let second = Duration::from_secs;
+        let mut writer = Writer::new(start, START_GRACE);
+        let mut expires = second(900) - install::INSTALL_LIMIT;
+        for t in (0..=1800).step_by(5) {
+            let at = second(t);
+            if t < 900 {
+                assert!(at < expires);
+            }
+            if writer.renew_at(start + at) {
+                assert!(t < 900);
+                expires = at + second(900);
+            }
+            assert!(writer.waiting(None, start + at));
+        }
+        assert!(expires <= second(1800));
+        assert!(!writer.waiting(Some(false), start + second(1801)));
+    }
+
+    #[test]
+    fn a_queued_call_can_appear_idle_before_it_starts() {
+        let start = Instant::now();
+        let mut writer = Writer::new(start, Duration::from_secs(3));
+        assert!(writer.waiting(Some(false), start));
+        assert!(writer.waiting(Some(true), start + Duration::from_secs(1)));
+        assert!(!writer.waiting(Some(false), start + Duration::from_secs(2)));
+        let mut absent = Writer::new(start, Duration::from_secs(3));
+        assert!(!absent.waiting(Some(false), start + Duration::from_secs(3)));
+    }
 
     fn offer(version: &str) -> Offer {
         Offer {
