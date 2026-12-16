@@ -10,7 +10,7 @@ use super::images::{Firmware, Image};
 use super::simulator::{Chip, Flash, GUARD_LINE, RCP_VERSION, ROUTER_GUARD_LINE};
 use super::ezsp::{self, EchoReport, FlowControl, Info};
 use super::link::Link;
-use super::{border_router_flow, flashing, flow_choice, guard_upload, resolve_flow, stored_mode, FlowGuard, CTS_LOST, probe_after_hand_flash, BridgeKind, FlowChoice, Mode, Radio, RebootHold, Service, State, FLASHING};
+use super::{border_router_flow, flashing, flow_choice, guard_upload, resolve_flow, stored_mode, FlowGuard, CTS_LOST, probe_after_hand_flash, BridgeKind, FlowChoice, Mode, Radio, Service, State};
 use crate::update::Update;
 
 fn payload(firmware: Firmware) -> Payload {
@@ -410,6 +410,42 @@ fn gated_radio(mode: Mode, images: &[Firmware]) -> Radio {
 }
 
 #[test]
+fn a_flash_record_must_identify_the_firmware_and_a_compatible_mode() {
+    assert_eq!(super::parse_marker("zigbee_ncp zigbee-coordinator\n"), Some((Firmware::ZigbeeNcp, Mode::ZigbeeCoordinator)));
+    assert_eq!(super::parse_marker("openthread_rcp off\n"), Some((Firmware::OpenThreadRcp, Mode::Off)));
+    for broken in ["", "zigbee_ncp", "unknown off", "zigbee_ncp thread", "zigbee_ncp off extra", "zigbee_ncp unknown"] {
+        assert_eq!(super::parse_marker(broken), None);
+    }
+}
+
+#[test]
+fn radio_repair_requires_live_matching_firmware_and_durable_removal() {
+    use crate::operation::Kind;
+    let radio = radio(Mode::ZigbeeCoordinator, &[Firmware::ZigbeeNcp]);
+    let gate = &radio.update.operations;
+    gate.set_radio_repair(true);
+    let running = probe(&mut Chip::running(Firmware::ZigbeeNcp), None).unwrap();
+    radio.set_running(Some(running.clone()));
+    assert!(radio.status().contains("Apply radio mode"));
+    assert_eq!(radio.wanted_service(), None);
+    assert!(gate.reserve(Kind::Restart).is_err());
+    radio.apply();
+    let (job, reservation) = radio.take_job().unwrap();
+    assert_eq!(job, super::Job::Repair(Mode::ZigbeeCoordinator));
+    for other in [Running::Silent, Running::Bootloader("1".into()), probe(&mut Chip::running(Firmware::OpenThreadRcp), None).unwrap()] {
+        assert!(radio.repair_marker(Mode::ZigbeeCoordinator, &other, || panic!("unexpected removal")).is_err());
+    }
+    assert!(radio.repair_marker(Mode::ZigbeeCoordinator, &running, || Err(std::io::ErrorKind::PermissionDenied.into())).is_err());
+    drop(reservation);
+    assert!(gate.reserve(Kind::Install).is_err());
+    let reservation = gate.reserve(Kind::Radio).unwrap();
+    radio.repair_marker(Mode::ZigbeeCoordinator, &running, || Ok(())).unwrap();
+    assert!(gate.reserve(Kind::Restart).is_err());
+    drop(reservation);
+    assert!(gate.reserve(Kind::Restart).is_ok());
+}
+
+#[test]
 fn the_update_is_never_offered_for_the_image_that_runs() {
     let mut coordinator = radio(Mode::ZigbeeCoordinator, &[]);
     coordinator.images = Arc::new(vec![Image { firmware: Firmware::ZigbeeNcp, version: "9.1.1.2".into(), path: PathBuf::from("ncp.gbl"), sha256: String::new() }]);
@@ -533,37 +569,26 @@ fn a_closed_thread_gate_turns_an_unfinished_rcp_flash_into_no_job_and_never_stor
 
 #[test]
 fn a_flash_and_an_os_update_never_run_together() {
-    let update = Update::load();
-    update.set_changing(true);
-    let refusal = RebootHold::take(&update).err().unwrap_or_default();
-    assert!(refusal.contains("WallView OS update"), "{refusal}");
-    assert!(!flashing());
-    let mut bridge = radio(Mode::ZigbeeCoordinator, &[]);
-    bridge.update = update.clone();
+    use crate::operation::Kind;
+    let bridge = radio(Mode::ZigbeeCoordinator, &[]);
+    let update = &bridge.update;
+    let owner = update.operations.reserve(Kind::Install).unwrap();
     let mut hold = None;
     assert!(!guard_upload(&bridge, &[UploadEvent::Began], &mut hold, &super::Gate::default()));
     assert!(hold.is_none());
     assert!(!flashing());
-    update.set_changing(false);
-    FLASHING.store(true, Ordering::SeqCst);
+    drop(owner);
+    let mut state = bridge.state();
+    bridge.admit(&mut state, super::Job::Update);
+    drop(state);
     update.install();
-    let outcome = update.result();
-    FLASHING.store(false, Ordering::SeqCst);
-    assert!(outcome.as_ref().is_some_and(|outcome| outcome.reason.contains("radio is being flashed")), "{:?}", outcome.map(|outcome| outcome.reason));
-    assert!(!update.changing_os());
-    assert!(super::begin_restart());
-    let refusal = RebootHold::take(&update).err().unwrap_or_default();
-    assert!(refusal.contains("restarting"), "{refusal}");
-    assert!(!flashing());
-    super::restart_issued(false);
-    assert!(super::begin_restart());
-    super::restart_issued(true);
-    let refusal = RebootHold::take(&update).err().unwrap_or_default();
-    assert!(refusal.contains("restarting"), "{refusal}");
-    super::RESTARTING.store(false, Ordering::SeqCst);
-    FLASHING.store(true, Ordering::SeqCst);
-    assert!(!super::begin_restart());
-    FLASHING.store(false, Ordering::SeqCst);
+    assert!(update.operations.refusal().unwrap().contains("radio"));
+    assert!(update.operations.reserve(Kind::Restart).is_err());
+    let job = bridge.take_job().unwrap();
+    assert!(update.operations.reserve(Kind::Previous).is_err());
+    drop(job);
+    update.operations.reserve(Kind::Restart).unwrap().restarting();
+    assert!(update.operations.reserve(Kind::Radio).is_err());
 }
 
 #[test]

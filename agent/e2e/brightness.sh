@@ -17,6 +17,8 @@ mkdir -p "$WORK/data"
 unshare -mn sh -eu -c "
 ip link set lo up
 mount --make-rprivate /
+printf 'WALLVIEW_VARIANT=dev\n' > '$WORK/os-release'
+mount --bind '$WORK/os-release' /etc/os-release
 mount -o loop '$WORK/data.img' '$WORK/data'
 mount --bind '$WORK/data' /data
 mount -t tmpfs tmpfs /run

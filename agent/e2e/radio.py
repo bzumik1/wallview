@@ -189,6 +189,7 @@ class Chip:
         self.last_byte = time.monotonic()
         self.ash = Decoder(ash_valid)
         self.hdlc = Decoder(hdlc_valid)
+        self.resets = 0
         self.ncp_frame = 0
         self.flow_control = 0x01
         threading.Thread(target=self.serve, daemon=True).start()
@@ -365,6 +366,7 @@ class Chip:
     def ncp(self, frame):
         control = frame[0]
         if control == 0xC0:
+            self.resets += 1
             self.ncp_frame = 0
             self.emit(ash_frame(bytes([0xC1, 0x02, 0x0B])))
             return
@@ -535,11 +537,46 @@ async def bridge_answers():
         raise
 
 
-async def run(chip, image):
+async def connect_radio():
     api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
     await api.connect(login=True)
     entities, _ = await api.list_entities_services()
-    home_assistant = HomeAssistant(api, entities)
+    return api, HomeAssistant(api, entities)
+
+
+async def repair_record(chip, label):
+    api, home_assistant = await connect_radio()
+    restart = home_assistant.keys["restart"]
+    apply = home_assistant.keys["apply_radio_mode"]
+    if label == "late":
+        await home_assistant.until("the coordinator starts without a marker", lambda: home_assistant.value("radio_status") == "Ready", 20)
+        with open(FLASH_FILE, "w") as file:
+            file.write("zigbee_ncp")
+    api.button_command(restart)
+    await home_assistant.until(f"restart refuses the {label} record", lambda: "Radio status" in (home_assistant.value("operation_refusal") or ""))
+    await home_assistant.until(f"Radio status explains the {label} record with healthy firmware",
+                               lambda: "invalid or unreadable" in (home_assistant.value("radio_status") or "")
+                               and "Apply radio mode" in home_assistant.value("radio_status")
+                               and NCP_VERSION in (home_assistant.value("radio_running_firmware") or ""), 20)
+    resets = chip.resets
+    if label == "unreadable":
+        api.button_command(apply)
+        await home_assistant.until("failed removal keeps repair available", lambda: "cannot remove" in (home_assistant.value("radio_last_error") or ""), 20)
+        os.rmdir(FLASH_FILE)
+        api.button_command(restart)
+        await home_assistant.until("a missing file alone cannot bypass failed repair", lambda: "Radio status" in (home_assistant.value("operation_refusal") or ""))
+        resets = chip.resets
+    api.button_command(apply)
+    await home_assistant.until(f"Apply verifies the radio after the {label} record", lambda: home_assistant.value("radio_status") == "Ready", 20)
+    check(f"repair of the {label} record probes without flashing or restarting",
+          chip.resets > resets and chip.uploads == 0 and not os.path.exists(FLASH_FILE) and not lines(REBOOT_LOG))
+    api.button_command(restart)
+    await home_assistant.until(f"a fresh restart succeeds after {label} record recovery", lambda: len(lines(REBOOT_LOG)) == 1)
+    await api.disconnect()
+
+
+async def run(chip, image):
+    api, home_assistant = await connect_radio()
     wanted = ["radio_mode", "apply_radio_mode", "radio_firmware", "radio_status", "radio_flash_progress", "radio_last_error", "radio_running_firmware", "zigbee_network", "join_zigbee_network", "leave_zigbee_network"]
     missing = [name for name in wanted if name not in home_assistant.keys]
     check("the radio entities exist", not missing, missing)
@@ -1023,6 +1060,22 @@ def main():
     finally:
         stop_agent(agent)
     os.remove(ROUTER_PREVIEW_FILE)
+    for label in ("truncated", "unreadable", "late"):
+        chip.state = chip.application = "ncp"
+        chip.uploads = 0
+        with open(MODE_FILE, "w") as file:
+            file.write("zigbee-coordinator\n")
+        open(REBOOT_LOG, "w").close()
+        if label == "unreadable":
+            os.mkdir(FLASH_FILE)
+        elif label == "truncated":
+            with open(FLASH_FILE, "w") as file:
+                file.write("zigbee_ncp")
+        agent = start_agent(IMAGES)
+        try:
+            asyncio.run(repair_record(chip, label))
+        finally:
+            stop_agent(agent)
     sys.exit(0 if results and all(results) else 1)
 
 

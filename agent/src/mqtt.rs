@@ -1,4 +1,3 @@
-use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -48,6 +47,10 @@ pub fn run(config: Config, device: Device) {
         match notification {
             Ok(Event::Incoming(Packet::ConnAck(_))) => announce(&client, &device, &topics),
             Ok(Event::Incoming(Packet::Publish(message))) => {
+                if message.topic == topics.restart_press && !restart_press(message.retain, message.dup, &message.payload) {
+                    device.update.operations.refuse("Ignored a retained, repeated or invalid MQTT restart.");
+                    continue;
+                }
                 let payload = String::from_utf8_lossy(&message.payload).to_string();
                 handle_command(&client, &device, &topics, &message.topic, &payload);
             }
@@ -123,6 +126,10 @@ fn light_command(command: &Value) -> LightCommand {
     }
 }
 
+fn restart_press(retained: bool, duplicate: bool, payload: &[u8]) -> bool {
+    !retained && !duplicate && payload == b"PRESS"
+}
+
 fn handle_command(client: &Client, device: &Device, topics: &Topics, topic: &str, payload: &str) {
     if topic == topics.backlight_set {
         if let Ok(command) = serde_json::from_str::<Value>(payload) {
@@ -130,13 +137,7 @@ fn handle_command(client: &Client, device: &Device, topics: &Topics, topic: &str
         }
         publish_backlight(client, device, topics);
     } else if topic == topics.restart_press {
-        if !crate::radio::begin_restart() {
-            crate::log_warning!("mqtt: restart ignored: the radio is being flashed");
-            return;
-        }
-        publish(client, &topics.availability, "offline".into(), true);
-        let restarted = Command::new("reboot").status().is_ok_and(|status| status.success());
-        crate::radio::restart_issued(restarted);
+        device.manual_restart("mqtt", || publish(client, &topics.availability, "offline".into(), true));
     } else if topic == topics.url_set {
         device.set_url(payload.trim());
         publish(client, &topics.url_state, device.url(), true);
@@ -146,6 +147,16 @@ fn handle_command(client: &Client, device: &Device, topics: &Topics, topic: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fresh_press_can_restart() {
+        assert!(restart_press(false, false, b"PRESS"));
+        assert!(!restart_press(true, false, b"PRESS"));
+        assert!(!restart_press(false, true, b"PRESS"));
+        for malformed in [b"".as_slice(), b"press", b"PRESS\n", b"PRESS\0", &[255]] {
+            assert!(!restart_press(false, false, malformed));
+        }
+    }
 
     #[test]
     fn reads_a_light_command_of_the_json_schema() {

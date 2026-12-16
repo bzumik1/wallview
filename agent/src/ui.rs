@@ -606,6 +606,7 @@ fn state(device: &Device, keys: &KeyStore, overheating: bool, watch: &mut wifi::
             "boot_epoch": (time_source == Some("home_assistant")).then(clock::boot_epoch).flatten(),
             "zone": clock::zone(),
         },
+        "operation_refusal": device.update.operations.refusal(),
         "update": {
             "state": update.phase.text(),
             "version": update.version,
