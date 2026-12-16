@@ -24,7 +24,6 @@ pub const MINIMUM_DELAY: u32 = 30;
 pub const MAXIMUM_DELAY: u32 = 3600;
 pub const DEFAULT_DELAY: u32 = 120;
 const TOUCHSCREEN: &str = "WallView touchscreen";
-const RAW_TOUCHSCREEN: &str = "Hynitron cst3xx Touchscreen";
 const INPUT_CLASS: &str = "/sys/class/input";
 const INPUT_DEVICES: &str = "/dev/input";
 const RESCAN: Duration = Duration::from_secs(5);
@@ -35,6 +34,11 @@ const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 const BTN_TOUCH: u16 = 0x14a;
 const ABS_MT_TRACKING_ID: u16 = 0x39;
+const ABS_MT_SLOT: usize = 0x2f;
+const ABS_MT_POSITION_X: usize = 0x35;
+const ABS_MT_POSITION_Y: usize = 0x36;
+const INPUT_PROP_DIRECT: usize = 0x01;
+const BUS_VIRTUAL: u16 = 0x06;
 const HOLDING_SCREENS: [&str; 8] = ["prompt", "update", "restart", "identify", "info", "setup", "control-centre", "voice"];
 const WAKING_SCREENS: [&str; 2] = ["prompt", "identify"];
 const SLEEP_SCREENS: [&str; 2] = ["screensaver", "display-off"];
@@ -799,8 +803,25 @@ fn find_input(class: &Path, name: &str) -> Option<PathBuf> {
         .map(|entry| Path::new(INPUT_DEVICES).join(entry.file_name()))
 }
 
+fn has_bit(bitmap: &str, bit: usize) -> bool {
+    bitmap.split_whitespace().rev().nth(bit / 64).and_then(|word| u64::from_str_radix(word, 16).ok()).is_some_and(|word| word & (1 << (bit % 64)) != 0)
+}
+
+fn is_raw_touchscreen(input: &Path) -> bool {
+    let read = |name: &str| fs::read_to_string(input.join("device").join(name)).unwrap_or_default();
+    let virtual_bus = u16::from_str_radix(read("id/bustype").trim(), 16).is_ok_and(|bus| bus == BUS_VIRTUAL);
+    let axes = read("capabilities/abs");
+    !virtual_bus && has_bit(&read("properties"), INPUT_PROP_DIRECT) && [ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y].iter().all(|&bit| has_bit(&axes, bit))
+}
+
+fn find_raw_touchscreen(class: &Path) -> Option<PathBuf> {
+    let mut inputs: Vec<_> = fs::read_dir(class).ok()?.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("event")).collect();
+    inputs.sort_by_key(|entry| entry.file_name());
+    inputs.into_iter().find(|entry| is_raw_touchscreen(&entry.path())).map(|entry| Path::new(INPUT_DEVICES).join(entry.file_name()))
+}
+
 fn find_touchscreen(class: &Path) -> Option<(PathBuf, bool)> {
-    find_input(class, TOUCHSCREEN).map(|path| (path, false)).or_else(|| find_input(class, RAW_TOUCHSCREEN).map(|path| (path, true)))
+    find_input(class, TOUCHSCREEN).map(|path| (path, false)).or_else(|| find_raw_touchscreen(class).map(|path| (path, true)))
 }
 
 fn decode(bytes: &[u8]) -> (u16, u16, i32) {
@@ -862,7 +883,7 @@ fn watch_touches(device: Device) {
         };
         missing_reported = false;
         if raw && !raw_reported {
-            crate::log_warning!("screensaver: no \"{TOUCHSCREEN}\" input device, reading touches from \"{RAW_TOUCHSCREEN}\" instead");
+            crate::log_warning!("screensaver: no \"{TOUCHSCREEN}\" input device, reading touches from the touchscreen itself at {} instead", path.display());
             raw_reported = true;
         }
         match File::open(&path) {
@@ -1815,17 +1836,31 @@ mod tests {
     fn finds_the_touchscreen_by_its_name() {
         let class = std::env::temp_dir().join(format!("wallview-input-{}", std::process::id()));
         let _ = fs::remove_dir_all(&class);
-        for (event, name) in [("event0", "gpio-keys\n"), ("event1", "WallView touchscreen\n"), ("mouse0", "WallView touchscreen\n")] {
-            fs::create_dir_all(class.join(event).join("device")).unwrap();
-            fs::write(class.join(event).join("device/name"), name).unwrap();
-        }
+        let input = |event: &str, name: &str, bus: &str, properties: &str, axes: &str| {
+            let device = class.join(event).join("device");
+            fs::create_dir_all(device.join("id")).unwrap();
+            fs::create_dir_all(device.join("capabilities")).unwrap();
+            fs::write(device.join("name"), format!("{name}\n")).unwrap();
+            fs::write(device.join("id/bustype"), format!("{bus}\n")).unwrap();
+            fs::write(device.join("properties"), format!("{properties}\n")).unwrap();
+            fs::write(device.join("capabilities/abs"), format!("{axes}\n")).unwrap();
+        };
+        let multitouch = "260800000000003";
+        input("event0", "gpio-keys", "0019", "0", "0");
+        input("event1", "WallView touchscreen", "0006", "2", multitouch);
+        fs::create_dir_all(class.join("mouse0/device")).unwrap();
+        fs::write(class.join("mouse0/device/name"), "WallView touchscreen\n").unwrap();
         assert_eq!(find_touchscreen(&class), Some((PathBuf::from("/dev/input/event1"), false)));
-        fs::create_dir_all(class.join("event2/device")).unwrap();
-        fs::write(class.join("event2/device/name"), "Hynitron cst3xx Touchscreen\n").unwrap();
+        input("event3", "Chipsemi CHSC5xxx Touchscreen", "0018", "2", multitouch);
         assert_eq!(find_touchscreen(&class), Some((PathBuf::from("/dev/input/event1"), false)));
-        fs::write(class.join("event1/device/name"), "cst226se\n").unwrap();
+        fs::write(class.join("event1/device/name"), "touch replay\n").unwrap();
+        assert_eq!(find_touchscreen(&class), Some((PathBuf::from("/dev/input/event3"), true)));
+        input("event2", "Hynitron cst3xx Touchscreen", "0018", "2", "1 260800000000003");
         assert_eq!(find_touchscreen(&class), Some((PathBuf::from("/dev/input/event2"), true)));
-        fs::write(class.join("event2/device/name"), "gpio-keys\n").unwrap();
+        input("event2", "a pen", "0018", "0", multitouch);
+        input("event3", "a touchpad", "0018", "4", multitouch);
+        assert_eq!(find_touchscreen(&class), None);
+        input("event3", "single touch", "0018", "2", "3");
         assert_eq!(find_touchscreen(&class), None);
         fs::remove_dir_all(&class).unwrap();
         assert_eq!(find_touchscreen(&class), None);
