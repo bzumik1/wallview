@@ -252,6 +252,14 @@ partition_u32() {
 	od -An -t u4 -j "$2" -N 4 "/dev/$1" | tr -d ' '
 }
 
+loader_board() {
+	if grep -rqs "chipsemi," /proc/device-tree 2>/dev/null; then
+		echo nspanel-pro-120
+	else
+		echo nspanel-pro-86
+	fi
+}
+
 load_image() {
 	partition=$1
 	[ -n "$partition" ] || return 1
@@ -265,10 +273,17 @@ load_image() {
 	dd if="/dev/$partition" bs="$page_size" skip=1 count="$kernel_pages" 2>/dev/null | head -c "$kernel_size" > /tmp/Image
 	dd if="/dev/$partition" bs="$page_size" skip=$((1 + kernel_pages)) count="$ramdisk_pages" 2>/dev/null | head -c "$ramdisk_size" > /tmp/initrd
 	cmdline="$(dd if="/dev/$partition" bs=1 skip=64 count=512 2>/dev/null | tr -d '\0') wallview.slot=$2"
+	[ -n "$board" ] || board=$(loader_board)
+	board_dtb=boot/wallview-$board.dtb
 	dtb=/boot/wallview.dtb
+	[ -s "/$board_dtb" ] && dtb=/$board_dtb
 	rm -rf /tmp/slot && mkdir -p /tmp/slot
-	(cd /tmp/slot && zcat /tmp/initrd | cpio -i -d boot/wallview.dtb) 2>/dev/null
-	[ -s /tmp/slot/boot/wallview.dtb ] && dtb=/tmp/slot/boot/wallview.dtb
+	(cd /tmp/slot && zcat /tmp/initrd | cpio -i -d boot/wallview.dtb "$board_dtb") 2>/dev/null
+	if [ -s "/tmp/slot/$board_dtb" ]; then
+		dtb=/tmp/slot/$board_dtb
+	elif [ -s /tmp/slot/boot/wallview.dtb ]; then
+		dtb=/tmp/slot/boot/wallview.dtb
+	fi
 	echo "$2 from $partition with $dtb" > /tmp/loader.log
 	kexec -c -l /tmp/Image --initrd=/tmp/initrd --dtb="$dtb" --command-line="$cmdline"
 }
