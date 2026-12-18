@@ -364,6 +364,34 @@ def check_ui(environment, supervisor, cage):
     return restarted
 
 
+def check_ui_watchdog(environment, supervisor, cage, ui):
+    path = os.path.join(environment.run, "ui", "ui.alive")
+
+    def stop(region, pid):
+        temporary = path + ".tmp"
+        write(temporary, f"{int(time.clock_gettime(time.CLOCK_BOOTTIME))} {pid} dashboard software 1 - {region}\n")
+        os.chown(temporary, UI_UID, UI_UID)
+        os.replace(temporary, path)
+        os.kill(pid, signal.SIGSTOP)
+        check(wait(lambda: (status(pid, "State") or [""])[0] == "T", 1), f"the {region} UI is stopped")
+
+    previous = supervisor.pids("wallview-ui")
+    start = time.monotonic()
+    stop("full", ui)
+    check(wait(lambda: not alive(ui), 7 - (time.monotonic() - start), 0.02), "a stopped full UI is killed within 7 seconds")
+    elapsed = time.monotonic() - start
+    check(elapsed >= 5 and f"wallview-ui {ui} stopped responding with full input" in supervisor.text(), f"the input watchdog killed only the stale child ({elapsed:.2f} s)")
+    replacement = supervisor.latest("wallview-ui", after=previous)
+    check(replacement and alive(cage) and not os.path.exists(path), "the UI restarts normally with a clean heartbeat and the same cage")
+    stop("strip", replacement)
+    try:
+        check(not wait(lambda: not alive(replacement), 15), "a stopped strip-only UI survives 15 seconds")
+    finally:
+        if alive(replacement):
+            os.kill(replacement, signal.SIGCONT)
+    return replacement
+
+
 def chromium_processes(init):
     return [pid for pid in descendants(init) if comm(pid) == "chromium"]
 
@@ -480,6 +508,7 @@ def check_run(server):
         check(wait(lambda: os.path.exists(os.path.join(environment.cage_runtime, "wayland-0")), 20), "cage made its socket")
         check_cage(environment, cage)
         ui = check_ui(environment, supervisor, cage)
+        ui = check_ui_watchdog(environment, supervisor, cage, ui)
         browser = os.stat(os.path.join(environment.userdata, "browser"))
         check((browser.st_mode & 0o7777, browser.st_uid) == (0o700, 0), "browser/ is reset to 0700 root")
         profile = os.stat(os.path.join(environment.userdata, "browser/chromium"))
@@ -495,12 +524,13 @@ def check_run(server):
         check_devtools(environment, server, supervisor, init)
 
         loads = server.loads
+        previous_uis = supervisor.pids("wallview-ui")
         os.kill(cage, signal.SIGKILL)
         check(wait(lambda: not alive(init), 30), "a cage exit stops the browser")
         new_cage = supervisor.latest("cage", after=[cage])
         check(new_cage, "cage is restarted")
         check(wait(lambda: not alive(ui), 10), "a cage exit stops wallview-ui")
-        new_ui = supervisor.latest("wallview-ui", after=[ui])
+        new_ui = supervisor.latest("wallview-ui", after=previous_uis)
         check(new_ui, "wallview-ui is restarted with cage")
         new_init = supervisor.latest("browser namespace", after=[init])
         check(new_init, "the browser is restarted")
