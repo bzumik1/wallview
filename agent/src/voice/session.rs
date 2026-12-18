@@ -352,6 +352,34 @@ struct PendingWake {
     heard: Instant,
 }
 
+struct AnswerStream {
+    last_audio: Instant,
+    passed: bool,
+}
+
+impl AnswerStream {
+    fn new(now: Instant) -> Self {
+        Self { last_audio: now, passed: false }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        now.duration_since(self.last_audio) >= SILENT_ANSWER
+    }
+
+    fn accept(&mut self, now: Instant, finishing: bool) -> bool {
+        if finishing || self.expired(now) {
+            return false;
+        }
+        self.last_audio = now;
+        self.passed = true;
+        true
+    }
+
+    fn completed(&self, finishing: bool, written: bool, success: bool) -> bool {
+        finishing && self.passed && written && success
+    }
+}
+
 struct Worker {
     sender: Sender,
     device: Device,
@@ -381,7 +409,7 @@ struct Worker {
     pending_cue: bool,
     playback: Option<Playback>,
     playback_answer: bool,
-    answer_passed: bool,
+    answer_stream: AnswerStream,
     announcement: Option<Announcement>,
     announcement_source: Option<Source>,
     playback_announcement: bool,
@@ -392,7 +420,6 @@ struct Worker {
     playback_chime: bool,
     chime_held: bool,
     cue_after_chime: bool,
-    last_answer_audio: Instant,
     generation: u64,
     listen_requests: u64,
     previews_seen: u64,
@@ -451,7 +478,7 @@ impl Worker {
             pending_cue: false,
             playback: None,
             playback_answer: false,
-            answer_passed: false,
+            answer_stream: AnswerStream::new(now),
             announcement: None,
             announcement_source: None,
             playback_announcement: false,
@@ -462,7 +489,6 @@ impl Worker {
             playback_chime: false,
             chime_held: false,
             cue_after_chime: false,
-            last_answer_audio: now,
             generation: 0,
             listen_requests,
             previews_seen,
@@ -904,12 +930,13 @@ impl Worker {
         if self.playback_announcement && !self.playback_finishing {
             return Vec::new();
         }
-        if self.playback_answer && !self.playback_finishing && now.duration_since(self.last_answer_audio) >= SILENT_ANSWER {
+        if self.playback_answer && !self.playback_finishing && self.answer_stream.expired(now) {
+            self.pipeline.discard_question();
             playback.finish();
             self.playback_finishing = true;
             self.playing_until = self.playing_until.max(now);
         }
-        let deadline = if self.playback_finishing { self.playing_until } else { self.playing_until.max(self.last_answer_audio + SILENT_ANSWER) };
+        let deadline = if self.playback_finishing { self.playing_until } else { self.playing_until.max(self.answer_stream.last_audio + SILENT_ANSWER) };
         if now < deadline + PLAYBACK_GRACE {
             return Vec::new();
         }
@@ -918,6 +945,7 @@ impl Worker {
     }
 
     fn playback_ended(&mut self, now: Instant, failure: Option<&str>) -> Vec<Action> {
+        let written = self.playback_answer && self.playback.as_ref().is_some_and(|playback| playback.first_written().get().is_some());
         self.playback = None;
         self.playback_preview = false;
         self.playback_chime = false;
@@ -937,7 +965,11 @@ impl Worker {
         if answer {
             self.mark(Stage::PlaybackEnd);
         }
-        let actions = self.pipeline.playback_finished(now, answer);
+        let actions = if answer && !self.answer_stream.completed(self.playback_finishing, written, failure.is_none()) {
+            self.pipeline.answer_failed(now)
+        } else {
+            self.pipeline.playback_finished(now, answer)
+        };
         if std::mem::take(&mut self.pending_error_tone) {
             self.play_sound(self.sound(Sound::Error), true);
         } else if std::mem::take(&mut self.pending_chime) {
@@ -1065,10 +1097,8 @@ impl Worker {
             },
             message_type::VOICE_ASSISTANT_AUDIO => {
                 if let (Ok(audio), Some(playback), true) = (VoiceAssistantAudio::decode(data), &self.playback, self.playback_answer) {
-                    if !audio.data.is_empty() {
+                    if !audio.data.is_empty() && self.answer_stream.accept(now, self.playback_finishing) {
                         self.filler.block();
-                        self.answer_passed = true;
-                        self.last_answer_audio = now;
                         self.playing_until = self.playing_until.max(now) + audio::duration(audio.data.len());
                         playback.write(audio.data);
                     }
@@ -1351,7 +1381,7 @@ impl Worker {
         if !self.playback_answer {
             return;
         }
-        if std::mem::take(&mut self.answer_passed) {
+        if std::mem::take(&mut self.answer_stream.passed) {
             actions.extend(self.playback_ended(now, None));
         } else if let Some(playback) = &mut self.playback {
             playback.finish();
@@ -1507,7 +1537,7 @@ impl Worker {
         let levels = self.out_tap();
         let (speaker, written, finished) = self.next_playback();
         self.playback = opened(Playback::start_prelude(speaker, thinking, set.as_str(), stream_tap, Some(levels), self.device.voice.trouble(), written, finished));
-        self.last_answer_audio = Instant::now();
+        self.answer_stream = AnswerStream::new(Instant::now());
         if let (Some(run), Some(report)) = (&mut self.run, self.playback.as_ref().and_then(Playback::report)) {
             run.watch_prelude(report);
         }
@@ -1620,16 +1650,15 @@ impl Worker {
                     self.pending_chime = true;
                 }
                 self.chime_held = false;
-                self.last_answer_audio = Instant::now();
+                self.answer_stream = AnswerStream::new(Instant::now());
                 self.begin_answer_stream();
                 self.playback_answer = self.playback.is_some();
-                self.answer_passed = false;
                 if let (Some(run), Some(playback)) = (&mut self.run, &self.playback) {
                     run.watch_first_audio(playback.first_written());
                 }
                 if self.playback.is_none() {
                     self.pending_chime = false;
-                    for action in self.pipeline.playback_finished(Instant::now(), true) {
+                    for action in self.pipeline.answer_failed(Instant::now()) {
                         self.apply(action)?;
                     }
                 }
@@ -1943,6 +1972,38 @@ mod tests {
     use crate::screensaver::Sleep;
     use crate::voice::badge::View;
     use crate::voice::badge::Observation as BadgeObservation;
+
+    #[test]
+    fn answer_audio_cannot_beat_the_silence_watchdog() {
+        let start = Instant::now();
+        let deadline = start + SILENT_ANSWER;
+        let step = Duration::from_nanos(1);
+        for at in [deadline, deadline + step] {
+            let mut stream = AnswerStream::new(start);
+            assert!(!stream.accept(at, false));
+            assert!(stream.expired(at));
+            assert_eq!(stream.last_audio, start);
+            assert!(!stream.passed);
+        }
+        let mut stream = AnswerStream::new(start);
+        assert!(stream.accept(deadline - step, false));
+        assert!(!stream.expired(deadline));
+        assert!(stream.expired(deadline - step + SILENT_ANSWER));
+    }
+
+    #[test]
+    fn a_clean_drain_needs_an_answer_write_before_follow_up() {
+        let now = Instant::now();
+        let mut stream = AnswerStream::new(now);
+        assert!(!stream.accept(now + TICK, true));
+        assert_eq!(stream.last_audio, now);
+        assert!(!stream.completed(true, false, true));
+        assert!(stream.accept(now + TICK, false));
+        assert!(!stream.completed(true, false, true));
+        assert!(!stream.completed(false, true, true));
+        assert!(!stream.completed(true, true, false));
+        assert!(stream.completed(true, true, true));
+    }
 
     struct Wake {
         badge: Badge,
