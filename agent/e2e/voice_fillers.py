@@ -44,6 +44,7 @@ client.connect("/run/wallview/ui.sock")
 def forward():
     for line in sys.stdin:
         client.sendall(line.encode())
+    client.shutdown(socket.SHUT_WR)
 threading.Thread(target=forward, daemon=True).start()
 for raw in client.makefile("rb"):
     sys.stdout.write(json.dumps({"t": time.monotonic(), "line": json.loads(raw)}) + "\\n")
@@ -996,6 +997,21 @@ async def stop(panel):
     ui.send({"type": "voice_stop", "run": run})
     await asyncio.sleep(0.4)
     check("a repeated stop changes nothing", len(ui.of("voice_outcome")) == 1 and len(panel.aborts) == stops + 1 and log_count(STOPPED_LINE) == logged + 1)
+    event(E.VOICE_ASSISTANT_RUN_END, {})
+    await asyncio.sleep(0.5)
+
+    run = await listening(panel, ui)
+    stops = len(panel.aborts)
+    leaving = await Ui(True).start()
+    leaving.send({"type": "voice_stop", "run": run})
+    leaving.process.stdin.close()
+    await asyncio.wait_for(leaving.process.wait(), 3)
+    outcome_line = await settle(panel, ui, run)
+    check("a tap followed by closing the UI still stops the listening run", outcome_line is not None and outcome_line["line"]["result"] == "stopped")
+    await asyncio.sleep(0.2)
+    chunks = panel.chunks
+    await asyncio.sleep(0.4)
+    check("Home Assistant gets one stop and no more microphone blocks", len(panel.aborts) == stops + 1 and panel.chunks == chunks)
     event(E.VOICE_ASSISTANT_RUN_END, {})
     await asyncio.sleep(0.5)
 

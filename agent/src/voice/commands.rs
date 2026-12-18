@@ -76,11 +76,21 @@ impl Ui {
         self.connected
     }
 
+    fn reset_connection(&mut self, connection: Option<u64>) {
+        *self = Self {
+            connection,
+            connected: connection.map(|_| Instant::now()),
+            left: self.left + u64::from(connection.is_none()),
+            stops: self.take_stops(),
+            ..Self::default()
+        };
+    }
+
     pub fn apply(&mut self, input: Input) {
         match input {
             Input::Command(connection, command) => {
                 if self.connection != Some(connection) {
-                    *self = Ui { connection: Some(connection), left: self.left, connected: Some(Instant::now()), ..Ui::default() };
+                    self.reset_connection(Some(connection));
                     crate::log_info!("voice: the panel UI is connection {connection}");
                 }
                 let before = (self.levels, self.screen, self.shown);
@@ -111,7 +121,7 @@ impl Ui {
                 }
             }
             Input::Closed(connection) if self.connection == Some(connection) => {
-                *self = Ui { left: self.left + 1, ..Ui::default() };
+                self.reset_connection(None);
                 crate::log_info!("voice: the panel UI left");
             }
             Input::Closed(_) => {}
@@ -176,13 +186,33 @@ mod tests {
     }
 
     #[test]
-    fn stops_of_a_connection_that_left_are_dropped() {
+    fn a_stop_and_its_confirmation_survive_a_close_or_a_replacement_only_until_taken() {
+        for close_first in [false, true] {
+            let mut ui = Ui::default();
+            ui.apply(Input::Command(3, Command::Shown { run: Some(7), microphone: Microphone::Speech, badge: None }));
+            ui.apply(Input::Command(3, Command::Stop(7)));
+            if close_first {
+                ui.apply(Input::Closed(3));
+                assert!(ui.confirmed(7).is_none());
+            }
+            ui.apply(Input::Command(4, Command::Levels(true)));
+            ui.apply(Input::Closed(3));
+            assert!(ui.confirmed(7).is_none());
+            ui.apply(Input::Command(4, Command::Shown { run: Some(8), microphone: Microphone::Speech, badge: None }));
+            ui.apply(Input::Command(4, Command::Stop(7)));
+            assert!(ui.confirmed(8).is_none());
+            assert_eq!(ui.take_stops(), vec![(7, Some(7))]);
+            assert!(ui.confirmed(8).is_some());
+            assert!(ui.take_stops().is_empty());
+        }
+    }
+
+    #[test]
+    fn closing_the_ui_before_the_worker_turn_keeps_an_unconfirmed_stop() {
         let mut ui = Ui::default();
         ui.apply(Input::Command(3, Command::Stop(7)));
         ui.apply(Input::Closed(3));
-        assert!(ui.take_stops().is_empty());
-        ui.apply(Input::Command(3, Command::Stop(7)));
-        ui.apply(Input::Command(4, Command::Levels(true)));
+        assert_eq!(ui.take_stops(), vec![(7, None)]);
         assert!(ui.take_stops().is_empty());
     }
 
