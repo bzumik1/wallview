@@ -1,6 +1,6 @@
 # NSPanel Pro 86 Main V1.0 – board notes and test points
 
-All voltages are DC, measured against GND with a multimeter while the board was powered from the micro-USB port. All measurements are from panel 1, which is stuck booting our test image (see the [incident report](incident-2026-11-11-recovery-boot.md)). It was first thought that U-Boot and possibly our kernel were running; the UART search of 2026-12-12 found no sign of either, though the console may simply not be on a reachable pad (see [Debug console](#debug-console)).
+The voltage tables record DC measurements against GND on [panel 1](incident-2026-11-11-recovery-boot.md), powered from micro-USB. Our UART search on 12 December covered exposed pads. A contributor later found the [debug console](#debug-console) under the SoC shield on a different 86.
 
 ## Photos
 
@@ -52,7 +52,7 @@ The small gold dots along the eMMC package edge are package solder, not test poi
 
 U1–U5 match the "GND / VCC / DM / DP / UBOOT" group that The Roboverse documented on the 120 board. U6–U9 looked like the best candidates for the SoC debug UART (UART2), and the lower average on U8 like a TX line with traffic. Listening on panel 1 found no text on any of them (see [Debug console](#debug-console)), so either they are not the console or the SoC does not print anything.
 
-The logic level of these pads is about 3 V. The Roboverse reports a 1.8 V console on the 120 board, but on this 86 board a 3.3 V adapter is the right choice.
+The measurements above apply only to the exposed pads. The Roboverse reports a 1.8 V console on the 120 board. For the 86, see the [SoC console under the shield](#debug-console).
 
 ### Near the RK809 PMIC
 
@@ -87,9 +87,29 @@ No accessible pad sits at 1.8 V, so no eMMC data, command or clock line is expos
 
 ## Debug console
 
-Labels: **[P]** proven on panel 1, **[S]** stated by vendor code or source code, **[A]** assumed.
+Our [12 December search](#search-on-panel-1-2026-12-12) found no usable console **outside** the shield on panel 1. In [issue #446](https://github.com/bzumik1/wallview/issues/446), the contributor confirmed the SoC console **under** the clip-on shield on their own NSPanel Pro 86. We have not measured these pads on our panels or demonstrated recovery through them.
+
+![Three pads labelled GND, RX and TX from top to bottom, just left of the BOOT button with the SoC shield off](img/board/uart-console-86.jpg)
+
+Photo by [@basilfx](https://github.com/basilfx), cropped by us and used with permission.
+
+The contributor reported about **2.9 V** at idle. Their CH34x adapter worked at **1 500 000 baud** on Ubuntu 26.10, but they could not get it to work at that speed on their MacBook M4 Pro. We read their output as spanning DDR initialisation through to an Android shell. We recommend **8N1** (eight data bits, no parity, one stop bit). The contributor did not specify the framing.
+
+**Switch off mains at the breaker before removal. With the panel open, never use mains or the mains base. Power it only from a low-voltage USB source (PC or USB charger) through the internal micro-USB port.**
+
+The contributor gently lifted the shield with a pointed tool, starting at the speaker side. They reported that the thermal pad on top comes loose easily. Disconnect all power before handling the shield, take precautions against static discharge and use a non-conductive tool. We recommend putting the thermal pad back in its original position during reassembly.
+
+### Adapter requirements
+
+1. **Measure before connecting an adapter.** With only USB power connected to the panel, use a multimeter to measure the pad marked TX against GND. Expect TX to idle high, around 2.9 V. Stop if the reading is unexpected, especially above 3.3 V. The labels suggest TX and RX from the SoC's perspective. The contributor did not specify which pad they measured, and idle voltage alone cannot confirm direction.
+2. **Never use 5 V logic.** A 1.8 V input can be damaged by 2.9 V. Use a 3.3 V adapter only if its RX input tolerates the measured voltage and recognises it as high. Set any 5 V / 3.3 V selector to 3.3 V and check the adapter specification. Some jumpers change only VCC, leaving the signal levels unchanged.
+3. Disconnect USB power before wiring. For listening only, connect GND to GND and the adapter's RX to the pad marked TX. Leave the adapter's TX and VCC disconnected. Restore panel power only through micro-USB. Readable boot output confirms the transmit pad. If there is none, stop and check the hardware and serial settings.
+
+Seeing boot output does not establish that U-Boot can be interrupted or that USB Loader mode can be restored.
 
 ### Pins and speed
+
+Labels: **[P]** proven on panel 1, **[S]** stated by vendor code or source code, **[A]** assumed.
 
 - UART2 has two pin pairs [S]: M0 is GPIO1_D2 TX and GPIO1_D3 RX, M1 is GPIO2_B4 TX and GPIO2_B6 RX. The vendor kernel DTS puts its debug console (`fiq-debugger`) on `uart2m0` at 1 500 000 baud 8N1 [S].
 - The vendor DDR init blob (the `idbloader`, identical on both panels) sets the UART2 pin select to M1, muxes GPIO2_B4 and GPIO2_B6 to UART2 and programs 1 500 000 baud [S]. So the first boot messages go out on M1 TX [S].
@@ -109,10 +129,4 @@ So a pad that shows boot loader text must carry M1 TX; a pad on M0 TX may stay s
 - No pad gave any readable text [P]. U6, U7 and U9 gave short bursts of garbage at power-on (on U7 about 9–10 ms of low or irregular line, the same length at both baud rates), most likely the line settling at power-on, not text [A]. The other pads gave nothing or a few 0x00 bytes [P].
 - The panel never showed up on USB, not even as a MaskROM device [P]. So either the BootROM found and started the loader on the eMMC, or the SoC does not run at all [A].
 
-So either the SoC does not start, or its console is on pads we did not reach (under a shield, or not routed out) [A]. See the [incident report](incident-2026-11-11-recovery-boot.md#update-2026-12-12-uart-attempt).
-
-### Adapter requirements
-
-- 3.3 V logic; the pads idle at about 2.9 V.
-- Must support 1 500 000 baud (CH340, CH343 or FTDI; the original CP2102 tops out at 1 Mbaud).
-- Connect only GND and the adapter RX first (listen only), never the adapter's VCC.
+This test could not establish whether the SoC started. The pads under the shield were outside the search area. See the [incident report](incident-2026-11-11-recovery-boot.md#update-2026-12-12-uart-attempt).

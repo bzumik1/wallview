@@ -315,7 +315,7 @@ A panel on the wall reboots for updates and power cuts, not daily. The gain ther
 
 The full chain (TPL → SPL → BL31 → U-Boot) is safe only where MaskROM over USB is at hand. Panel 1 cannot be that unit:
 - Its vendor U-Boot hangs on the mainline DTB in its `recovery`, in or after `board_init`. That is before the BOOT key check and before the repair counter (2.2).
-- No eMMC line is reachable outside the shields, and the owner cannot remove the shield ([incident 2026-11-11](incident-2026-11-11-recovery-boot.md)).
+- No eMMC test point is known outside the shields. A contributor removed the clip-on SoC shield on another 86 and confirmed the [UART console](board-nspanel-pro-86.md#debug-console). This does not establish a MaskROM recovery path.
 - A UART would show where the hang happens, but it helps only if U-Boot reaches its autoboot prompt first.
 
 A second NSPanel Pro 86 on the desk would be the test unit. Even then, writing the result onto the wall panel stays a first-stage write without a way back.

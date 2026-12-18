@@ -16,7 +16,7 @@ The A/B layout of the [OTA design](ota.md#boot-chain). The development panel has
 | `metadata` | 16 MB | A/B state record, written only by `wallview-state` |
 | `misc` | 4 MB | BCB (`boot-recovery`), boot counter, logs |
 | `userdata` | 3558 MB | browser file system ([below](#browser-file-system-userdata)) |
-| `vendor` | 384 MB | kept, never written: holds the panel's own Bluetooth firmware, which CI images are to read (not built yet) |
+| `vendor` | 384 MB | read only, supplies the panel's own [Bluetooth firmware](#bluetooth-firmware) |
 
 The other partitions (Android `boot`, `kernel`, `resource`, `uboot`, `trust`, ITEAD `oem`, …) are untouched; U-Boot uses `boot`, `kernel` and `resource` when the BCB is cleared. Sizes and offsets are in the [partition table](phase0-findings.md#partition-table-gpt).
 
@@ -311,7 +311,7 @@ Way back: leave it, since nothing but the browser uses it (removing the flag and
 
 ## Bluetooth firmware
 
-The RTL8723DS needs a patch and a config over UART (`hci_uart` H5 with `btrtl`, which requests `rtl_bt/rtl8723ds_fw.bin` and `rtl_bt/rtl8723ds_config.bin`). Neither is in linux-firmware, and the vendor's files may not be redistributed, so they are in neither git nor the image. linux-firmware's `rtl8723d_fw.bin` (the USB variant) stops the chip over UART (#305). Each panel therefore uses the files from its own Android `vendor` partition (Jakub, 2026-12-11).
+The RTL8723DS needs a patch and a config over UART (`hci_uart` H5 with `btrtl`, which requests `rtl_bt/rtl8723ds_fw.bin` and `rtl_bt/rtl8723ds_config.bin`). The vendor's files may not be redistributed, so they are excluded from git and CI images. A [private local build](dev-environment.md#optional-bluetooth-firmware-from-your-own-backup) can include them. linux-firmware's `rtl8723d_fw.bin` (the USB variant) stops the chip over UART (#305). Each panel therefore uses the files from its own Android `vendor` partition (Jakub, 2026-12-11).
 
 `S10wallview-bluetooth-firmware` starts once per boot after `/data` is mounted (`S05`) and before BlueZ (`S40bluetoothd`). It writes `pending` into its state file and does the steps below as one background job, so a slow or stuck eMMC (a mount in uninterruptible sleep cannot be killed) never holds up the boot. The job may finish after `bluetoothd` has started; that is harmless, since BlueZ picks up the controller when its setup completes. A `pending` that lasts means the job is stuck or was killed; once no `S10wallview-bluetooth-firmware` job is left (`ps`), removing `/run/wallview/bluetooth-firmware` allows a manual `/etc/init.d/S10wallview-bluetooth-firmware start`. If the state file cannot be written (a read-only or full `/run`), the script logs that and does nothing.
 
@@ -427,6 +427,9 @@ The kernel keeps its log in a RAM region that survives a panic reboot and a watc
 
 ## Building and installing a full slot
 
+> [!WARNING]
+> **Stop if the panel is stock or its layout is unknown.** These commands assume an existing legacy installation ([#251](https://github.com/bzumik1/wallview/issues/251)). Starting a full development image can [format Android `userdata`](#browser-file-system-userdata) even with WebKit selected. See [what each path changes](bring-up-guide.md#what-changes-on-the-panel).
+
 The install commands below (`install-panel.sh <ip> primary`, `install-panel.sh <ip> golden`, `wallview-boot promote`) are for the legacy layout only; they would bypass the state record, and nothing in the tools refuses them on an A/B panel yet (#237 covers `install-panel.sh <ip> primary` and `wallview-boot promote`). On the A/B layout updates are RAUC bundles installed through the update entity ([OTA](ota.md)), and `golden` is written only by `wallview-state write-golden`.
 
 ```
@@ -435,7 +438,9 @@ limactl shell wallview -- bash ~/WallView/tools/build-slot.sh
 IMAGE=~/WallView/out/wallview-primary.img ~/WallView/tools/install-panel.sh <panel-ip> primary
 ```
 
-then `reboot -f` on the panel (from a running Buildroot system the script goes through `golden` and reboots by itself, see the bring-up guide), check, and `wallview-boot promote` (copies only the boot image to `golden`, which therefore stays a rescue system).
+On legacy systems, [`wallview-boot install primary`](../initramfs/wallview-boot) refuses to overwrite a running EROFS root. When it detects that root, [`install-panel.sh`](../tools/install-panel.sh) requests rescue, reboots into `golden`, installs primary, resets the counter and reboots again. Do not send an extra reboot in that case.
+
+If the install started from legacy golden, the script leaves the panel there. Only after a verified install, `wallview-boot reset` followed by `reboot -f` selects primary again. Check that primary starts through the loader with a working display, Wi-Fi and SSH before considering `wallview-boot promote`. Promotion replaces golden with primary's boot image only. Never use this sequence on A/B.
 
 With the root file system from CI (GitHub Actions, artifact `wallview-rootfs`; runs of `main` come from the workflow "WallView OS bundle", `.github/workflows/bundle.yml`, which calls `rootfs.yml` and `boot-image.yml` and also uploads the signed bundle as `wallview-bundle`) instead of a local Buildroot build:
 
