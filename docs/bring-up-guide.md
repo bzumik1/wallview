@@ -105,7 +105,7 @@ The panel is in Loader mode (BOOT + PC).
 
 1. Unplug the panel from the PC.
 2. Hold BOOT and plug the panel into the phone charger; keep BOOT pressed for about 5 seconds.
-3. Expected: Sonoff logo (vendor U-Boot), then the Linux text console on the display (an image built before the display driver shows stripes instead), the backlight blinks 3× quickly (our `init` is running), and within a minute 2× slowly (Wi-Fi has an IP address).
+3. Expected: Sonoff logo (vendor U-Boot), no text on the display (the kernel log goes to the serial port only), the backlight blinks 3× quickly (our `init` is running), and within a minute 2× slowly (Wi-Fi has an IP address).
 
 ## Step 5: log in
 
