@@ -338,7 +338,7 @@ impl KioskBrowser {
             crate::log_warning!("kiosk browser: cannot write {PENDING}: {error}");
             "cannot record the switch".to_string()
         })?;
-        storage::write_durably(SETTING_FILE, format!("{}\n", target.setting()).as_bytes()).map_err(|error| {
+        storage::write_setting(SETTING_FILE, format!("{}\n", target.setting()).as_bytes()).map_err(|error| {
             crate::log_warning!("kiosk browser: cannot store {SETTING_FILE}: {error}");
             restore_pending(previous);
             "cannot store the setting".to_string()

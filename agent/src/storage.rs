@@ -16,6 +16,27 @@ const RETRY: Duration = Duration::from_secs(5);
 const SHARED_MODE: u32 = 0o666;
 const PRIVATE_MODE: u32 = 0o600;
 
+#[cfg(test)]
+thread_local! {
+    static FAILURES: std::cell::RefCell<std::collections::VecDeque<&'static str>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+#[cfg(test)]
+pub fn fail_next(steps: &[&'static str]) {
+    FAILURES.with_borrow_mut(|failures| *failures = steps.iter().copied().collect());
+}
+
+#[cfg(test)]
+fn inject(step: &str) -> io::Result<()> {
+    FAILURES.with_borrow_mut(|failures| {
+        if failures.front().copied() == Some(step) {
+            failures.pop_front();
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(())
+    })
+}
+
 pub fn ready() -> bool {
     Path::new(READY_FLAG).exists()
         && fs::read_to_string(MOUNT_TABLE).is_ok_and(|table| writable_mount(&table, MOUNT_POINT))
@@ -56,6 +77,17 @@ pub fn write_durably(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> 
     replace_durably(path.as_ref(), contents, SHARED_MODE)
 }
 
+pub fn write_setting(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
+    let path = path.as_ref();
+    let lock = lock_for(path);
+    let _guard = lock.lock().unwrap();
+    replace(path, contents, SHARED_MODE)?;
+    if let Err(error) = sync_parent(path) {
+        crate::log_warning!("{error}");
+    }
+    Ok(())
+}
+
 pub fn write_private_durably(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
     replace_durably(path.as_ref(), contents, PRIVATE_MODE)
 }
@@ -67,8 +99,15 @@ pub fn make_private(path: impl AsRef<Path>) -> io::Result<()> {
 fn replace_durably(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     let lock = lock_for(path);
     let _guard = lock.lock().unwrap();
+    replace(path, contents, mode)?;
+    sync_parent(path)
+}
+
+fn replace(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
     let temporary = PathBuf::from(format!("{}.new", path.display()));
     let _ = fs::remove_file(&temporary);
+    #[cfg(test)]
+    inject("create")?;
     let written = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -76,36 +115,113 @@ fn replace_durably(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
         .open(&temporary)
         .and_then(|mut file| {
             file.write_all(contents)?;
+            #[cfg(test)]
+            inject("data")?;
             file.sync_all()
         })
-        .and_then(|_| fs::rename(&temporary, path));
+        .and_then(|_| {
+            #[cfg(test)]
+            inject("rename")?;
+            fs::rename(&temporary, path)
+        });
     if let Err(error) = written {
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    if let Some(directory) = path.parent() {
-        if let Err(error) = File::open(directory).and_then(|directory| directory.sync_all()) {
-            crate::log_warning!("cannot sync {}: {error}", directory.display());
-        }
-    }
     Ok(())
+}
+
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    File::open(parent).and_then(|directory| {
+        #[cfg(test)]
+        inject("directory")?;
+        directory.sync_all()
+    }).map_err(|error| {
+        io::Error::new(error.kind(), format!("durability uncertain for {}: cannot sync {}: {error}", path.display(), parent.display()))
+    })
 }
 
 pub fn remove_durably(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
     let lock = lock_for(path);
     let _guard = lock.lock().unwrap();
+    remove_entry(path)?;
+    sync_parent(path)
+}
+
+fn remove_entry(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    inject("unlink")?;
+    unlink(path)
+}
+
+fn unlink(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
-    if let Some(directory) = path.parent() {
-        if let Err(error) = File::open(directory).and_then(|directory| directory.sync_all()) {
-            crate::log_warning!("cannot sync {}: {error}", directory.display());
+}
+
+fn key_matches(path: &Path, next: Option<&[u8]>) -> bool {
+    match (next, fs::read(path)) {
+        (Some(expected), Ok(actual)) => actual == expected,
+        (None, Err(error)) => error.kind() == io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
+
+fn restore_key(path: &Path, backup: &Path, previous: bool) -> io::Result<()> {
+    #[cfg(test)]
+    inject("restore")?;
+    if previous {
+        fs::rename(backup, path)
+    } else {
+        unlink(path)
+    }
+}
+
+fn confirm_key(path: &Path, next: Option<&[u8]>, backup: &Path, previous: bool) -> io::Result<()> {
+    let Err(error) = sync_parent(path) else {
+        return Ok(());
+    };
+    if key_matches(path, next) && sync_parent(path).is_ok() {
+        return Ok(());
+    }
+    match restore_key(path, backup, previous) {
+        Ok(()) => {
+            sync_parent(path)?;
+            Err(error)
+        }
+        Err(restore) if key_matches(path, next) => {
+            crate::log_warning!("{error}, cannot restore the previous key: {restore}, using the visible change");
+            Ok(())
+        }
+        Err(restore) => Err(restore),
+    }
+}
+
+pub fn change_key(path: &Path, next: Option<&[u8]>) -> io::Result<()> {
+    let lock = lock_for(path);
+    let _guard = lock.lock().unwrap();
+    let backup = path.with_extension("key.previous.new");
+    unlink(&backup)?;
+    let previous = match fs::hard_link(path, &backup) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    let change = match next {
+        Some(bytes) => replace(path, bytes, PRIVATE_MODE),
+        None => remove_entry(path),
+    };
+    let change = change.and_then(|()| confirm_key(path, next, &backup, previous));
+    if previous {
+        if let Err(error) = unlink(&backup) {
+            crate::log_warning!("cannot remove the temporary key link: {error}");
         }
     }
-    Ok(())
+    change
 }
 
 pub fn remove_leftovers() {
@@ -183,6 +299,36 @@ mod tests {
         assert!(!path.exists());
         remove_durably(&path).unwrap();
         fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_setting_tracks_the_visible_value_only_after_the_rename() {
+        let directory = scratch("setting");
+        let path = directory.join("setting");
+        fail_next(&["directory", "rename"]);
+        write_setting(&path, b"visible").unwrap();
+        assert!(write_setting(&path, b"failed").is_err());
+        assert_eq!(fs::read(path).unwrap(), b"visible");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_visible_change_needs_a_directory_sync_even_when_retrying_removal() {
+        let directory = scratch("sync");
+        let path = directory.join("setting");
+        fail_next(&["directory", "directory", "directory"]);
+        let write = write_private_durably(&path, b"new");
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        let remove = remove_durably(&path);
+        assert!(!path.try_exists().unwrap());
+        let retry = remove_durably(&path);
+        remove_durably(&path).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+        for result in [write, remove, retry] {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), io::Error::from_raw_os_error(libc::EIO).kind());
+            assert!(error.to_string().contains("durability uncertain"));
+        }
     }
 
     #[test]

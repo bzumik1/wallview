@@ -419,7 +419,7 @@ impl Radio {
         if self.mode() == mode {
             return;
         }
-        let stored = storage::write_durably(MODE_FILE, format!("{}\n", mode.id()).as_bytes());
+        let stored = storage::write_setting(MODE_FILE, format!("{}\n", mode.id()).as_bytes());
         if let Err(error) = stored {
             crate::log_warning!("radio: cannot store mode, keeping {}: {error}", self.mode().label());
             self.changed();
@@ -1098,9 +1098,12 @@ impl Radio {
             .and_then(|firmware| self.image(firmware))
             .or_else(|| self.image(Firmware::ZigbeeNcp))
             .and_then(|fallback| Radio::payload(fallback).ok());
-        self.leave_before_flash(serial, running)?;
-        self.state().guard_line.clear();
         self.record_flash(image.firmware, mode)?;
+        if let Err(error) = self.leave_before_flash(serial, running) {
+            self.clear_marker();
+            return Err(error);
+        }
+        self.state().guard_line.clear();
         crate::log_notice!("radio: installing {} ({}) over {}", target.name, image.sha256, running.describe());
         let outcome = flasher::install(
             serial,

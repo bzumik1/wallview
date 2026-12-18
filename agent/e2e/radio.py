@@ -173,6 +173,7 @@ class Chip:
         self.rcp_image = rcp_image
         self.router_image = router_image
         self.network = "none"
+        self.refuse_leave = False
         self.steering_due = None
         self.commands = []
         self.events = []
@@ -287,6 +288,8 @@ class Chip:
                 self.network = "joining"
                 self.steering_due = time.monotonic() + STEERING_DELAY
                 self.emit(b"\r\n" + ROUTER_PROMPT)
+            elif command == "network leave" and self.refuse_leave:
+                self.emit(b"leave 0x70\r\n" + ROUTER_PROMPT)
             elif command == "network leave":
                 self.network = "none"
                 self.events.append("leave")
@@ -828,6 +831,20 @@ async def router_mode(chip):
     await home_assistant.until("selecting the router again needs no flash", lambda: read(MODE_FILE) == "zigbee-router" and home_assistant.value("radio_status") == not_joined, 30)
     api.button_command(home_assistant.keys["join_zigbee_network"])
     await home_assistant.until("the router joins a third time", lambda: (home_assistant.value("zigbee_network") or "").startswith("Joined: channel 25"), 30)
+    for failure in ("cannot record the flash", "did not leave its network"):
+        chip.refuse_leave = failure == "did not leave its network"
+        if not chip.refuse_leave:
+            os.mkdir(FLASH_FILE + ".new")
+        before = chip.commands.count("network leave")
+        api.select_command(home_assistant.keys["radio_mode"], "Zigbee coordinator")
+        await home_assistant.until("the switch is pending before " + failure, lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
+        api.button_command(home_assistant.keys["apply_radio_mode"])
+        await home_assistant.until(failure, lambda: failure in (home_assistant.value("radio_last_error") or ""), 30)
+        check("only a recorded change can ask the router to leave", chip.commands.count("network leave") == before + int(chip.refuse_leave))
+        check("the router stays joined and the flash is cancelled", chip.network == "joined" and chip.uploads == 1 and not os.path.exists(FLASH_FILE))
+        if not chip.refuse_leave:
+            os.rmdir(FLASH_FILE + ".new")
+    chip.refuse_leave = False
     api.select_command(home_assistant.keys["radio_mode"], "Zigbee coordinator")
     await home_assistant.until("the coordinator is pending", lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
     api.button_command(home_assistant.keys["apply_radio_mode"])

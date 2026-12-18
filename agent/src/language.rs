@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use serde_json::Value;
 
 use crate::push;
-use crate::storage::write_durably;
+use crate::storage::write_setting;
 
 const LIST: &str = include_str!("../../ui/src/languages.json");
 const CHOICE_FILE: &str = "/data/wallview/language-choice";
@@ -149,7 +149,7 @@ impl Language {
     pub fn select(&self, choice: Choice) -> bool {
         let mut state = self.lock();
         if state.choice != choice {
-            if let Err(error) = write_durably(&self.shared.choice_file, format!("{}\n", choice.key()).as_bytes()) {
+            if let Err(error) = write_setting(&self.shared.choice_file, format!("{}\n", choice.key()).as_bytes()) {
                 crate::log_warning!("language: cannot store the choice {}: {error}", choice.key());
                 self.changed();
                 return false;
@@ -186,7 +186,7 @@ impl Language {
         if read(&self.shared.language_file).as_deref() == Some(language.locale.as_str()) {
             return false;
         }
-        match write_durably(&self.shared.language_file, format!("{}\n", language.locale).as_bytes()) {
+        match write_setting(&self.shared.language_file, format!("{}\n", language.locale).as_bytes()) {
             Ok(()) => {
                 crate::log_info!("language: the panel now uses {}", language.code);
                 push::notify();

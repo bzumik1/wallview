@@ -377,7 +377,7 @@ impl Update {
             self.changed();
             return;
         }
-        if let Err(error) = storage::write_durably(SETTINGS_FILE, settings.format().as_bytes()) {
+        if let Err(error) = storage::write_setting(SETTINGS_FILE, settings.format().as_bytes()) {
             crate::log_warning!("update: cannot store the update settings: {error}");
             self.changed();
             return;
@@ -573,6 +573,9 @@ impl Update {
         };
         let pending = new_pending(Kind::Previous, &version, &running, target);
         if let Err(reason) = write_pending(&pending) {
+            if read_pending().as_ref() == Some(&pending) {
+                clear_pending();
+            }
             return self.conclude(failed(&version, reason));
         }
         if !command::run(BOOT_TOOL, &["hold", REBOOT_HOLD_SECONDS], TOOL_LIMIT) {
