@@ -15,6 +15,7 @@ KIOSK_SUPERVISOR=$RUNDIR/kiosk.pid
 KIOSK_STATUS=$RUNDIR/kiosk-status
 BOOT_COMPLETE=$RUNDIR/boot-complete
 STORAGE_FAILED=$RUNDIR/storage-failed
+STORAGE_READY=$RUNDIR/storage-ready
 USERDATA_READY=$RUNDIR/userdata-ready
 USERDATA_FAILED=$RUNDIR/userdata-failed
 USERDATA_PIDFILE=$RUNDIR/userdata.pid
@@ -982,11 +983,31 @@ agent_age() {
 	AGENT_AGE=$((NOW - PSTART / CLOCK_TICKS))
 }
 
+storage_failing() {
+	local reason
+	STORAGE_WHY=
+	if [ -e "$STORAGE_FAILED" ]; then
+		reason=
+		read -r reason < "$STORAGE_FAILED"
+		STORAGE_WHY="storage failed (${reason:-unknown})"
+	elif [ ! -e "$STORAGE_READY" ]; then
+		STORAGE_WHY="storage not ready"
+	elif ! grep -q " /data ext4 rw[, ]" "$ROOT/proc/mounts" 2>/dev/null; then
+		STORAGE_WHY="/data not mounted read-write"
+	elif ! probe storage "$PROBE_SECONDS" sh -c \
+		'ls "$1" > /dev/null && { [ ! -e "$1/wpa_supplicant.conf" ] || cat "$1/wpa_supplicant.conf" > /dev/null; } && : > "$1/.health-write" && rm -f "$1/.health-write"' \
+		sh "$DATA"; then
+		STORAGE_WHY="/data not readable and writable"
+	fi
+	[ -n "$STORAGE_WHY" ]
+}
+
 trial_failing() {
 	TRIAL_WHY=
+	storage_failing && TRIAL_WHY=$STORAGE_WHY
 	case $WIFI in
 	ok | unconfigured) ;;
-	*) TRIAL_WHY="Wi-Fi $WIFI" ;;
+	*) TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }Wi-Fi $WIFI" ;;
 	esac
 	[ -e "$BOOT_COMPLETE" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }kiosk not started"
 	if [ "$BROWSER_UP" = yes ] && [ "$ENGINE" = webkit ] && chromium_configured; then
