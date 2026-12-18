@@ -7,6 +7,7 @@ on:
     paths:
       - "buildroot/board/wallview/rootfs-overlay/usr/sbin/**"
       - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
+      - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S05wallview-data"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S08wallview-userdata"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S99wallview-kiosk"
@@ -14,6 +15,7 @@ on:
       - "buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf"
       - "initramfs/wallview-boot"
       - "buildroot/board/wallview/inittab-arm.sh"
+      - "tests/data/**"
       - "tests/health/**"
       - "tests/shutdown/**"
       - "tests/logging/**"
@@ -25,6 +27,7 @@ on:
     paths:
       - "buildroot/board/wallview/rootfs-overlay/usr/sbin/**"
       - "buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/**"
+      - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S05wallview-data"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S08wallview-userdata"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S99wallview-kiosk"
@@ -32,6 +35,7 @@ on:
       - "buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf"
       - "initramfs/wallview-boot"
       - "buildroot/board/wallview/inittab-arm.sh"
+      - "tests/data/**"
       - "tests/health/**"
       - "tests/shutdown/**"
       - "tests/logging/**"
@@ -53,8 +57,14 @@ jobs:
         run: TEST_SHELL=dash sh tests/health/test-boot.sh
       - name: Shutdown arming in inittab
         run: TEST_SHELL=dash sh tests/shutdown/test-inittab.sh
+      - name: Data partition
+        run: |
+          dash tests/data/test-storage-policy.sh
+          dash tests/data/test-preen.sh
+          dash tests/health/test-storage-trial.sh
+          sudo TEST_SHELL=dash sh tests/data/test-data.sh
       - name: Browser file system on userdata
-        run: sudo sh tests/userdata/test-userdata.sh
+        run: sudo TEST_SHELL=dash sh tests/userdata/test-userdata.sh
       - name: Kiosk service lock
         run: sudo env TEST_SHELL=dash sh tests/kiosk/test-s99.sh
       - name: Bluetooth firmware from the vendor partition
@@ -64,3 +74,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends busybox
           sudo TEST_SHELL="busybox sh" TEST_BUSYBOX=1 sh tests/bluetooth/test-bluetooth-firmware.sh
+      - name: Storage with BusyBox ash
+        run: |
+          busybox ash tests/data/test-storage-policy.sh
+          busybox ash tests/data/test-preen.sh
+          busybox ash tests/health/test-storage-trial.sh
+          sudo TEST_SHELL="sh tests/data/ash-under-test.sh" TEST_BUSYBOX=1 sh tests/data/test-data.sh
+          sudo TEST_SHELL="sh tests/data/ash-under-test.sh" TEST_BUSYBOX=1 sh tests/userdata/test-userdata.sh

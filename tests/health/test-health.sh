@@ -1,6 +1,7 @@
 #!/bin/sh
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+export WALLVIEW_STORAGE_LIB=$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/storage
 HEALTH=$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/sbin/wallview-health
 TEST_SHELL=${TEST_SHELL:-sh}
 BROWSER=9999999
@@ -40,7 +41,12 @@ setup() {
 	echo 0 > proc/sys/kernel/hung_task_detect_count
 	echo 1000 > sys/class/net/wlan0/statistics/rx_packets
 	echo "network={}" > etc/wpa_supplicant.conf
-	touch run/wallview/network-started run/wallview/boot-complete run/wallview/storage-ready
+	touch run/wallview/network-started run/wallview/boot-complete
+	echo /dev/loop1 > run/wallview/storage-ready
+	stub fsync <<'EOF'
+#!/bin/sh
+[ ! -e "$WALLVIEW_HEALTH_ROOT/stub/full" ]
+EOF
 	: > calls
 	stub ip <<EOF
 #!/bin/sh
@@ -213,6 +219,8 @@ alive_at() {
 SUPERVISOR=9999980
 
 chromium_ready() {
+	echo /dev/mmcblk0p9 > "$ROOT/run/wallview/userdata-ready"
+	echo "/dev/mmcblk0p9 /userdata ext4 rw 0 0" >> "$ROOT/proc/mounts"
 	wifi_ok
 	echo 9999990 > "$ROOT/stub/agent"
 	fake_process 9999990 wallview-agent 2000
@@ -539,21 +547,20 @@ settle
 expect_no_call "wallview-boot reboot" 930
 teardown
 
-setup "failed storage is a display reboot reason from 10 min"
+setup "failed storage is reported without a reboot"
 wifi_ok
 rm "$ROOT/run/wallview/storage-ready"
 echo read > "$ROOT/run/wallview/storage-failed"
 : > "$ROOT/proc/mounts"
 at 100
 at 599
-grep -q "storage failed" "$ROOT/run/wallview/health.log" && fail "storage reason before 10 min"
+logged "storage failed (read), running degraded" || fail "missing storage warning"
 at 600
 at 899
 expect_no_call "wallview-boot reboot" 899
 at 900
 settle
-expect_call "wallview-boot reboot --health 1 --reset-tries storage failed (read)" 900
-expect_call "wallview-boot confirm" 900
+expect_no_call "wallview-boot reboot" 900
 teardown
 
 setup "missing storage flags alone are not a reboot reason (rcK removes them at shutdown)"
@@ -738,6 +745,18 @@ expect_no_call "mark-good" 300
 expect_no_call "wallview-boot confirm" 300
 teardown
 
+setup "A/B trial with a storage failure cannot mark good"
+ab_slot trial 0
+trial_ready
+start_guard
+alive_at 90
+echo fsck > "$ROOT/run/wallview/storage-failed"
+alive_at 150
+alive_at 240
+expect_no_call "wallview-state mark-good" 240
+logged "storage failed (fsck)" || fail "trial ignored storage failure"
+teardown
+
 setup "A/B trial: mark-good after 60 s of health, then SIGUSR1 to the guard"
 ab_slot trial 0
 echo 0x57564701 > "$ROOT/stub/os-reg7"
@@ -896,6 +915,144 @@ alive_at 100
 alive_at 160
 expect_call "wallview-state mark-good" 160
 got_usr1 || fail "wallview-guard got no SIGUSR1"
+teardown
+
+setup "A/B trial without Wi-Fi configuration because the settings storage failed: not marked good"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+rm "$ROOT/run/wallview/storage-ready"
+echo read > "$ROOT/run/wallview/storage-failed"
+: > "$ROOT/proc/mounts"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+alive_at 400
+expect_no_call "mark-good" 400
+expect_no_call "userspace-up" 400
+logged "trial: waiting for storage failed (read)" || fail "storage failure not reported"
+teardown
+
+setup "A/B trial without Wi-Fi configuration and without storage-ready: not marked good"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+rm "$ROOT/run/wallview/storage-ready"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for storage not ready" || fail "missing storage-ready not reported"
+teardown
+
+setup "A/B trial with /data mounted read only: not marked good"
+ab_slot trial 0
+trial_ready
+echo "/dev/loop1 /data ext4 ro 0 0" > "$ROOT/proc/mounts"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for /data not mounted read-write" || fail "read-only /data not reported"
+teardown
+
+setup "A/B trial that cannot write to /data: not marked good"
+ab_slot trial 0
+trial_ready
+touch "$ROOT/stub/full"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for /data not readable and writable" || fail "unwritable /data not reported"
+teardown
+
+setup "A/B trial whose Wi-Fi configuration cannot be read: not marked good"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+mkdir "$ROOT/data/wallview/wpa_supplicant.conf"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for /data not readable and writable" || fail "unreadable configuration not reported"
+teardown
+
+setup "A/B trial: /data going read only during the interval restarts it"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+start_guard
+alive_at 100
+echo "/dev/loop1 /data ext4 ro 0 0" > "$ROOT/proc/mounts"
+alive_at 130
+alive_at 160
+echo "/dev/loop1 /data ext4 rw 0 0" > "$ROOT/proc/mounts"
+alive_at 190
+alive_at 220
+expect_no_call "mark-good" 220
+alive_at 250
+expect_call "wallview-state mark-good" 250
+teardown
+
+setup "A/B trial: storage failing during the interval restarts it"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+start_guard
+alive_at 100
+echo read > "$ROOT/run/wallview/storage-failed"
+alive_at 130
+alive_at 160
+expect_no_call "mark-good" 160
+rm "$ROOT/run/wallview/storage-failed"
+alive_at 190
+alive_at 220
+expect_no_call "mark-good" 220
+alive_at 250
+expect_call "wallview-state mark-good" 250
+teardown
+
+for fault in missing replaced full; do
+	setup "A/B trial resets the healthy interval after stale readiness ($fault)"
+	ab_slot trial 0
+	trial_ready
+	start_guard
+	alive_at 100
+	case $fault in
+	missing) : > "$ROOT/proc/mounts" ;;
+	replaced) echo "/dev/loop2 /data ext4 rw 0 0" > "$ROOT/proc/mounts" ;;
+	full) touch "$ROOT/stub/full" ;;
+	esac
+	alive_at 130
+	alive_at 160
+	expect_no_call "mark-good" 160
+	echo "/dev/loop1 /data ext4 rw 0 0" > "$ROOT/proc/mounts"
+	rm -f "$ROOT/stub/full"
+	alive_at 190
+	alive_at 220
+	expect_no_call "mark-good" 220
+	alive_at 250
+	expect_call "wallview-state mark-good" 250
+	teardown
+done
+
+setup "a late read-only Chromium profile blocks promotion"
+ab_slot trial 0
+chromium_ready
+start_guard
+kiosk_at 90
+sed -i 's|/userdata ext4 rw|/userdata ext4 ro|' "$ROOT/proc/mounts"
+kiosk_at 120
+kiosk_at 150
+expect_no_call "mark-good" 150
+logged "Chromium profile unavailable" || fail "stale userdata-ready accepted"
 teardown
 
 setup "Chromium A/B trial: mark-good after 60 s with a running, loaded, GPU-composited kiosk"
@@ -1190,7 +1347,7 @@ webkit_trial
 expect_call "wallview-state mark-good" 150
 teardown
 
-for reason in mountpoint partition mount foreign unknown; do
+for reason in mountpoint partition mount foreign restart unknown; do
 	setup "A/B trial on WebKit because of userdata, userdata-failed for $reason: not marked good"
 	webkit_fallback "userdata
 "

@@ -1,0 +1,145 @@
+partition_device() {
+	local entry name parent found
+	found=
+	for entry in "$SYS_CLASS"/mmcblk*p*; do
+		[ -f "$entry/partition" ] || continue
+		[ -r "$entry/uevent" ] || return 1
+		grep -x "PARTNAME=$1" "$entry/uevent" > /dev/null
+		case $? in
+		0) ;;
+		1) continue ;;
+		*) return 1 ;;
+		esac
+		[ -z "$found" ] || return 1
+		name=${entry##*/}
+		parent=${name%p*}
+		grep -qx "DEVNAME=$name" "$entry/uevent" || return 1
+		[ "$(cat "$SYS_CLASS/$parent/device/type")" = MMC ] || return 1
+		[ "$(cat "$entry/start")" = "$2" ] && [ "$(cat "$entry/size")" = "$3" ] || return 1
+		found=/dev/$name
+	done
+	[ -n "$found" ] || return 1
+	echo "$found"
+}
+
+probe_hex() {
+	local text
+	text=$(od -An -v -tx1 -j "$2" -N "$3" "$1" 2>/dev/null) || return 1
+	text=$(printf '%s' "$text" | tr -d ' \n') || return 1
+	[ "${#text}" = $(($3 * 2)) ] || return 1
+	case $text in
+	*[!0-9a-f]*) return 1 ;;
+	esac
+	PROBED=$text
+}
+
+little_endian() {
+	local rest b0 b1 b2 b3
+	b0=${1%??????}
+	rest=${1#??}
+	b1=${rest%????}
+	rest=${rest#??}
+	b2=${rest%??}
+	b3=${rest#??}
+	VALUE=$((0x$b3$b2$b1$b0))
+}
+
+identify_volume() {
+	local copy magic label blocks block_size
+	copy=$RUN/$LABEL-superblock
+	rm -f "$copy"
+	timeout 10 dd if="$1" of="$copy" bs=1024 skip=1 count=1 2>/dev/null || return 2
+	[ "$(wc -c < "$copy" 2>/dev/null)" -eq 1024 ] || return 2
+	probe_hex "$copy" 56 2 || return 2
+	magic=$PROBED
+	[ "$magic" = 53ef ] || { rm -f "$copy"; return 1; }
+	probe_hex "$copy" 120 16 || return 2
+	label=$PROBED
+	while [ "${label%00}" != "$label" ]; do
+		label=${label%00}
+	done
+	probe_hex "$copy" 4 4 || return 2
+	little_endian "$PROBED"
+	blocks=$VALUE
+	probe_hex "$copy" 24 4 || return 2
+	little_endian "$PROBED"
+	probe_hex "$copy" 96 1 || return 2
+	[ $((0x$PROBED & 64)) -ne 0 ] || return 3
+	probe_hex "$copy" 336 4 || return 2
+	[ "$PROBED" = 00000000 ] || return 3
+	probe_hex "$copy" 90 2 || return 2
+	[ "$PROBED" = 0000 ] || return 3
+	rm -f "$copy"
+	case $VALUE in
+	0) [ "$LABEL" = wallview-data ] || return 3; block_size=1024 ;;
+	2) block_size=4096 ;;
+	*) return 3 ;;
+	esac
+	[ "$label" = "$LABEL_HEX" ] || return 3
+	[ "$blocks" -gt 0 ] && [ "$blocks" -eq $(($2 / block_size)) ] || return 3
+}
+
+unmounted() {
+	local table
+	table=$(cat "${WALLVIEW_MOUNTS:-/proc/mounts}") || return 1
+	printf '%s\n' "$table" | awk -v dev="$1" -v target="$MOUNT" '
+		NF < 4 || $1 == dev || $2 == target { blocked = 1 }
+		END { exit (NR == 0 || blocked) }
+	'
+}
+
+preen_status() {
+	case $1 in
+	0 | 1) return 0 ;;
+	2 | 3) return 1 ;;
+	*) return 2 ;;
+	esac
+}
+
+preen() {
+	local latch code result scan
+	latch=$1
+	unmounted "$2" || return 2
+	mkdir "$latch" || return 2
+	"$3" "$FSCK_SECONDS" sh -c '
+		e2fsck -p "$1" &
+		pid=$!
+		trap "kill -KILL $pid 2>/dev/null; exit 125" TERM INT HUP
+		wait "$pid"
+		code=$?
+		printf "\ne2fsck -p exited %s\n" "$code" || exit 125
+	' sh "$2" > "$FSCK_OUT" 2>&1 < /dev/null || return 2
+	code=$(tail -n 1 "$FSCK_OUT") || return 2
+	case $code in
+	"e2fsck -p exited "*) code=${code##* } ;;
+	*) return 2 ;;
+	esac
+	case $code in
+	'' | *[!0-9]*) return 2 ;;
+	esac
+	log "e2fsck -p exited $code"
+	preen_status "$code"
+	result=$?
+	[ "$result" = 1 ] && return 1
+	[ "$code" -lt 128 ] || return 2
+	grep -E "Input/output error|Error reading block" "$FSCK_OUT" > /dev/null
+	scan=$?
+	[ "$scan" -le 1 ] || return 2
+	rmdir "$latch" || return 2
+	[ "$scan" = 1 ] && [ "$result" = 0 ] || return 2
+	[ "$code" = 0 ] || echo preen > "$REPAIRED" || return 2
+}
+
+settings_probe() {
+	local file result
+	[ -d "$1" ] && [ ! -L "$1" ] && ls "$1" > /dev/null || return 1
+	if [ -e "$1/wpa_supplicant.conf" ] || [ -L "$1/wpa_supplicant.conf" ]; then
+		[ -f "$1/wpa_supplicant.conf" ] && cat "$1/wpa_supplicant.conf" > /dev/null || return 1
+	fi
+	umask 077
+	file=$(mktemp "$1/.health-write.XXXXXX") || return 1
+	result=1
+	printf 'wallview\n' > "$file" && fsync "$file" && [ "$(cat "$file")" = wallview ] && result=0
+	rm "$file" && fsync "$1" || return 1
+	return "$result"
+}

@@ -1,22 +1,20 @@
 #!/bin/sh
 
 DEVICE=${WALLVIEW_USERDATA_DEVICE:-}
-SYS_BLOCK=${WALLVIEW_USERDATA_SYS_BLOCK:-/sys/class/block}
+SYS_CLASS=${WALLVIEW_USERDATA_SYS_BLOCK:-/sys/class/block}
 MOUNT=${WALLVIEW_USERDATA_MOUNT:-/userdata}
 RUN=${WALLVIEW_USERDATA_RUN:-/run/wallview}
 KMSG=${WALLVIEW_USERDATA_KMSG:-/dev/kmsg}
 FLAG=${WALLVIEW_USERDATA_FLAG:-/data/wallview/userdata-formatted}
-CHROMIUM=${WALLVIEW_USERDATA_CHROMIUM:-/usr/lib/wallview/chromium}
-OS_RELEASE=${WALLVIEW_USERDATA_OS_RELEASE:-/etc/os-release}
 FSCK_SECONDS=${WALLVIEW_USERDATA_FSCK_SECONDS:-600}
 FORMAT_SECONDS=${WALLVIEW_USERDATA_FORMAT_SECONDS:-600}
 BACKGROUND=${WALLVIEW_USERDATA_BACKGROUND:-yes}
 BOOT_COMPLETE=${WALLVIEW_USERDATA_BOOT_COMPLETE:-/run/wallview/boot-complete}
 LABEL=wallview-user
+LABEL_HEX=77616c6c766965772d75736572
 
 MOUNT_OPTIONS=noatime,nodev,nosuid,noexec,errors=remount-ro
 BLOCK_SIZE=4096
-BACKUP_SUPERBLOCK=32768
 STOP_POLLS=5
 
 STORAGE_READY=$RUN/storage-ready
@@ -26,11 +24,6 @@ REPAIRED=$RUN/userdata-repaired
 PIDFILE=$RUN/userdata.pid
 CHILD=$RUN/userdata-child.pid
 FSCK_OUT=$RUN/userdata-fsck.out
-
-chromium_image() {
-	[ -f "$CHROMIUM/usr/lib/chromium/chromium" ] && return 0
-	[ -d "$CHROMIUM" ] && grep -qx WALLVIEW_VARIANT=dev "$OS_RELEASE" 2>/dev/null
-}
 
 log() {
 	echo "userdata: $*"
@@ -42,21 +35,14 @@ report() {
 	echo "$*" >> "$REPAIRED"
 }
 
+. "${WALLVIEW_STORAGE_LIB:-/usr/lib/wallview/storage}"
+
 find_partition() {
-	local uevent name found
-	found=
-	for uevent in "$SYS_BLOCK"/*/uevent; do
-		grep -qx "PARTNAME=userdata" "$uevent" 2>/dev/null || continue
-		name=$(sed -n 's/^DEVNAME=//p' "$uevent")
-		case $name in
-		mmcblk*p*) ;;
-		*) continue ;;
-		esac
-		[ -z "$found" ] || return 1
-		found=$name
-	done
-	[ -n "$found" ] || return 1
-	echo "/dev/$found"
+	local cache userdata
+	cache=$(partition_device cache 573440 786432) || return 1
+	userdata=$(partition_device userdata 7981056 7288799) || return 1
+	[ "${cache%p*}" = "${userdata%p*}" ] || return 1
+	echo "$userdata"
 }
 
 bounded() {
@@ -71,42 +57,42 @@ bounded() {
 	return "$code"
 }
 
-superblock_ours() {
-	local copy magic label
-	copy=$RUN/userdata-superblock
-	rm -f "$copy"
-	if ! timeout 10 dd if="$DEVICE" of="$copy" bs=1024 skip=1 count=1 2>/dev/null ||
-		[ "$(wc -c < "$copy" 2>/dev/null)" != 1024 ]; then
-		rm -f "$copy"
-		return 2
+device_bytes() {
+	local sectors
+	if [ -b "$DEVICE" ]; then
+		sectors=$(cat "$SYS_CLASS/${DEVICE##*/}/size" 2>/dev/null) || return 1
+		case $sectors in
+		'' | *[!0-9]*) return 1 ;;
+		esac
+		echo $((sectors * 512))
+	else
+		stat -c %s "$DEVICE" 2>/dev/null
 	fi
-	magic=$(dd if="$copy" bs=1 skip=56 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
-	label=$(dd if="$copy" bs=1 skip=120 count=16 2>/dev/null | tr -d '\0')
-	rm -f "$copy"
-	[ "$magic" = 53ef ] && [ "$label" = "$LABEL" ]
 }
 
 try_fsck() {
-	local code line
-	mountpoint -q "$MOUNT" && return 2
-	bounded "$FSCK_SECONDS" e2fsck "$@" "$DEVICE" > "$FSCK_OUT" 2>&1 < /dev/null
-	code=$?
-	head -n 20 "$FSCK_OUT" | while IFS= read -r line; do log "e2fsck: $line"; done
-	log "e2fsck $* exited $code"
-	if grep -qE "Input/output error|Error reading block" "$FSCK_OUT"; then
-		rm -f "$FSCK_OUT"
-		return 2
-	fi
-	rm -f "$FSCK_OUT"
-	[ "$code" -le 3 ] && return 0
-	[ "$code" -le 15 ] && return 1
-	return 2
+	preen "$RUN/userdata-restart" "$DEVICE" bounded
+}
+
+publish_ready() {
+	userdata_mounted && printf '%s\n' "$DEVICE" > "$READY.new" && mv "$READY.new" "$READY" && return 0
+	rm -f "$READY.new" "$READY"
+	REASON=mount
+	return 1
 }
 
 mount_userdata() {
-	mountpoint -q "$MOUNT" && return 0
-	timeout 30 mount -t ext4 -o "$MOUNT_OPTIONS" "$DEVICE" "$MOUNT" 2>/dev/null
-	mountpoint -q "$MOUNT"
+	unmounted "$DEVICE" || return 1
+	timeout 30 mount -t ext4 -o "$MOUNT_OPTIONS" "$DEVICE" "$MOUNT" 2>/dev/null || return 1
+	userdata_mounted
+}
+
+userdata_mounted() {
+	if [ -b "$DEVICE" ]; then
+		grep -q "^$DEVICE $MOUNT ext4 rw[, ]" /proc/mounts
+	else
+		mountpoint -q "$MOUNT"
+	fi
 }
 
 write_flag() {
@@ -129,66 +115,18 @@ format_userdata() {
 	chmod 0755 "$MOUNT"
 }
 
-fsck_then_mount() {
-	try_fsck "$@"
-	case $? in
-	0)
-		mount_userdata && return 0
-		REASON=mount
-		return 2
-		;;
-	1) return 1 ;;
-	esac
-	REASON=fsck
-	return 2
-}
-
-repair_flagged() {
-	if [ "$1" = yes ]; then
-		fsck_then_mount -p
-		case $? in
-		0) return 0 ;;
-		2) return 1 ;;
-		esac
-		report "e2fsck -y on the primary superblock"
-		fsck_then_mount -y
-		case $? in
-		0) return 0 ;;
-		2) return 1 ;;
-		esac
-	fi
-	report "e2fsck -y with the backup superblock at block $BACKUP_SUPERBLOCK"
-	try_fsck -y -b "$BACKUP_SUPERBLOCK" -B "$BLOCK_SIZE"
-	case $? in
-	0)
-		superblock_ours
-		case $? in
-		0)
-			mount_userdata && return 0
-			REASON=mount
-			return 1
-			;;
-		1) format_userdata "the backup superblock is not ours, the flag says the partition is" ; return ;;
-		esac
-		REASON=read
-		return 1
-		;;
-	2) REASON=fsck; return 1 ;;
-	esac
-	format_userdata "unrecoverable, the flag says it is ours"
-}
-
-check_unflagged() {
-	try_fsck -p
-	case $? in
+use_after_fsck() {
+	case $1 in
 	0) mount_userdata && return 0; REASON=mount ;;
+	1) REASON=restart ;;
 	*) REASON=fsck ;;
 	esac
 	return 1
 }
 
 check_userdata() {
-	local ours flagged
+	local size
+	[ ! -e "$RUN/userdata-restart" ] || { REASON=restart; return 1; }
 	REASON=
 	if [ ! -d "$MOUNT" ]; then
 		REASON=mountpoint
@@ -197,36 +135,37 @@ check_userdata() {
 	if [ -z "$DEVICE" ]; then
 		DEVICE=$(find_partition) || { REASON=partition; return 1; }
 	fi
-	flagged=unknown
-	if [ -e "$STORAGE_READY" ]; then
-		flagged=no
-		[ -e "$FLAG" ] && flagged=yes
+	if ! unmounted "$DEVICE"; then
+		REASON=mount
+		return 1
 	fi
-	superblock_ours
+	size=$(device_bytes) || { REASON=read; return 1; }
+	identify_volume "$DEVICE" "$size"
 	case $? in
-	0) ours=yes ;;
-	1) ours=no ;;
-	*) REASON=read; return 1 ;;
+	0) ;;
+	2) REASON=read; return 1 ;;
+	*) REASON=foreign; return 1 ;;
 	esac
-	if [ "$flagged" = yes ]; then
-		repair_flagged "$ours"
-		return
+	try_fsck -p
+	use_after_fsck $?
+}
+
+format() {
+	[ "$1" = --yes-erase-data ] || { echo "usage: $0 format --yes-erase-data" >&2; return 2; }
+	mkdir -p "$RUN"
+	checking_pid > /dev/null && { echo "the check is still running, stop it first" >&2; return 1; }
+	mountpoint -q "$MOUNT" && { echo "$MOUNT is mounted, stop it first" >&2; return 1; }
+	[ -d "$MOUNT" ] || { echo "no mount point $MOUNT" >&2; return 1; }
+	[ -e "$STORAGE_READY" ] || { echo "/data is not ready, the flag cannot be written" >&2; return 1; }
+	if [ -z "$DEVICE" ]; then
+		DEVICE=$(find_partition) || { echo "no single userdata partition" >&2; return 1; }
 	fi
-	if [ "$ours" = yes ]; then
-		check_unflagged
-		return
-	fi
-	if [ "$flagged" = unknown ]; then
-		log "not our file system, and /data is not ready to tell whether it was ours: left untouched"
-		REASON=data
-		return 1
-	fi
-	if ! chromium_image; then
-		log "not our file system and no Chromium in this image: left untouched"
-		REASON=foreign
-		return 1
-	fi
-	format_userdata "first use"
+	REASON=
+	unmounted "$DEVICE" || return 1
+	[ ! -e "$RUN/userdata-restart" ] || return 1
+	format_userdata "on request" || { echo "format failed (${REASON:-unknown})" >&2; return 1; }
+	rm -f "$FAILED"
+	publish_ready || { echo "$REASON" > "$FAILED"; return 1; }
 }
 
 wait_for_boot() {
@@ -240,8 +179,7 @@ run_check() {
 		echo $$ > "$PIDFILE"
 		wait_for_boot
 	fi
-	if check_userdata; then
-		touch "$READY"
+	if check_userdata && publish_ready; then
 		log "mounted on $MOUNT"
 	else
 		echo "${REASON:-unknown}" > "$FAILED"
@@ -267,10 +205,20 @@ checking_pid() {
 
 start() {
 	mkdir -p "$RUN"
+	if [ -e "$RUN/userdata-restart" ]; then
+		rm -f "$READY"
+		echo restart > "$FAILED"
+		return 1
+	fi
 	checking_pid > /dev/null && return 0
 	if mountpoint -q "$MOUNT"; then
-		touch "$READY"
-		return 0
+		if [ -z "$DEVICE" ]; then
+			DEVICE=$(find_partition) || DEVICE=
+		fi
+		[ -n "$DEVICE" ] && [ -f "$READY" ] && userdata_mounted && return 0
+		rm -f "$READY"
+		echo mount > "$FAILED"
+		return 1
 	fi
 	rm -f "$READY" "$FAILED" "$REPAIRED"
 	if [ "$BACKGROUND" = yes ]; then
@@ -325,4 +273,5 @@ case "$1" in
 start) start ;;
 stop) stop ;;
 check) run_check ;;
+format) format "$2" ;;
 esac

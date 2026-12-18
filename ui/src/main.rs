@@ -253,6 +253,7 @@ fn fixtures() -> Vec<(&'static str, Kind, Facts, Option<LocalTime>)> {
             None,
         ),
         ("boot-home-assistant", Kind::Boot, Facts { home_assistant_connected: false, ..facts.clone() }, None),
+        ("setup-storage-failed", Kind::Setup, Facts { storage_problem: true, ..wifi_lost.clone() }, None),
         ("setup-wifi", Kind::Setup, Facts { wifi_configured: false, api_key: false, ..wifi_lost.clone() }, None),
         (
             "setup-wifi-long-name",

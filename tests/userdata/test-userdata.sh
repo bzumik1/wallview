@@ -5,14 +5,15 @@ if [ -z "$WALLVIEW_USERDATA_TEST_NAMESPACE" ]; then
 fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+export WALLVIEW_STORAGE_LIB=$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/storage
 S08=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S08wallview-userdata
 E2FSCK_CONF=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf
 FAILED=0
 CURRENT=
-SHELL_UNDER_TEST=sh
+SHELL_UNDER_TEST=${TEST_SHELL:-sh}
 if [ -n "$TEST_BUSYBOX" ]; then
 	APPLETS=$(mktemp -d)
-	for applet in setsid od dd sleep; do
+	for applet in setsid od dd sleep tr wc stat; do
 		ln -s "$(command -v busybox)" "$APPLETS/$applet"
 	done
 	PATH=$APPLETS:$PATH
@@ -32,8 +33,6 @@ setup() {
 	export WALLVIEW_USERDATA_RUN=$WORK/run
 	export WALLVIEW_USERDATA_KMSG=$WORK/kmsg
 	export WALLVIEW_USERDATA_FLAG=$WORK/data/userdata-formatted
-	export WALLVIEW_USERDATA_CHROMIUM=$WORK/chromium
-	export WALLVIEW_USERDATA_OS_RELEASE=$WORK/os-release
 	export WALLVIEW_USERDATA_FSCK_SECONDS=60
 	export WALLVIEW_USERDATA_FORMAT_SECONDS=60
 	export WALLVIEW_USERDATA_BACKGROUND=no
@@ -57,16 +56,6 @@ start() {
 
 stop() {
 	$SHELL_UNDER_TEST "$S08" stop > /dev/null 2>&1
-}
-
-chromium() {
-	mkdir -p "$WORK/chromium"
-	echo WALLVIEW_VARIANT=dev > "$WORK/os-release"
-}
-
-release_mount_point() {
-	mkdir -p "$WORK/chromium"
-	echo WALLVIEW_VARIANT=release > "$WORK/os-release"
 }
 
 flag() {
@@ -137,96 +126,95 @@ alive() {
 	kill -0 "$1" 2>/dev/null && [ "$(cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null)" != Z ]
 }
 
-setup "foreign file system without a Chromium tree is left untouched"
+untouched() {
+	[ "$(image_hash)" = "$before" ] || fail "image changed"
+	formatted && fail "formatted"
+	mountpoint -q "$WORK/mnt" && fail "mounted"
+	[ -e "$WALLVIEW_USERDATA_FLAG" ] && [ "$flag_before" = no ] && fail "flag written"
+}
+
+for flagged in no yes; do
+	for kind in foreign garbage blank; do
+		setup "$kind partition, flag $flagged: left untouched, nothing is formatted"
+		case $kind in
+		foreign) ext4_labelled wallview-browser ;;
+		garbage) garbage ;;
+		blank) blank ;;
+		esac
+		flag_before=no
+		[ "$flagged" = yes ] && { flag; flag_before=yes; }
+		before=$(image_hash)
+		start
+		failed_with foreign || fail "expected foreign, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+		untouched
+		teardown
+	done
+done
+
+setup "foreign file system while /data is not ready is left untouched"
 ext4_labelled wallview-browser
+rm -f "$WORK/run/storage-ready"
 before=$(image_hash)
+flag_before=no
 start
 failed_with foreign || fail "expected foreign, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
-[ "$(image_hash)" = "$before" ] || fail "image changed"
-[ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
-mountpoint -q "$WORK/mnt" && fail "mounted"
+untouched
 teardown
 
-setup "foreign file system with only the empty mount point in a release image is left untouched"
-ext4_labelled wallview-browser
-release_mount_point
+setup "our label on a file system larger than the partition is not ours"
+ours
+truncate -s 128M "$WORK/userdata.img"
 before=$(image_hash)
+flag_before=no
 start
 failed_with foreign || fail "expected foreign, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
-[ "$(image_hash)" = "$before" ] || fail "image changed"
-[ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
+untouched
 teardown
 
-setup "foreign file system with the empty mount point and no os-release is left untouched"
-ext4_labelled wallview-browser
-mkdir -p "$WORK/chromium"
-rm -f "$WORK/os-release"
+setup "our label with another block size is not ours"
+blank
+mke2fs -q -F -t ext4 -b 1024 -L wallview-user "$WORK/userdata.img"
 before=$(image_hash)
+flag_before=no
 start
 failed_with foreign || fail "expected foreign, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+untouched
+teardown
+
+setup "format needs the explicit argument and /data"
+garbage
+before=$(image_hash)
+$SHELL_UNDER_TEST "$S08" format > /dev/null 2>&1 && fail "format ran without the argument"
+rm -f "$WORK/run/storage-ready"
+$SHELL_UNDER_TEST "$S08" format --yes-erase-data > /dev/null 2>&1 && fail "format ran while /data is not ready"
 [ "$(image_hash)" = "$before" ] || fail "image changed"
-[ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
 teardown
 
-setup "foreign file system with a Chromium binary in a release image is formatted"
-ext4_labelled wallview-browser
-release_mount_point
-mkdir -p "$WORK/chromium/usr/lib/chromium"
-: > "$WORK/chromium/usr/lib/chromium/chromium"
-start
-ready || fail "not ready: $(cat "$WORK/out")"
-formatted || fail "no format reported"
-[ "$(label)" = wallview-user ] || fail "label is $(label)"
-teardown
-
-setup "foreign file system with a Chromium tree is formatted once"
-ext4_labelled wallview-browser
-chromium
-start
-ready || fail "not ready: $(cat "$WORK/out")"
+setup "format on request makes our file system and writes the flag"
+garbage
+$SHELL_UNDER_TEST "$S08" format --yes-erase-data > "$WORK/out" 2>&1 || fail "format failed: $(cat "$WORK/out")"
 formatted || fail "no format reported"
 [ "$(label)" = wallview-user ] || fail "label is $(label)"
 grep -q "^device=$WORK/userdata.img$" "$WALLVIEW_USERDATA_FLAG" 2>/dev/null || fail "flag not written"
 [ "$(stat -c %a "$WORK/mnt")" = 755 ] || fail "mount root mode $(stat -c %a "$WORK/mnt")"
-[ "$(stat -c %U "$WORK/mnt")" = root ] || fail "mount root not owned by root"
 for option in nosuid nodev noexec noatime; do
 	mounted_options | tr ',' '\n' | grep -qx "$option" || fail "mounted without $option"
 done
 echo profile > "$WORK/mnt/kept"
 stop
-mountpoint -q "$WORK/mnt" && fail "still mounted after stop"
 : > "$WORK/kmsg"
 start
-ready || fail "not ready on the second start"
+ready || fail "not ready on the next start"
 formatted && fail "formatted again"
-[ "$(cat "$WORK/mnt/kept" 2>/dev/null)" = profile ] || fail "data lost on the second start"
+[ "$(cat "$WORK/mnt/kept" 2>/dev/null)" = profile ] || fail "data lost on the next start"
 teardown
 
-setup "random bytes with a Chromium tree are formatted"
-garbage
-chromium
+setup "format refuses while mounted"
+ours
 start
 ready || fail "not ready"
-formatted || fail "no format reported"
-teardown
-
-setup "an Android-sized blank partition with a Chromium tree is formatted"
-blank
-chromium
-start
-ready || fail "not ready"
-[ "$(label)" = wallview-user ] || fail "label is $(label)"
-teardown
-
-setup "foreign file system while /data is not ready is left untouched"
-ext4_labelled wallview-browser
-chromium
-rm -f "$WORK/run/storage-ready"
-before=$(image_hash)
-start
-failed_with data || fail "expected data, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
-[ "$(image_hash)" = "$before" ] || fail "image changed"
-[ -e "$WALLVIEW_USERDATA_FLAG" ] && fail "flag written"
+$SHELL_UNDER_TEST "$S08" format --yes-erase-data > /dev/null 2>&1 && fail "format ran while mounted"
+kept || fail "profile lost"
 teardown
 
 setup "our file system without the flag is checked and mounted"
@@ -249,7 +237,6 @@ teardown
 
 setup "our file system without the flag that needs more than e2fsck -p is not repaired"
 ours
-chromium
 stub e2fsck <<'EOF'
 #!/bin/sh
 exit 4
@@ -270,46 +257,37 @@ kept || fail "profile lost"
 formatted && fail "formatted"
 teardown
 
-setup "our file system with the flag and a destroyed primary superblock is repaired from the backup"
+setup "stale backup and flag do not authorize repair"
 ours
 flag
 zero_primary
+before=$(image_hash)
+flag_before=yes
 start
-ready || fail "not ready: $(cat "$WORK/kmsg")"
-kept || fail "profile lost"
-formatted && fail "formatted"
-grep -q "backup superblock at block 32768" "$WORK/run/userdata-repaired" || fail "backup repair not reported"
+failed_with foreign || fail "expected foreign"
+untouched
 teardown
 
-setup "flag with an unrecoverable partition is reformatted"
-garbage
-flag
-start
-ready || fail "not ready: $(cat "$WORK/kmsg")"
-formatted || fail "no format reported"
-grep -q "formatting userdata (unrecoverable" "$WORK/run/userdata-repaired" || fail "format not reported in userdata-repaired"
-[ "$(label)" = wallview-user ] || fail "label is $(label)"
-teardown
-
-setup "flag with e2fsck -y failing on both superblocks reformats after trying each"
+setup "preen failure stops after the primary"
 ours
 flag
+before=$(image_hash)
 stub e2fsck <<'EOF'
 #!/bin/sh
 echo "$*" >> "${WALLVIEW_USERDATA_RUN}/e2fsck-calls"
 exit 4
 EOF
 start
-ready || fail "not ready"
+failed_with fsck || fail "expected fsck, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
 calls=$(cut -d' ' -f1-3 "$WORK/run/e2fsck-calls" | tr '\n' '|')
-[ "$calls" = "-p $WORK/userdata.img|-y $WORK/userdata.img|-y -b 32768|" ] || fail "e2fsck calls: $calls"
-formatted || fail "no format"
+[ "$calls" = "-p $WORK/userdata.img|" ] || fail "e2fsck calls: $calls"
+[ "$(image_hash)" = "$before" ] || fail "image changed"
+formatted && fail "formatted"
 teardown
 
 setup "an e2fsck timeout or I/O error never formats"
 ours
 flag
-chromium
 before=$(image_hash)
 stub e2fsck <<'EOF'
 #!/bin/sh
@@ -329,35 +307,178 @@ failed_with fsck || fail "exit 124: expected fsck"
 formatted && fail "formatted after exit 124"
 teardown
 
+for status in 4 5 6 7 8 12 16 32 124 128 137 255; do
+	setup "e2fsck exit $status on our file system leaves it untouched"
+	ours
+	flag
+	before=$(image_hash)
+	stub e2fsck <<EOF
+#!/bin/sh
+exit $status
+EOF
+	start
+	failed_with fsck || fail "expected fsck, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+	formatted && fail "formatted"
+	[ "$(image_hash)" = "$before" ] || fail "image changed"
+	teardown
+done
+
+for status in 0 1; do
+	setup "e2fsck status $status on an identified volume permits mounting"
+	ours
+	flag
+	stub e2fsck <<EOF
+#!/bin/sh
+$(command -v e2fsck) "\$@"
+exit $status
+EOF
+	start
+	ready || fail "not ready: $(cat "$WORK/kmsg")"
+	kept || fail "profile lost"
+	teardown
+done
+
+for status in 2 3; do
+	setup "e2fsck status $status needs a restart: not used, not repaired again in the same boot"
+	ours
+	flag
+	stub e2fsck <<EOF
+#!/bin/sh
+echo "\$*" >> "\${WALLVIEW_USERDATA_RUN}/e2fsck-calls"
+$(command -v e2fsck) "\$@"
+exit $status
+EOF
+	start
+	failed_with restart || fail "expected restart, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+	mountpoint -q "$WORK/mnt" && fail "mounted before the restart"
+	[ "$(wc -l < "$WORK/run/e2fsck-calls")" = 1 ] || fail "e2fsck ran more than once"
+	formatted && fail "formatted"
+	PATH=$ORIGINAL_PATH
+	stop
+	start
+	failed_with restart || fail "service restart bypassed restart requirement"
+	rmdir "$WORK/run/userdata-restart"
+	start
+	ready || fail "not ready after the restart: $(cat "$WORK/kmsg")"
+	kept || fail "profile lost"
+	teardown
+done
+
+for broken in "exit 1" "exit 127" "printf 53" "echo zz zz" "exit 0"; do
+	setup "a failing od ($broken) never makes a populated file system look foreign or blank"
+	ours
+	flag
+	before=$(image_hash)
+	stub od <<EOF
+#!/bin/sh
+$broken
+EOF
+	start
+	failed_with read || fail "expected read, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+	formatted && fail "formatted"
+	[ "$(image_hash)" = "$before" ] || fail "image changed"
+	teardown
+
+	setup "a failing od ($broken) never makes a flagged blank partition formattable"
+	blank
+	flag
+	before=$(image_hash)
+	stub od <<EOF
+#!/bin/sh
+$broken
+EOF
+	start
+	failed_with read || fail "expected read, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+	formatted && fail "formatted"
+	[ "$(image_hash)" = "$before" ] || fail "image changed"
+	teardown
+done
+
+setup "a failing tr or wc in the probe is a read failure"
+ours
+flag
+before=$(image_hash)
+stub tr <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+start
+failed_with read || fail "tr: expected read, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+rm -f "$WORK/run/userdata-failed"
+rm -f "$WORK/bin/tr"
+stub wc <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+start
+failed_with read || fail "wc: expected read, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+formatted && fail "formatted"
+[ "$(image_hash)" = "$before" ] || fail "image changed"
+teardown
+
+setup "a dd that writes nothing or too little is a read failure"
+ours
+flag
+before=$(image_hash)
+stub dd <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+start
+failed_with read || fail "empty copy: expected read, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+rm -f "$WORK/run/userdata-failed"
+stub dd <<EOF
+#!/bin/sh
+/bin/dd "\$@"
+: > "\${WALLVIEW_USERDATA_RUN}/wallview-user-superblock"
+EOF
+start
+failed_with read || fail "short copy: expected read, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+formatted && fail "formatted"
+[ "$(image_hash)" = "$before" ] || fail "image changed"
+teardown
+
+setup "the label constant is the label in hex"
+[ "$(printf '%s' wallview-user | od -An -tx1 | tr -d ' \n')" = "$(sed -n 's/^LABEL_HEX=//p' "$S08")" ] || fail "LABEL_HEX does not match the label"
+teardown
+
 setup "an unreadable device never formats"
 flag
-chromium
 start
 failed_with read || fail "expected read, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
 [ -e "$WORK/userdata.img" ] && fail "device created"
 teardown
 
-setup "a failed mke2fs is reported and keeps the flag"
+setup "a failed mke2fs on request is reported and keeps the flag"
 garbage
-chromium
 stub mke2fs <<'EOF'
 #!/bin/sh
 exit 1
 EOF
-start
-failed_with format || fail "expected format, got $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
+$SHELL_UNDER_TEST "$S08" format --yes-erase-data > "$WORK/out" 2>&1 && fail "format succeeded"
+grep -q "format failed (format)" "$WORK/out" || fail "reason not reported: $(cat "$WORK/out")"
 [ -e "$WALLVIEW_USERDATA_FLAG" ] || fail "flag missing after a started format"
 teardown
 
 setup "partition lookup"
 unset WALLVIEW_USERDATA_DEVICE
 export WALLVIEW_USERDATA_SYS_BLOCK=$WORK/sys
-mkdir -p "$WORK/sys/sda1" "$WORK/sys/mmcblk9p7"
+mkdir -p "$WORK/sys/sda1" "$WORK/sys/mmcblk9p7" "$WORK/sys/mmcblk9/device"
+mkdir -p "$WORK/sys/mmcblk9p6"
+touch "$WORK/sys/mmcblk9p6/partition"
+printf 'DEVNAME=mmcblk9p6\nPARTNAME=cache\n' > "$WORK/sys/mmcblk9p6/uevent"
+echo 573440 > "$WORK/sys/mmcblk9p6/start"
+echo 786432 > "$WORK/sys/mmcblk9p6/size"
+touch "$WORK/sys/mmcblk9p7/partition"
+echo MMC > "$WORK/sys/mmcblk9/device/type"
+echo 7981056 > "$WORK/sys/mmcblk9p7/start"
+echo 7288799 > "$WORK/sys/mmcblk9p7/size"
 printf 'DEVNAME=sda1\nPARTNAME=userdata\n' > "$WORK/sys/sda1/uevent"
 printf 'DEVNAME=mmcblk9p7\nPARTNAME=userdata\n' > "$WORK/sys/mmcblk9p7/uevent"
 start
 failed_with read || fail "the eMMC partition was not picked: $(cat "$WORK/run/userdata-failed" 2>/dev/null)"
 mkdir -p "$WORK/sys/mmcblk8p7"
+touch "$WORK/sys/mmcblk8p7/partition"
 printf 'DEVNAME=mmcblk8p7\nPARTNAME=userdata\n' > "$WORK/sys/mmcblk8p7/uevent"
 start
 failed_with partition || fail "two userdata partitions accepted"
@@ -368,7 +489,6 @@ teardown
 
 setup "a missing mount point is reported and nothing is written"
 ext4_labelled wallview-browser
-chromium
 rmdir "$WORK/mnt"
 before=$(image_hash)
 start
@@ -394,21 +514,12 @@ kept || fail "profile lost"
 umount "$WORK/mnt"
 teardown
 
-setup "flag with a foreign file system whose backup superblock is intact is reformatted"
-ext4_labelled wallview-browser
-flag
-start
-ready || fail "not ready: $(cat "$WORK/kmsg")"
-[ "$(label)" = wallview-user ] || fail "label is $(label)"
-grep -q "backup superblock is not ours" "$WORK/run/userdata-repaired" || fail "reason not reported"
-teardown
-
-setup "already mounted counts as ready"
+setup "an unverified existing mount cannot become ready"
 ours
 start
 rm -f "$WORK/run/userdata-ready"
 start
-ready || fail "not ready on a repeated start"
+failed_with mount || fail "accepted unverified mount"
 teardown
 
 setup "background check does not block the start and reports ready"

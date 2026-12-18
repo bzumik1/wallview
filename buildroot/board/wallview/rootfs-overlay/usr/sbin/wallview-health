@@ -15,6 +15,7 @@ KIOSK_SUPERVISOR=$RUNDIR/kiosk.pid
 KIOSK_STATUS=$RUNDIR/kiosk-status
 BOOT_COMPLETE=$RUNDIR/boot-complete
 STORAGE_FAILED=$RUNDIR/storage-failed
+STORAGE_READY=$RUNDIR/storage-ready
 USERDATA_READY=$RUNDIR/userdata-ready
 USERDATA_FAILED=$RUNDIR/userdata-failed
 USERDATA_PIDFILE=$RUNDIR/userdata.pid
@@ -29,6 +30,7 @@ INIT=$ROOT/etc/init.d
 WPA="wpa_cli -p /run/wpa_supplicant -i wlan0"
 
 TICK_SECONDS=30
+TRIAL_DEADLINE=600
 PROBE_SECONDS=10
 NETWORK_SECONDS=120
 LOG_LIMIT=262144
@@ -670,6 +672,7 @@ userdata_checking() {
 userdata_unavailable() {
 	local reason
 	if [ -e "$USERDATA_FAILED" ]; then
+		[ ! -e "$RUNDIR/userdata-restart" ] || return 1
 		reason=
 		read -r reason 2>/dev/null < "$USERDATA_FAILED"
 		case $reason in
@@ -838,10 +841,10 @@ check_hung() {
 
 check_storage() {
 	local reason
-	[ "$NOW" -ge "$BOOT_STALL" ] && [ -e "$STORAGE_FAILED" ] || return
+	[ -e "$STORAGE_FAILED" ] || { transition storage ok; return; }
 	reason=
 	read -r reason < "$STORAGE_FAILED"
-	DISPLAY_REASON="storage failed (${reason:-unknown})"
+	transition storage "$reason" && announce "storage failed (${reason:-unknown}), running degraded"
 }
 
 check_boot_stall() {
@@ -928,16 +931,18 @@ confirm_boot() {
 }
 
 read_record() {
-	local letter
+	local letter reported
 	probe record "$PROBE_SECONDS" wallview-state status || return 1
 	case $BOOTED in
 	A) letter=a ;;
 	B) letter=b ;;
-	*) letter=none ;;
+	*) return 1 ;;
 	esac
-	RECORD=$(sed -n 's/^record=//p' "$PROBE_OUT")
-	MANUAL=$(sed -n 's/^manual_good=//p' "$PROBE_OUT")
-	SLOT_STATUS=$(sed -n "s/^slot_${letter}_status=//p" "$PROBE_OUT")
+	reported=$(sed -n 's/^booted=//p' "$PROBE_OUT") || return 1
+	[ "$reported" = "$BOOTED" ] || return 1
+	RECORD=$(sed -n 's/^record=//p' "$PROBE_OUT") || return 1
+	MANUAL=$(sed -n 's/^manual_good=//p' "$PROBE_OUT") || return 1
+	SLOT_STATUS=$(sed -n "s/^slot_${letter}_status=//p" "$PROBE_OUT") || return 1
 }
 
 guard_pids() {
@@ -982,11 +987,48 @@ agent_age() {
 	AGENT_AGE=$((NOW - PSTART / CLOCK_TICKS))
 }
 
+live_storage() {
+	local device table
+	read -r device < "$1" || return 1
+	table=$(cat "$ROOT/proc/mounts") || return 1
+	printf '%s\n' "$table" | awk -v dev="$device" -v target="$2" '
+		$2 == target {
+			count++
+			if ($1 == dev && $3 == "ext4" && $4 ~ /^rw(,|$)/) writable++
+		}
+		END { exit (count != 1 || writable != 1) }
+	'
+}
+
+storage_failing() {
+	local reason
+	STORAGE_WHY=
+	if [ -e "$STORAGE_FAILED" ]; then
+		reason=
+		read -r reason < "$STORAGE_FAILED"
+		STORAGE_WHY="storage failed (${reason:-unknown})"
+	elif [ ! -e "$STORAGE_READY" ]; then
+		STORAGE_WHY="storage not ready"
+	elif [ -e "$RUNDIR/storage-restart" ] || ! live_storage "$STORAGE_READY" /data; then
+		STORAGE_WHY="/data not mounted read-write"
+	elif ! probe storage "$PROBE_SECONDS" sh -c '. "$1"; settings_probe "$2"' \
+		sh "${WALLVIEW_STORAGE_LIB:-/usr/lib/wallview/storage}" "$DATA"; then
+		STORAGE_WHY="/data not readable and writable"
+	elif [ -e "$STORAGE_FAILED" ] || [ -e "$RUNDIR/storage-restart" ] || ! live_storage "$STORAGE_READY" /data; then
+		STORAGE_WHY="storage changed during probe"
+	fi
+	if [ "$ENGINE" = chromium ] && { [ -e "$USERDATA_FAILED" ] || [ -e "$RUNDIR/userdata-restart" ] || ! live_storage "$USERDATA_READY" /userdata; }; then
+		STORAGE_WHY="${STORAGE_WHY:+$STORAGE_WHY, }Chromium profile unavailable"
+	fi
+	[ -n "$STORAGE_WHY" ]
+}
+
 trial_failing() {
 	TRIAL_WHY=
+	storage_failing && TRIAL_WHY=$STORAGE_WHY
 	case $WIFI in
 	ok | unconfigured) ;;
-	*) TRIAL_WHY="Wi-Fi $WIFI" ;;
+	*) TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }Wi-Fi $WIFI" ;;
 	esac
 	[ -e "$BOOT_COMPLETE" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }kiosk not started"
 	if [ "$BROWSER_UP" = yes ] && [ "$ENGINE" = webkit ] && chromium_configured; then
@@ -1002,6 +1044,7 @@ trial_failing() {
 	[ "$STALE" = no ] && [ "$DRM_STUCK" = no ] && [ "$HUNG" = no ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }display not settled"
 	agent_age
 	[ "$AGENT_AGE" -ge "$AGENT_SECONDS" ] || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }agent up for less than $AGENT_SECONDS s"
+	guard_pids || TRIAL_WHY="${TRIAL_WHY:+$TRIAL_WHY, }no wallview-guard runs, not marking good"
 	[ -n "$TRIAL_WHY" ]
 }
 
@@ -1022,9 +1065,23 @@ confirm_chain() {
 }
 
 mark_good() {
-	local pid
+	local pid elapsed rest
 	if ! guard_pids; then
+		drop trial_since
 		transition trial "health passed, no wallview-guard running" && announce "trial: health passed, but no wallview-guard runs, not marking good"
+		return
+	fi
+	if storage_failing; then
+		drop trial_since
+		transition trial "waiting: $STORAGE_WHY" && announce "trial: waiting for $STORAGE_WHY"
+		return
+	fi
+	elapsed=
+	read -r elapsed rest < "$ROOT/proc/uptime" || elapsed=
+	elapsed=${elapsed%%.*}
+	if ! is_number "$elapsed" || [ "$elapsed" -ge "$TRIAL_DEADLINE" ] || ! guard_pids; then
+		drop trial_since
+		transition trial "deadline or guard" && announce "trial: cannot confirm deadline and guard before mark-good"
 		return
 	fi
 	announce "trial: health passed${BROWSER_NOTE:+ ($BROWSER_NOTE)}, marking slot $BOOTED good"
@@ -1092,12 +1149,19 @@ userspace_up() {
 
 validate_slot() {
 	[ -f "$STATE/validated" ] && return
-	read_record || return
-	if [ "$RECORD" = valid ] && [ "$SLOT_STATUS" = trial ]; then
-		judge_trial
-	else
-		userspace_up
+	if ! read_record || [ "$RECORD" != valid ]; then
+		drop trial_since
+		return
 	fi
+	case $MANUAL in
+	0 | 1) ;;
+	*) drop trial_since; return ;;
+	esac
+	case $SLOT_STATUS in
+	trial) judge_trial ;;
+	good | bad) drop trial_since; userspace_up ;;
+	*) drop trial_since ;;
+	esac
 }
 
 validate_boot() {
