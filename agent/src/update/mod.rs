@@ -101,7 +101,9 @@ pub struct Report {
     pub progress: Option<f32>,
 }
 
-fn compose(current: Option<&str>, offer: Option<&Offer>, hold: Option<&Hold>, channel: Channel) -> Report {
+const NOT_AB: &str = "Updates are installed only on the A/B layout. This panel was not started from an A/B slot, so its system is installed by hand.";
+
+fn compose(current: Option<&str>, offer: Option<&Offer>, hold: Option<&Hold>, channel: Channel, ab: Option<bool>) -> Report {
     let running = current.unwrap_or(os_release::UNKNOWN).to_string();
     let quiet = Report {
         current: running.clone(),
@@ -112,6 +114,9 @@ fn compose(current: Option<&str>, offer: Option<&Offer>, hold: Option<&Hold>, ch
         in_progress: false,
         progress: None,
     };
+    if ab == Some(false) {
+        return Report { summary: NOT_AB.into(), ..quiet };
+    }
     let Some(offer) = offer else {
         return quiet;
     };
@@ -255,6 +260,7 @@ struct State {
     live: Option<Live>,
     outcome: Option<Outcome>,
     busy: bool,
+    ab: Option<bool>,
 }
 
 struct Shared {
@@ -294,6 +300,7 @@ impl Update {
                     live: None,
                     outcome: None,
                     busy: false,
+                    ab: read_status().map(|status| status.booted.is_some()),
                 }),
                 wake: Condvar::new(),
                 store: Mutex::new(()),
@@ -335,7 +342,7 @@ impl Update {
 
     pub fn report(&self) -> Report {
         let state = self.shared.state.lock().unwrap();
-        let report = compose(os_release::version(), state.offer.as_ref(), state.hold.as_ref(), state.settings.channel);
+        let report = compose(os_release::version(), state.offer.as_ref(), state.hold.as_ref(), state.settings.channel, state.ab);
         present(report, state.live.as_ref(), state.outcome.as_ref())
     }
 
@@ -854,22 +861,33 @@ mod tests {
 
     #[test]
     fn the_entity_reports_the_running_version_unless_an_update_is_offered() {
-        let quiet = compose(Some("2026.12.0"), None, None, Channel::Stable);
+        let quiet = compose(Some("2026.12.0"), None, None, Channel::Stable, None);
         assert_eq!((quiet.current.as_str(), quiet.latest.as_str(), quiet.title.as_str()), ("2026.12.0", "2026.12.0", "WallView OS"));
-        let offered = compose(Some("2026.12.0"), Some(&offer("2026.12.1")), None, Channel::Stable);
+        let offered = compose(Some("2026.12.0"), Some(&offer("2026.12.1")), None, Channel::Stable, None);
         assert_eq!(offered.latest, "2026.12.1");
         assert_eq!(offered.title, "WallView OS 2026.12.1");
         assert_eq!(offered.summary, "Notes.");
         assert_eq!(offered.url, "https://example.com/release");
-        let current = compose(Some("2026.12.1"), Some(&offer("2026.12.1")), None, Channel::Stable);
+        let current = compose(Some("2026.12.1"), Some(&offer("2026.12.1")), None, Channel::Stable, None);
         assert_eq!((current.latest.as_str(), current.summary.as_str()), ("2026.12.1", "Notes."));
         let held = Hold { version: "2026.12.1".into(), reason: "it failed its trial on this panel".into() };
-        let refused = compose(Some("2026.12.0"), Some(&offer("2026.12.1")), Some(&held), Channel::Stable);
+        let refused = compose(Some("2026.12.0"), Some(&offer("2026.12.1")), Some(&held), Channel::Stable, None);
         assert_eq!(refused.latest, "2026.12.0");
         assert!(refused.summary.contains("held"));
         assert_eq!(refused.url, "");
-        let unknown = compose(None, Some(&offer("2026.12.1")), None, Channel::Stable);
+        let unknown = compose(None, Some(&offer("2026.12.1")), None, Channel::Stable, None);
         assert_eq!((unknown.current.as_str(), unknown.latest.as_str()), ("unknown", "unknown"));
+    }
+
+    #[test]
+    fn a_panel_not_started_from_an_ab_slot_is_offered_nothing() {
+        let legacy = compose(Some("2026.12.0"), Some(&offer("2026.12.1")), None, Channel::Stable, Some(false));
+        assert_eq!((legacy.current.as_str(), legacy.latest.as_str(), legacy.url.as_str()), ("2026.12.0", "2026.12.0", ""));
+        assert!(legacy.summary.contains("A/B"));
+        let ab = compose(Some("2026.12.0"), Some(&offer("2026.12.1")), None, Channel::Stable, Some(true));
+        assert_eq!(ab.latest, "2026.12.1");
+        let unread = compose(Some("2026.12.0"), Some(&offer("2026.12.1")), None, Channel::Stable, None);
+        assert_eq!(unread.latest, "2026.12.1");
     }
 
     #[test]
