@@ -3,6 +3,7 @@ set -euo pipefail
 
 WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
 SOURCE=$WALLVIEW/initramfs/state/wallview-state.c
+READER_COMMIT=b51cd8b89e02107e987a9ea6df2ae8fb8b337a13
 LOADER_COMMIT=402160a2c3bcef488cae00e50ee26ca9b9680865
 BUSYBOX=$(command -v busybox)
 MIB=1048576
@@ -85,6 +86,43 @@ done
 
 section "build"
 cc -O2 -s -static -Wall -Wextra -Werror -o "$work/wallview-state" "$SOURCE"
+git -C "$WALLVIEW" show "$READER_COMMIT:initramfs/state/wallview-state.c" > "$work/previous.c"
+cc -O2 -static -Wall -Wextra -Werror -o "$work/previous" "$work/previous.c"
+sed "s|@SOURCE@|$SOURCE|" > "$work/io-fault.c" <<'EOF'
+#include "@SOURCE@"
+
+ssize_t __real_pwrite(int fd, const void *buffer, size_t count, off_t offset);
+
+ssize_t __wrap_pwrite(int fd, const void *buffer, size_t count, off_t offset)
+{
+	if (fd == partitions[METADATA].write_fd && getenv("DROP_RECORD_WRITE"))
+		return count;
+	return __real_pwrite(fd, buffer, count, offset);
+}
+
+ssize_t __real_pread(int fd, void *buffer, size_t count, off_t offset);
+
+ssize_t __wrap_pread(int fd, void *buffer, size_t count, off_t offset)
+{
+	static int attempts[RECORD_COPIES];
+	unsigned int bit = offset == 0 ? 1 : 2;
+
+	if (fd == partitions[METADATA].read_fd && getenv("SHORT_RECORD_READ")) {
+		if (count == RECORD_SIZE && __real_pread(fd, buffer, count, offset) == RECORD_SIZE)
+			return RECORD_SIZE / 2;
+		errno = EIO;
+		return -1;
+	}
+	if (fd == partitions[METADATA].read_fd && count == RECORD_SIZE &&
+	    (((environment_number("FAIL_RECORD_READ") & bit) && (!write_count || !getenv("HEAL_ON_WRITE"))) ||
+	     ((environment_number("RETRY_RECORD_READ") & bit) && ++attempts[bit - 1] < RECORD_READ_ATTEMPTS))) {
+		errno = EIO;
+		return -1;
+	}
+	return __real_pread(fd, buffer, count, offset);
+}
+EOF
+cc -O2 -static -Wall -Wextra -Werror -Wl,--wrap=pread,--wrap=pwrite -o "$work/io-fault" "$work/io-fault.c"
 sed "s|@SOURCE@|$SOURCE|" > "$work/digest.c" <<'EOF'
 #define main wallview_state_main
 #include "@SOURCE@"
@@ -410,7 +448,7 @@ cmdline_file() {
 state() {
 	local file
 	file=$(cmdline_file)
-	sudo env "${fault_env[@]}" python3 -I "$work/ns.py" "$boottime" "$file" "$work/wallview-state" "$@"
+	sudo env "${fault_env[@]}" python3 -I "$work/ns.py" "$boottime" "$file" "$work/${state_tool:-wallview-state}" "$@"
 }
 run() {
 	local expected=$1 label=$2 status=0
@@ -950,15 +988,30 @@ run 0 "set-primary A" set-primary A
 expect_loader "frozen loader boots A with B's boot image and rauc.slot=A" b "rauc.slot=A $CMD_b"
 expect_values "A's references are B's boot image" slot_a_boot_length="$(length_of b.img)" slot_a_boot_sha256="$(sha_of b.img)" slot_a_status=trial
 
+compare_readers() {
+	if state_tool=previous state status > "$work/previous.status" &&
+		state status | grep -v '^record_copy_[01]=' > "$work/current.status" && cmp -s "$work/previous.status" "$work/current.status"; then
+		ok "previous and current readers agree on $1"
+	else
+		not_ok "previous and current readers agree on $1"
+	fi
+}
+
 section "record copies"
 cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
 run 0 "A: mark-good" mark-good
 snapshot copies
+state_tool=previous run 0 "write a record with the previous tool" --admin slot-set B version=previous
+compare_readers "a record from the previous tool"
+run 0 "update the previous tool's record" --admin slot-set B version=current
+compare_readers "a record from the current tool"
+restore copies
 record_copies copies.before
 read -r seq0 seq1 _ win < <(python3 -I "$work/record.py" show "$work/copies.before")
 older=$((win == 0 ? seq1 : seq0))
 flip_byte "$P_METADATA" $((win * 4096 + 100))
-expect_values "corrupted winner: the older copy wins" record=valid record_sequence="$older"
+expect_values "corrupted winner: the older copy wins" record=valid record_sequence="$older" record_copy_"$win"=invalid
+compare_readers "a torn copy"
 run 0 "write after a corrupted copy" --admin slot-set B version=torn
 record_copies copies.after
 if [ "$win" = 0 ]; then expected_copies="$((older + 1)) $older winner 0"; else expected_copies="$older $((older + 1)) winner 1"; fi
@@ -981,13 +1034,97 @@ record_copies copies.format
 python3 -I "$work/record.py" format "$work/copies.format" 2 "$work/copies.format2"
 sudo dd if="$work/copies.format2" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
 expect_values "format 2 in both copies: unknown format" record=unknown-format
-run_says 1 "userspace-up refused with an unknown format" "no valid state record" userspace-up
+run_says 1 "userspace-up refused with an unknown format" "unknown format" userspace-up
+restore copies
+sudo dd if="$work/copies.format2" of="$P_METADATA" bs=4096 skip="$win" seek="$win" count=1 conv=notrunc,fsync status=none
+expect_values "newer format in the winning copy: report the older record" record=valid record_sequence="$older" record_copy_"$win"=unknown-format
+before=$(fingerprint)
+compare_readers "one copy with a future format"
+fault_env=(FAIL_RECORD_READ=$((1 << (1 - win))))
+state_tool=io-fault run_says 1 "unknown survivor blocks admin repair" "unknown format" --admin repair-copy "$((1 - win))"
+state_tool=io-fault run_says 1 "unknown survivor blocks counter reset" "unknown format" --admin tries 0
+fault_env=()
+run_says 1 "a newer format blocks a counter change" "unknown format" --admin tries 5
+run_says 1 "expect preserves a newer format" "unknown format" expect B 2026.12.3 "$(length_of b.slot)" "$(sha_of b.slot)"
+run_says 1 "admin slot-set preserves a newer format" "unknown format" --admin slot-set B version=keep
+run_says 1 "init preserves a newer format" "unknown format" --admin init
+run_says 1 "clear preserves a newer format" "unknown format" --admin clear
+check "newer format: both records, counter and images unchanged" [ "$(fingerprint)" = "$before" ]
+restore copies
+state_tool=io-fault
+fault_env=(RETRY_RECORD_READ=3)
+expect_values "both copies recover on the final read" record_copy_0=valid record_copy_1=valid
+run 1 "readable copies cannot be replaced" --admin repair-copy "$win"
+run 2 "repair needs admin" repair-copy "$win"
+run 2 "repair needs an exact copy index" --admin repair-copy 2
+old=$((1 - win))
+fault_env=(FAIL_RECORD_READ=$((1 << old)))
+before=$(fingerprint)
+for start in 1 2 3 4; do
+	run 0 "start $start: simulate loader increment" --admin tries 1
+	run 0 "start $start: good survivor clears only tries" userspace-up
+	check "start $start: original records, images and zero tries" [ "$(fingerprint)" = "$before" ]
+done
+fault_env=(FAIL_RECORD_READ=$((1 << win)))
+expect_values "only the pre-confirmation trial survives" slot_a_status=trial
+run 0 "simulate loader during trial" --admin tries 2
+before=$(fingerprint)
+run 1 "a trial survivor cannot reset tries" userspace-up
+run 1 "a trial survivor cannot be confirmed" mark-good
+run 1 "repair refuses the surviving copy" --admin repair-copy "$old"
+run 0 "preview repair" --dry-run --admin repair-copy "$win"
+check "trial and preview leave media untouched" [ "$(fingerprint)" = "$before" ]
+fault_env+=(HEAL_ON_WRITE=1 DROP_RECORD_WRITE=1)
+run 3 "repair detects dropped write" --admin repair-copy "$win"
+check "dropped repair preserves media" [ "$(fingerprint)" = "$before" ]
+restore copies
+for copy in 0 1; do
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	before=$(fingerprint)
+	expect_values "copy $copy unreadable: report the readable record" record=valid record_copy_"$copy"=read-error record_copy_"$((1 - copy))"=valid
+	run_says 1 "copy $copy unreadable: refuse a state change" "cannot be read" --admin slot-set B version=keep
+	run_says 1 "copy $copy unreadable: refuse a boot copy change" "cannot be read" --admin set-primary B
+	check "copy $copy unreadable: both records, counter and images unchanged" [ "$(fingerprint)" = "$before" ]
+	run 3 "copy $copy: persistent error fails repair readback" --admin repair-copy "$copy"
+	restore copies
+	fault_env+=(HEAL_ON_WRITE=1)
+	run 0 "copy $copy: remapped sector verifies" --admin repair-copy "$copy"
+	record_copies copies.repaired
+	cp "$work/copies.before" "$work/copies.expected"
+	dd if="$work/copies.before" of="$work/copies.expected" bs=512 skip=$(((1 - copy) * 8)) seek=$((copy * 8)) count=1 conv=notrunc status=none
+	check "copy $copy: only failed sector replaced from survivor" cmp "$work/copies.expected" "$work/copies.repaired"
+	fault_env=()
+	expect_values "copy $copy: both readable after repair" record_copy_0=valid record_copy_1=valid tries=0
+	if [ "$copy" = "$win" ]; then
+		expect_values "repair preserves trial" slot_a_status=trial
+		run 0 "normal confirmation works after recovery" mark-good
+	fi
+	restore copies
+done
+fault_env=(FAIL_RECORD_READ=3)
+before=$(fingerprint)
+run 1 "no survivor for admin repair" --admin repair-copy 0
+run 0 "admin rescue hold without a readable copy" --admin tries 99
+output_is "rescue hold readback" 99 tries
+run 0 "admin counter reset without a readable copy" --admin tries 0
+run_says 1 "two read errors never authorise repair" "cannot be read" repair-record
+check "read errors during repair leave both records, counter and images unchanged" [ "$(fingerprint)" = "$before" ]
+restore copies
+fault_env=(SHORT_RECORD_READ=1)
+run_says 1 "a partial read followed by EIO never authorises repair" "cannot be read" repair-record
+check "partial reads preserve storage" [ "$(fingerprint)" = "$before" ]
+fault_env=(DROP_RECORD_WRITE=1)
+run_says 3 "a lost record write fails readback" "differs from what was written" --admin slot-set B version=dropped
+check "a lost write leaves the previous record in place" [ "$(fingerprint)" = "$before" ]
+fault_env=()
+unset state_tool
 restore copies
 record_copies copies.minor
 python3 -I "$work/record.py" newer "$work/copies.minor" "$work/newer.record" > "$work/newer.offset"
 sudo dd if="$work/newer.record" of="$P_METADATA" bs=1 seek="$(cat "$work/newer.offset")" conv=notrunc,fsync status=none
 record_copies copies.minor.crafted
 expect_values "minor version 7 with reserved bytes and unknown flags is valid" record=valid record_minor=7 slot_a_status=good
+compare_readers "a newer minor version"
 run 0 "write over a newer minor version" --admin slot-set B version=keep
 record_copies copies.minor.after
 check "minor version, reserved bytes and unknown flag bits kept" python3 -I "$work/record.py" preserved "$work/copies.minor.after" "$work/copies.minor.crafted"
@@ -997,6 +1134,7 @@ record_copies wrap.copies
 python3 -I "$work/record.py" wrap "$work/wrap.copies" "$work/wrap.record"
 sudo dd if="$work/wrap.record" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
 expect_values "sequence 0 is newer than 0xFFFFFFFF" record=valid record_sequence=0 slot_b_version=new
+compare_readers "sequence wrap"
 run 0 "write after the wrap" --admin slot-set A version=wrapped
 record_copies wrap.after
 check "it went over the copy with 0xFFFFFFFF, with sequence 1" [ "$(python3 -I "$work/record.py" show "$work/wrap.after")" = "1 0 winner 0" ]
@@ -1268,6 +1406,16 @@ before=$(fingerprint)
 golden 1 "a copy of an unknown format: rescue only" decision=unknown-format action=rescue-only
 check "unknown format: nothing written" [ "$(fingerprint)" = "$before" ]
 restore golden-base
+state_tool=io-fault
+for copy in 0 1; do
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	before=$(fingerprint)
+	golden 1 "golden cannot read copy $copy: rescue only" decision=read-error action=rescue-only
+	check "golden cannot read copy $copy: nothing written" [ "$(fingerprint)" = "$before" ]
+	restore golden-base
+done
+fault_env=()
+unset state_tool
 
 write_image "$work/legacy.img" "$P_CACHE"
 before=$(fingerprint)

@@ -46,6 +46,7 @@ pub struct SlotState {
 pub struct Status {
     pub booted: Option<Slot>,
     pub valid: bool,
+    copy_fault: Option<String>,
     pub primary: Option<Slot>,
     pub switched_by_golden: bool,
     pub a: SlotState,
@@ -60,6 +61,11 @@ impl Status {
             match key {
                 "booted" => status.booted = Slot::parse(value),
                 "record" => status.valid = value == "valid",
+                "record_copy_0" | "record_copy_1" if matches!(value, "read-error" | "unknown-format") => {
+                    let copy = if key == "record_copy_0" { 0 } else { 1 };
+                    let fault = if value == "read-error" { "cannot be read" } else { "has an unknown format" };
+                    status.copy_fault = Some(format!("A/B state copy {copy} {fault}. Operator recovery required."));
+                }
                 "primary" => status.primary = Slot::parse(value),
                 "switched_by_golden" => status.switched_by_golden = value == "1",
                 "slot_a_status" => status.a.status = value.into(),
@@ -71,6 +77,7 @@ impl Status {
                 _ => {}
             }
         }
+        status.valid &= status.copy_fault.is_none();
         status
     }
 
@@ -82,6 +89,9 @@ impl Status {
     }
 
     pub fn ready_for_change(&self) -> Result<Slot, String> {
+        if let Some(reason) = &self.copy_fault {
+            return Err(reason.clone());
+        }
         if !self.valid {
             return Err("the A/B state record is not valid".into());
         }
@@ -266,6 +276,9 @@ fn switched(status: &Status, booted: Slot, running: &str) -> Finished {
 }
 
 pub fn resolve(status: Option<&Status>, pending: Option<&Pending>, reported_switch: Option<Slot>, running: &str, writing: bool) -> Resolution {
+    if let Some(reason) = status.and_then(|status| status.copy_fault.as_ref()) {
+        return Resolution::Unknown(reason.clone());
+    }
     let unreadable = |reason: &str| if pending.is_some() { Resolution::Unknown(reason.into()) } else { Resolution::Nothing };
     let Some(status) = status.filter(|status| status.valid) else {
         return unreadable("the A/B state record cannot be read");
@@ -355,6 +368,20 @@ mod tests {
         let invalid = Status::parse("booted=A\nrecord=invalid\ntries=0\n");
         assert!(!invalid.valid);
         assert_eq!(Status::parse("booted=none\n").booted, None);
+    }
+
+    #[test]
+    fn a_copy_fault_blocks_changes_and_surfaces_even_without_a_pending_update() {
+        let update = pending(Kind::Install, "2026.12.0", "", Slot::A);
+        for (fault, detail) in [("record_copy_0=read-error", "copy 0 cannot be read"), ("record_copy_1=unknown-format", "copy 1 has an unknown format")] {
+            let status = Status::parse(&format!("{fault}\nrecord=valid\nbooted=A\nprimary=A\nslot_a_status=good\n"));
+            assert!(!status.valid);
+            let reason = status.ready_for_change().unwrap_err();
+            assert!(reason.contains(detail));
+            assert_eq!(resolve(Some(&status), Some(&update), None, "", false), Resolution::Unknown(reason.clone()));
+            assert_eq!(resolve(Some(&status), None, None, "", false), Resolution::Unknown(reason));
+        }
+        assert!(Status::parse("record=valid\nrecord_copy_0=invalid\nrecord_copy_1=valid\n").valid);
     }
 
     #[test]
