@@ -28,6 +28,37 @@ real_paths() {
 		grep -v -e "^$ROOT/" -e '^/proc/\$child/stat$' -e '^/proc/sys/vm/drop_caches$'
 }
 
+legacy_partition() {
+	name=mmcblk0p$1
+	dir=sys/class/block/$name
+	mkdir -p "$dir"
+	printf 'PARTNAME=%s\nDEVNAME=%s\n' "$2" "$name" > "$dir/uevent"
+	echo "$3" > "$dir/start"
+	echo "$4" > "$dir/size"
+	[ -f "dev/$name" ] || truncate -s 8192 "dev/$name"
+}
+
+put_bytes() {
+	printf '%b' "$3" | dd of="dev/mmcblk0p$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+legacy_fixture() {
+	legacy_partition 3 misc 32768 8192
+	legacy_partition 7 recovery 204800 131072
+	legacy_partition 8 backup 335872 229376
+	legacy_partition 10 cache 573440 786432
+	legacy_partition 11 system 1359872 3145728
+	legacy_partition 12 metadata 4505600 32768
+	legacy_partition 19 stback 5883904 2097152
+	echo 'rdinit=/init wallview.slot=primary' > proc/cmdline
+	for slot in 10 11 19; do truncate -s 67110400 "dev/mmcblk0p$slot"; done
+	put_bytes 10 0 'ANDROID!'
+	put_bytes 10 36 '\000\010\000\000'
+	put_bytes 10 64 'rdinit=/init'
+	put_bytes 10 67109888 '\342\341\365\340'
+	put_bytes 11 1080 '\123\357'
+}
+
 setup() {
 	CURRENT=$1
 	ROOT=$(mktemp -d)
@@ -37,6 +68,7 @@ setup() {
 	echo "/dev/root / erofs ro 0 0" > proc/mounts
 	printf 'PARTNAME=misc\nDEVNAME=mmcblk0p3\n' > sys/class/block/mmcblk0p3/uevent
 	dd if=/dev/zero of=dev/mmcblk0p3 bs=512 count=2048 2>/dev/null
+	legacy_fixture
 	: > dev/kmsg
 	echo warm > sys/kernel/reboot/mode
 	: > proc/sysrq-trigger
@@ -46,6 +78,10 @@ setup() {
 		-e "s|/dev/watchdog|$ROOT/dev/watchdog|g" \
 		-e "s|/dev/\\\$|$ROOT/dev/\$|g" \
 		-e "s|/proc/sysrq-trigger|$ROOT/proc/sysrq-trigger|g" \
+		-e "s|/proc/cmdline|$ROOT/proc/cmdline|g" \
+		-e "s|/proc/sys/vm/drop_caches|$ROOT/drop_caches|g" \
+		-e "s|/tmp/promote.img|$ROOT/promote.img|g" \
+		-e 's/\[ -b /[ -f /g' \
 		-e "s|/proc/uptime|$ROOT/proc/uptime|g" \
 		-e "s|/proc/mounts|$ROOT/proc/mounts|g" \
 		-e "s|/proc/\\[0-9\\]\\*/comm|$ROOT/proc/[0-9]*/comm|g" \
@@ -295,6 +331,18 @@ armed_line=$(grep -n 'wallview-watchdog: ' "$ROOT/dev/kmsg" | cut -d: -f1)
 	fail "the watchdog was armed before the counter write"
 teardown
 
+setup "a busy metadata lock skips only the supervisor counter reset"
+set_sector 2046 "WALLVIEW-TRIES=2"
+exec 8< dev/mmcblk0p12
+flock -xn 8 || fail "could not hold the state lock"
+boot reboot --health 1 --reset-tries "display stuck"
+exec 8<&-
+expect_status 0
+expect_call "reboot "
+[ "$(sector 2046)" = "WALLVIEW-TRIES=2" ] || fail "counter changed"
+[ "$(sector 2045)" = "WALLVIEW-HEALTH=1" ] || fail "health counter missing"
+teardown
+
 setup "a reboot kills both feeders, not zombies or other processes"
 feeder watchdog
 watchdog=$FEEDER
@@ -395,6 +443,120 @@ chmod 444 "$ROOT/dev/kmsg"
 boot confirm
 expect_status 0
 [ "$(sector 2046)" = "WALLVIEW-TRIES=0" ] || fail "counter '$(sector 2046)'"
+teardown
+
+setup "legacy writes refuse A/B and ambiguous media"
+mkdir -p repo/tools repo/initramfs
+cp "$HERE/../../tools/install-panel.sh" repo/tools/
+cp bin/wallview-boot repo/initramfs/
+printf 'ANDROID!test image' > image
+checksum=$(sha256sum image | cut -d' ' -f1)
+set_sector 2046 'WALLVIEW-TRIES=2'
+set_sector 0 'boot-recovery'
+set_sector 32 'second-copy'
+echo 'rootfs / rootfs rw 0 0' > proc/mounts
+stub ssh <<'EOF'
+#!/bin/sh
+for command do :; done
+case "$command" in
+legacy_layout\(\)*)
+	echo probe >> ssh.calls
+	[ ! -f stub/no-response ] || exit 0
+	sh -c "$command"
+	;;
+'cat > /tmp/wallview-boot') echo tool >> ssh.calls; cat > stub/tool ;;
+'grep -q " / erofs " /proc/mounts') [ -f stub/rescue ] ;;
+'sh /tmp/wallview-boot rescue') echo rescue >> ssh.calls ;;
+*'reboot --force install-panel'*) echo reboot >> ssh.calls; echo 'rauc.slot=A wallview.slot=primary' > proc/cmdline ;;
+true) ;;
+'cat > /tmp/install.img') echo image >> ssh.calls; cat > stub/upload ;;
+'sh /tmp/wallview-boot install '*) echo install >> ssh.calls ;;
+*) echo unexpected >> ssh.calls; exit 1 ;;
+esac
+EOF
+stub sleep <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+refuse_boot() {
+	if "$TEST_SHELL" "$ROOT/bin/wallview-boot" "$@" > out 2>&1 || ! grep -q 'legacy layout' out; then
+		fail "$layout: $* did not refuse the layout ($(head -c 100 out))"
+	fi
+}
+for layout in cache-header cache-root split-disk slot golden test no-role second-record slot-a slot-b patched unknown short duplicate geometry decoder locked; do
+	echo 'rdinit=/init wallview.slot=golden' > proc/cmdline
+	case $layout in
+	cache-header) put_bytes 10 0 'X' ;;
+	cache-root) put_bytes 10 67109888 'X' ;;
+	split-disk)
+		truncate -s 67110400 dev/mmcblk1p19
+		mv sys/class/block/mmcblk0p19 sys/class/block/mmcblk1p19
+		printf 'PARTNAME=stback\nDEVNAME=mmcblk1p19\n' > sys/class/block/mmcblk1p19/uevent
+		;;
+	slot) echo 'rauc.slot=A wallview.slot=primary' > proc/cmdline ;;
+	no-role) echo 'rdinit=/init' > proc/cmdline ;;
+	locked) exec 8< dev/mmcblk0p12; flock -xn 8 || fail "could not hold the state lock" ;;
+	golden) put_bytes 12 0 'WVAB' ;;
+	test) echo 'wallview.test=1 wallview.slot=primary' > proc/cmdline ;;
+	second-record) put_bytes 12 4096 'WVAB' ;;
+	slot-a) put_bytes 19 0 'ANDROID!' ;;
+	slot-b) put_bytes 11 67109888 '\342\341\365\340' ;;
+	patched) put_bytes 10 64 'rauc.slot=A ' ;;
+	unknown) put_bytes 11 1080 '\000\000' ;;
+	short) truncate -s 4097 dev/mmcblk0p12 ;;
+	geometry) echo 1 > sys/class/block/mmcblk0p10/start ;;
+	decoder) printf '#!/bin/sh\nexit 1\n' > bin/hexdump; chmod +x bin/hexdump ;;
+	duplicate) mkdir -p sys/class/block/mmcblk1p3; cp sys/class/block/mmcblk0p3/uevent sys/class/block/mmcblk1p3/uevent ;;
+	esac
+	sha256sum dev/mmcblk* > before
+	for target in loader primary golden; do
+		refuse_boot install "$target" image "$checksum"
+		: > ssh.calls
+		if IMAGE=$ROOT/image bash repo/tools/install-panel.sh example "$target" > out 2>&1 || [ "$(cat ssh.calls)" != probe ]; then
+			fail "$layout: host $target did not stop at the read-only probe ($(cat ssh.calls))"
+		fi
+	done
+	for command in promote android linux rescue reset confirm; do
+		refuse_boot "$command"
+		case "$command" in
+		linux) grep -q 'leave the BCB unchanged' out || fail "missing BCB warning" ;;
+		rescue | reset) grep -q 'wallview-state --admin tries 99.*wallview-state --admin tries 0' out || fail "missing A/B alternatives" ;;
+		esac
+	done
+	refuse_boot reboot --force --reset-tries legacy
+	sha256sum -c --status before || fail "$layout: disk changed"
+	[ "$(sector 2046)" = 'WALLVIEW-TRIES=2' ] || fail "$layout: counter changed"
+	if [ -e run/wallview/no-reboot ] || [ -s calls ] || [ -s proc/sysrq-trigger ]; then fail "$layout: reboot or hold attempted"; fi
+	if [ "$layout" = locked ]; then exec 8<&-; fi
+	rm -f bin/hexdump
+	rm -rf sys/class/block/mmcblk1p3 sys/class/block/mmcblk1p19 dev/mmcblk1p19
+	rm -f dev/mmcblk0p10 dev/mmcblk0p11 dev/mmcblk0p12 dev/mmcblk0p19
+	legacy_fixture
+done
+layout=standalone-erofs
+put_bytes 11 1080 '\000\000'
+put_bytes 11 1024 '\342\341\365\340'
+refuse_boot android
+[ "$(sector 0)" = boot-recovery ] || fail "BCB cleared without ext4"
+: > ssh.calls
+IMAGE=$ROOT/image bash repo/tools/install-panel.sh example 'primary extra' > out 2>&1 && fail "an invalid target was accepted"
+[ ! -s ssh.calls ] || fail "an invalid target reached SSH"
+touch stub/no-response
+IMAGE=$ROOT/image bash repo/tools/install-panel.sh example primary > out 2>&1 && fail "an empty probe reply allowed upload"
+[ "$(cat ssh.calls)" = probe ] || fail "an empty reply did not stop the host"
+rm stub/no-response
+: > ssh.calls
+IMAGE=$ROOT/image bash repo/tools/install-panel.sh example golden > out 2>&1 || fail "legacy host install refused: $(cat out)"
+[ "$(tr '\n' ' ' < ssh.calls)" = "probe tool image install " ] || fail "legacy host call order: $(cat ssh.calls)"
+cmp -s image stub/upload || fail "legacy image was not uploaded"
+: > ssh.calls
+touch stub/rescue
+IMAGE=$ROOT/image bash repo/tools/install-panel.sh example primary > out 2>&1 && fail "a changed layout after reboot allowed upload"
+[ "$(tr '\n' ' ' < ssh.calls)" = "probe tool rescue reboot probe " ] || fail "no second probe before re-upload: $(cat ssh.calls)"
+echo 'wallview.slot=golden' > proc/cmdline
+boot install golden image "$checksum"
+expect_status 0
+[ "$(head -c 18 dev/mmcblk0p8)" = 'ANDROID!test image' ] || fail "legacy golden write failed"
 teardown
 
 if [ "$FAILED" -eq 0 ]; then

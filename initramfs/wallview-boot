@@ -14,6 +14,76 @@ PERSISTENT_OFF=/run/wallview/health-off-persistent
 ARMED=/run/wallview/watchdog-armed
 REBOOT_FLOOR=900
 HOLD_SECONDS=900
+legacy_disk=
+
+legacy_layout() {
+	legacy_partition() {
+		legacy_event=$(grep -lx "PARTNAME=$1" /sys/class/block/*/uevent) || return 1
+		legacy_dev=$(sed -n 's/^DEVNAME=//p' "$legacy_event") || return 1
+		case "$legacy_dev" in mmcblk[0-9]p"$2") ;; *) return 1 ;; esac
+		[ "$legacy_event" = "/sys/class/block/$legacy_dev/uevent" ] || return 1
+		[ -b "/dev/$legacy_dev" ] || return 1
+		legacy_start=$(cat "/sys/class/block/$legacy_dev/start") || return 1
+		legacy_size=$(cat "/sys/class/block/$legacy_dev/size") || return 1
+		[ "$legacy_start" = "$3" ] && [ "$legacy_size" = "$4" ] || return 1
+		[ -n "$legacy_disk" ] || legacy_disk=${legacy_dev%p*}
+		[ "$legacy_dev" = "${legacy_disk}p$2" ]
+	}
+
+	legacy_read() {
+		legacy_hex=$(hexdump -v -s "$2" -n "$3" -e '1/1 "%02x"' "/dev/${legacy_disk}p$1") || return 1
+		case "$legacy_hex" in *[!0-9a-f]*) return 1 ;; esac
+		[ "${#legacy_hex}" -eq "$((2 * $3))" ]
+	}
+
+	IFS= read -r legacy_cmdline < /proc/cmdline || return 1
+	case " $legacy_cmdline " in
+	*rauc.slot=* | *wallview.test=* | *wallview.slot=*wallview.slot=*) return 1 ;;
+	*" wallview.slot=primary "* | *" wallview.slot=golden "*) ;;
+	*) return 1 ;;
+	esac
+	legacy_disk=
+	legacy_partition misc 3 32768 8192 || return 1
+	legacy_partition recovery 7 204800 131072 || return 1
+	legacy_partition backup 8 335872 229376 || return 1
+	legacy_partition cache 10 573440 786432 || return 1
+	legacy_partition system 11 1359872 3145728 || return 1
+	legacy_partition metadata 12 4505600 32768 || return 1
+	legacy_partition stback 19 5883904 2097152 || return 1
+	command exec 9< "/dev/${legacy_disk}p12" || return 1
+	flock -xn 9 || return 1
+	for legacy_offset in 0 4096; do
+		legacy_read 12 "$legacy_offset" 512 || return 1
+		case "$legacy_hex" in *[!0]*) return 1 ;; esac
+	done
+	legacy_root_magic=$((64 * 1024 * 1024 + 1024))
+	for legacy_slot in 11 19; do
+		legacy_read "$legacy_slot" 0 8 && [ "$legacy_hex" != 414e44524f494421 ] || return 1
+		legacy_read "$legacy_slot" "$legacy_root_magic" 4 && [ "$legacy_hex" != e2e1f5e0 ] || return 1
+	done
+	legacy_read 10 0 8 && [ "$legacy_hex" = 414e44524f494421 ] || return 1
+	legacy_read 10 64 512 || return 1
+	case "$legacy_hex" in *726175632e736c6f743d*) return 1 ;; esac
+	legacy_read 10 "$legacy_root_magic" 4 && [ "$legacy_hex" = e2e1f5e0 ] || return 1
+	legacy_read 11 1080 2 || return 1
+	if [ "$legacy_hex" != 53ef ]; then
+		[ "$1" != android ] || return 1
+		legacy_read 11 1024 4 && [ "$legacy_hex" = e2e1f5e0 ] || return 1
+	fi
+	return 0
+}
+
+require_legacy() {
+	legacy_layout "$1" && return 0
+	echo "cannot confirm the legacy layout, refusing $1" >&2
+	case "$1" in
+	linux) echo "leave the BCB unchanged; a one-shot boot does not verify the loader or the slots" >&2 ;;
+	rescue | reset | confirm | --reset-tries)
+		echo "on verified A/B with readable state only: wallview-state --admin tries 99 for rescue or wallview-state --admin tries 0 to release it" >&2
+		;;
+	esac
+	exit 1
+}
 
 find_partition() {
 	for uevent in /sys/class/block/*/uevent; do
@@ -23,11 +93,16 @@ find_partition() {
 
 slot_partition() {
 	case "$1" in
-	loader) find_partition recovery | head -n 1 ;;
-	primary) find_partition cache | head -n 1 ;;
-	golden) find_partition backup | head -n 1 ;;
+	loader) partition_name=recovery; number=7 ;;
+	primary) partition_name=cache; number=10 ;;
+	golden) partition_name=backup; number=8 ;;
 	*) echo "slot must be loader, primary or golden" >&2; exit 2 ;;
 	esac
+	if [ -n "$legacy_disk" ]; then
+		echo "${legacy_disk}p$number"
+	else
+		find_partition "$partition_name" | head -n 1
+	fi
 }
 
 uptime_seconds() {
@@ -162,6 +237,14 @@ reboot_panel() {
 	case $health in
 	*[!0-9]*) echo "--health needs a number" >&2; exit 2 ;;
 	esac
+	if [ "$reset" = yes ]; then
+		if [ -z "$health" ]; then
+			require_legacy --reset-tries
+		elif ! legacy_layout --reset-tries; then
+			echo "cannot confirm the legacy layout, continuing supervisor reboot without resetting tries" >&2
+			reset=no
+		fi
+	fi
 	by=wallview-boot
 	[ -z "$health" ] || by=wallview-health
 	if [ "$force" = no ]; then
@@ -178,7 +261,11 @@ reboot_panel() {
 		: > "$UNPLANNED"
 	fi
 	command -v wallview-log >/dev/null && bounded 5 wallview-log shutdown --by "$by" "$reason"
-	misc=$(find_partition misc | head -n 1)
+	if [ "$reset" = yes ]; then
+		misc=${legacy_disk}p3
+	else
+		misc=$(find_partition misc | head -n 1)
+	fi
 	if [ -n "$misc" ]; then
 		[ "$reset" = yes ] && bounded 5 confirm_boot "$misc"
 		[ -n "$health" ] && bounded 5 write_sector "$misc" $HEALTH_SECTOR "$HEALTH_PREFIX$health"
@@ -234,9 +321,15 @@ release)
 arm)
 	arm_at_shutdown
 	;;
+linux | android | reset | confirm | rescue | install | promote)
+	require_legacy "$1"
+	misc=${legacy_disk}p3
+	;;
+*)
+	misc=$(find_partition misc | head -n 1)
+	;;
 esac
 
-misc=$(find_partition misc | head -n 1)
 [ -n "$misc" ] || { echo "misc partition not found" >&2; exit 1; }
 
 clear_command() {
