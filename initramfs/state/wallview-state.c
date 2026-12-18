@@ -1583,6 +1583,23 @@ static int command_is_trial(void)
 	return booted_status(&state) == STATUS_TRIAL ? 0 : 1;
 }
 
+static void verify_golden(struct state *state)
+{
+	struct boot_image golden;
+	uint8_t digest[SHA256_SIZE];
+	const char *problem;
+
+	if (get_u32(state->record + REC_GOLDEN_LENGTH) == 0)
+		fail("golden has no references in the record");
+	problem = load_boot_image(BACKUP, &golden);
+	if (problem)
+		fail("golden: %s", problem);
+	sha256(golden.data, golden.length, digest);
+	if (golden.length != get_u32(state->record + REC_GOLDEN_LENGTH) || memcmp(digest, state->record + REC_GOLDEN_SHA, SHA256_SIZE))
+		fail("golden does not match its references");
+	free(golden.data);
+}
+
 static int command_expect(struct options *options)
 {
 	struct state state;
@@ -1608,6 +1625,7 @@ static int command_expect(struct options *options)
 			fail("the primary slot is not the booted slot %c: a finished boot copy awaits its reboot", slot_letters[booted_slot]);
 		if (slot == booted_slot)
 			fail("slot %c is the booted slot", slot_letters[slot]);
+		verify_golden(&state);
 	}
 	if (length > partition_bytes(slot_targets[slot]))
 		fail("the image length %" PRIu64 " exceeds slot %c (%" PRIu64 " bytes)", length, slot_letters[slot], partition_bytes(slot_targets[slot]));
@@ -1764,23 +1782,6 @@ static void verify_slot_references(int slot, const uint8_t *field, struct boot_i
 	sha256(image->data, image->length, digest);
 	if (image->length != get_u32(field + SLOT_BOOT_LENGTH) || memcmp(digest, field + SLOT_BOOT_SHA, SHA256_SIZE))
 		fail("slot %c does not match its boot image references", slot_letters[slot]);
-}
-
-static void verify_golden(struct state *state)
-{
-	struct boot_image golden;
-	uint8_t digest[SHA256_SIZE];
-	const char *problem;
-
-	if (get_u32(state->record + REC_GOLDEN_LENGTH) == 0)
-		fail("golden has no references in the record");
-	problem = load_boot_image(BACKUP, &golden);
-	if (problem)
-		fail("golden: %s", problem);
-	sha256(golden.data, golden.length, digest);
-	if (golden.length != get_u32(state->record + REC_GOLDEN_LENGTH) || memcmp(digest, state->record + REC_GOLDEN_SHA, SHA256_SIZE))
-		fail("golden does not match its references");
-	free(golden.data);
 }
 
 static void write_boot_image(enum target target, struct boot_image *copy, int sector_only)
