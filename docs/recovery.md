@@ -21,7 +21,7 @@ Most steps below were written for the development setup. Two layouts exist: the 
 ## Before anything goes wrong
 
 1. Take your own full eMMC backup in Loader mode, verify its hash and keep two copies ([step 1: full backup](bring-up-guide.md#step-1-full-backup)). It contains the original ITEAD firmware: **never publish or distribute it**, and do not ask for anyone else's ([README](../README.md#repository-layout)).
-2. The vendor files WallView needs come from your own panel, never from someone else: the Bluetooth firmware from your backup ([step 2](bring-up-guide.md#step-2-build-the-test-image)) or, for CI images, from the panel's own `vendor` partition ([OTA design](ota.md)); the touch controller image ([where the firmware is](touch-controller.md#where-the-firmware-is)); ITEAD's radio GBL, which only newer ITEAD firmware has in `oem` ([Zigbee radio firmware](zigbee-radio-firmware.md)).
+2. The vendor files WallView needs come from your own panel, never from someone else: the touch controller image ([where the firmware is](touch-controller.md#where-the-firmware-is)); ITEAD's radio GBL, which only newer ITEAD firmware has in `oem` ([Zigbee radio firmware](zigbee-radio-firmware.md)).
 3. Before the panel is closed, check that BOOT + PC still gives Loader mode ([step 7](bring-up-guide.md#step-7-autoboot-and-assembly)).
 4. Keep a way in that does not depend on the change: SSH keys that golden can use ([golden, access from `/data`](ota.md#golden)), and a USB-UART adapter for the debug console ([board notes](board-nspanel-pro-86.md#debug-console)).
 5. Back up ZHA before any radio change ([before any flash](radio-modes.md#before-any-flash)).

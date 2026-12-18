@@ -10,6 +10,9 @@ FILES=(
 	boot/wallview.dtb
 	etc/udhcpc.script
 	lib/firmware/rtw88/rtw8723d_fw.bin
+	lib/firmware/rtl_bt/rtl8723ds_fw.bin
+	lib/firmware/rtl_bt/rtl8723ds_config.bin
+	lib/firmware/LICENCE.rtlwifi-firmware.txt
 	usr/bin/aplay
 	usr/bin/amixer
 	usr/bin/arecord

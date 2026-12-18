@@ -1,0 +1,103 @@
+diff --git a/drivers/bluetooth/btrtl.c b/drivers/bluetooth/btrtl.c
+index 44b1c69..df4659c 100644
+--- a/drivers/bluetooth/btrtl.c
++++ b/drivers/bluetooth/btrtl.c
+@@ -1444,6 +1444,49 @@ static unsigned int btrtl_convert_baudrate(u32 device_baudrate)
+ 	}
+ }
+ 
++int btrtl_enable_uart_flow_control(struct hci_dev *hdev,
++				   struct btrtl_device_info *btrtl_dev)
++{
++	struct rtl_vendor_config *config;
++	struct rtl_vendor_config_entry *entry;
++	struct rtl_vendor_config_entry *uart_entry = NULL;
++	int i, total_data_len;
++
++	total_data_len = btrtl_dev->cfg_len - sizeof(*config);
++	if (total_data_len <= 0)
++		return -EINVAL;
++
++	config = (struct rtl_vendor_config *)btrtl_dev->cfg_data;
++	if (le32_to_cpu(config->signature) != RTL_CONFIG_MAGIC)
++		return -EINVAL;
++
++	if (total_data_len < le16_to_cpu(config->total_len))
++		return -EINVAL;
++
++	for (i = 0; i + sizeof(*entry) <= total_data_len; ) {
++		entry = ((void *)config->entry) + i;
++
++		if (i + sizeof(*entry) + entry->len > total_data_len)
++			break;
++
++		if (le16_to_cpu(entry->offset) == 0xc)
++			uart_entry = entry->len >= 13 ? entry : NULL;
++
++		i += sizeof(*entry) + entry->len;
++	}
++
++	if (!uart_entry)
++		return -ENOENT;
++
++	if (!(uart_entry->data[12] & BIT(2))) {
++		uart_entry->data[12] |= BIT(2);
++		rtl_dev_info(hdev, "UART flow control enabled in the config");
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(btrtl_enable_uart_flow_control);
++
+ int btrtl_get_uart_settings(struct hci_dev *hdev,
+ 			    struct btrtl_device_info *btrtl_dev,
+ 			    unsigned int *controller_baudrate,
+diff --git a/drivers/bluetooth/btrtl.h b/drivers/bluetooth/btrtl.h
+index a2d9d34..db7a91d 100644
+--- a/drivers/bluetooth/btrtl.h
++++ b/drivers/bluetooth/btrtl.h
+@@ -143,6 +143,8 @@ void btrtl_set_quirks(struct hci_dev *hdev,
+ 		      struct btrtl_device_info *btrtl_dev);
+ int btrtl_setup_realtek(struct hci_dev *hdev);
+ int btrtl_shutdown_realtek(struct hci_dev *hdev);
++int btrtl_enable_uart_flow_control(struct hci_dev *hdev,
++				   struct btrtl_device_info *btrtl_dev);
+ int btrtl_get_uart_settings(struct hci_dev *hdev,
+ 			    struct btrtl_device_info *btrtl_dev,
+ 			    unsigned int *controller_baudrate,
+@@ -182,6 +184,12 @@ static inline int btrtl_shutdown_realtek(struct hci_dev *hdev)
+ 	return -EOPNOTSUPP;
+ }
+ 
++static inline int btrtl_enable_uart_flow_control(struct hci_dev *hdev,
++						 struct btrtl_device_info *btrtl_dev)
++{
++	return -EOPNOTSUPP;
++}
++
+ static inline int btrtl_get_uart_settings(struct hci_dev *hdev,
+ 					  struct btrtl_device_info *btrtl_dev,
+ 					  unsigned int *controller_baudrate,
+diff --git a/drivers/bluetooth/hci_h5.c b/drivers/bluetooth/hci_h5.c
+index 9da2be1..b0f5c28 100644
+--- a/drivers/bluetooth/hci_h5.c
++++ b/drivers/bluetooth/hci_h5.c
+@@ -13,6 +13,7 @@
+ #include <linux/mod_devicetable.h>
+ #include <linux/of.h>
+ #include <linux/pm_runtime.h>
++#include <linux/property.h>
+ #include <linux/serdev.h>
+ #include <linux/skbuff.h>
+ 
+@@ -912,6 +913,10 @@ static int h5_btrtl_setup(struct h5 *h5)
+ 	if (IS_ERR(btrtl_dev))
+ 		return PTR_ERR(btrtl_dev);
+ 
++	if (device_property_read_bool(&h5->hu->serdev->ctrl->dev,
++				      "uart-has-rtscts"))
++		btrtl_enable_uart_flow_control(h5->hu->hdev, btrtl_dev);
++
+ 	err = btrtl_get_uart_settings(h5->hu->hdev, btrtl_dev,
+ 				      &controller_baudrate, &device_baudrate,
+ 				      &flow_control);

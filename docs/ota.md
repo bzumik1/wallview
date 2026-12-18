@@ -15,7 +15,7 @@ The design was reviewed before approval by independent reviewers on Fable 5.2: t
 | Trial | `dw_wdt` started at driver probe, then a trial on the real boot path; no kexec pre-trial |
 | Release signing key | passphrase-protected key on the Mac; no release key on GitHub |
 | Versions | `YYYY.MM.N`, betas `YYYY.MM.NbN`, development builds `YYYY.MM.N.devN`; channels Stable, Beta, Dev |
-| Bluetooth firmware in CI images | stored on the panel from its own `vendor` partition, which is therefore not reused |
+| Bluetooth firmware in CI images | Realtek's files from linux-firmware (fetched at build time, in the initramfs); since #305 not from the panel's `vendor` partition, which is not reused either |
 | SSH in production images | off; enabled only after a confirmation tap on the panel |
 | Migration of the development panel | without USB or BOOT access: no step may leave the panel where only Loader mode helps; today's golden stays in `backup` during the migration; Jakub can cut the panel's power with the breaker ([migration](#migration-of-the-development-panel)) |
 
@@ -32,8 +32,8 @@ The design was reviewed before approval by independent reviewers on Fable 5.2: t
   - it runs on the vendor DTB without a watchdog. `dw_wdt` adopts a running watchdog but never starts one, so a slot kernel is covered only once its initramfs starts the watchdog daemon.
 - Today `cache` (384 MiB) holds the boot image at 0–64 MiB, the EROFS at 64–320 MiB and `/data` at 320–384 MiB; `backup` (112 MiB) holds golden, a rescue initramfs ([bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks)). `S95wallview-health` and the rescue path of the initramfs reset the counter for `wallview.slot=primary`.
 - Development panel, read only on 2026-12-01: 2 GB RAM, 1.18 GB available while the kiosk runs; `/data` 55 MiB with 8 MiB used; kernel with `SQUASHFS=y`, `BLK_DEV_LOOP=y`, `BLK_DEV_NBD=m`, `BLK_DEV_DM=m` and no modules installed; no `rauc`, `openssl` or `curl` on the rootfs; Wi-Fi and SSH key built into the rootfs (`DEV_FILES=1`), none in `/data/wallview`.
-- Partitions free since Android may be deleted (approved 2026-11-27): `system` 1536 MiB (Chromium root of PR #18), `stback` 1024 MiB, `vendor` 384 MiB (vendor Bluetooth firmware, copied to `/data/wallview/bluetooth/` since #305), `oem` 256 MiB, `userdata` 3558 MiB (Chromium profile of PR #18), `metadata` 16 MiB.
-- Sizes today: boot image 41 MB, EROFS 177 MiB. The `rtl8723ds` Bluetooth firmware is not in linux-firmware, which has only `rtl8723d_fw.bin`.
+- Partitions free since Android may be deleted (approved 2026-11-27): `system` 1536 MiB (Chromium root of PR #18), `stback` 1024 MiB, `vendor` 384 MiB (the vendor Bluetooth firmware; images with the #306 boot script still copy it to `/data/wallview/bluetooth/`, so delete it only when no slot can boot such an image), `oem` 256 MiB, `userdata` 3558 MiB (Chromium profile of PR #18), `metadata` 16 MiB.
+- Sizes today: boot image 41 MB, EROFS 177 MiB. The Bluetooth firmware (`rtl8723ds_fw.bin`, 59756 bytes) is about 60 KB of that.
 
 ## Boot chain
 
@@ -602,7 +602,7 @@ Peak memory is about twice the image: the file and the current content of `backu
 1. **The initramfs is built from a pinned Buildroot configuration** (`wallview_initramfs_defconfig`, passed to `tools/build-recovery.sh` as `INITRAMFS_BASE` by `boot-image.yml`). The first A/B release and golden carry the A/B logic for years. Without `INITRAMFS_BASE`, as in a local test build, `tools/build-recovery.sh` still copies the build host's binaries, and it builds Wi-Fi and SSH into the initramfs when `local/wifi` exists.
 2. Kernel 6.18.63 from a pinned kernel.org tarball with its SHA-256, the patches in `kernel/patches` (including the `dw_wdt` start-at-probe patch), the configuration fragments, the DTB and `tools/mkbootimg.py`, built on the arm64 runner.
 3. **A loader interface test that runs the frozen loader:** CI runs `load_image` from `402160a:initramfs/init` with busybox against a loop device holding the slot image, with `kexec` stubbed, and checks that the slot's DTB was selected, that the `Image` has the arm64 magic, that the command line is exactly the expected string, under 512 bytes, with `rauc.slot=` in bytes 0–447 and `watchdog.open_timeout` present, and that the loader's `read_tries` reads back every counter value the state tool writes.
-4. **Firmware blobs:** `rtw88` comes from linux-firmware; `rtl_bt/rtl8723ds_fw.bin` and `rtl8723ds_config.bin` come from the panel's own `vendor` partition into an on-panel firmware store (`/data/wallview/bluetooth/`, `S10wallview-bluetooth-firmware`, #305), because they must not be published. The tmpfs copy into `/lib/firmware` at `switch_root` must work the same from the CI initramfs. The `hynitron` test images do not belong in release images.
+4. **Firmware blobs:** `rtw88` and, since #305, `rtl_bt/rtl8723ds_fw.bin` and `rtl8723ds_config.bin` come from linux-firmware (`tools/fetch-bluetooth-firmware.sh`), with the Realtek licence text, into the initramfs. The tmpfs copy into `/lib/firmware` at `switch_root` must work the same from the CI initramfs. The `hynitron` test images do not belong in release images.
 5. Rootfs (the existing workflow made reusable), slot image, bundle and artifact; the release variant on tags.
 6. Release: Jakub re-signs on the Mac and publishes the `.raucb` and `SHA256SUMS`, and updates the channel files.
 7. **Version and manifest checks (step 6):**

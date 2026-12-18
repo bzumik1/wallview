@@ -118,7 +118,7 @@ Partition table (`docs/phase0-findings.md`), in 512-byte sectors:
 | `cache` | 573440 | 786432 | boot copy 0–64 MiB, legacy rootfs 64–320 MiB, `/data` 320–384 MiB |
 | `system` | 1359872 | 3145728 | slot B; the leftover Chromium root of #18 until M2 |
 | `metadata` | 4505600 | 32768 | the state record, bytes 0–8191 |
-| `vendor` | 4538368 | 786432 | Bluetooth firmware; never written |
+| `vendor` | 4538368 | 786432 | the vendor's Bluetooth firmware, no longer read by current images; never written |
 | `stback` | 5883904 | 2097152 | slot A |
 
 `write_boot_copy <file>` writes a saved boot copy (a file that is exactly one boot image, such as `m2/legacy-boot.img` or `m4/slot-a-boot-copy.img`) into `cache` 0–64 MiB from a running legacy or A/B system, in the order `set-primary` uses: sector 0 zeroed, the body written and read back, then sector 0, then the whole image read back. A cut at any point leaves either a complete boot copy or one without magic, which the loader skips for today's golden. `install-panel.sh <panel> primary` does the same job from today's golden, where nothing runs from `cache`.

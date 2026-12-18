@@ -18,6 +18,7 @@ on:
       - "tools/mkbootimg.py"
       - "tools/test-loader-abi.sh"
       - "tools/check-initramfs.sh"
+      - "tools/fetch-bluetooth-firmware.sh"
       - "VERSION"
       - "MIN_VERSION"
       - ".github/workflows/rootfs.yml"

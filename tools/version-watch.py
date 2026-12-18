@@ -338,7 +338,7 @@ def linux_firmware(upstream):
     behind = False
     hold = ""
     close_comment = ""
-    notes = ["The image takes only `rtw88/rtw8723d_fw.bin` from linux-firmware, so this counts as behind only when that file differs in the newest tag."]
+    notes = ["The pinned tag supplies only `rtw88/rtw8723d_fw.bin`, so this counts as behind only when that file differs in the newest tag. The Bluetooth firmware is pinned by commit in `tools/fetch-bluetooth-firmware.sh`."]
     if numeric(newest) > numeric(pinned):
         blob = upstream.get(f"{LINUX_FIRMWARE_GIT}/plain/rtw88/rtw8723d_fw.bin?h={newest}")
         if len(blob) < 1024 or blob.lstrip()[:1] == b"<":
