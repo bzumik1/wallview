@@ -37,7 +37,7 @@ use super::{Mode, Sensitivity, Voice, STATUS_BUTTON, STATUS_CONVERSATION, STATUS
 
 const TICK: Duration = Duration::from_millis(50);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
-const MICROPHONE_QUEUE: usize = 64;
+const MICROPHONE_QUEUE: usize = 128;
 const API_QUEUE_BYTES: usize = 1 << 20;
 const SILENT_ANSWER: Duration = Duration::from_secs(60);
 const PLAYBACK_GRACE: Duration = Duration::from_secs(5);
@@ -72,6 +72,7 @@ struct Queued {
     microphone: AtomicUsize,
     api: AtomicUsize,
     dropping: AtomicBool,
+    microphone_dropped: AtomicBool,
     closed: Mutex<bool>,
 }
 
@@ -93,6 +94,9 @@ impl Inbox {
 
     fn microphone(&self, generation: u64, chunk: Chunk) -> bool {
         if !reserve(&self.queued.microphone, 1, MICROPHONE_QUEUE) {
+            if !self.queued.microphone_dropped.swap(true, Ordering::SeqCst) {
+                crate::log_notice!("voice: the session is not keeping up, dropping microphone chunks");
+            }
             return true;
         }
         let sent = self.messages.send(Inbound::Microphone(generation, chunk)).is_ok();
@@ -133,7 +137,9 @@ impl Inbox {
                 }
             }
             Inbound::Microphone(..) => {
-                self.queued.microphone.fetch_sub(1, Ordering::SeqCst);
+                if self.queued.microphone.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    self.queued.microphone_dropped.store(false, Ordering::SeqCst);
+                }
             }
             Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) | Inbound::AnswerWritten => {}
         }
@@ -970,14 +976,14 @@ impl Worker {
                 }
                 self.capture_ready = true;
                 self.microphone_failed = false;
-                let mut actions = self.hear(now, &wake);
+                let mut actions = if carries_wake(&wake) { self.hear(now, &wake) } else { Vec::new() };
                 if std::mem::take(&mut self.pending_cue) {
                     self.cue();
                 }
                 let (_, gate_actions) = self.gate_step(now, &actions);
                 actions.extend(gate_actions);
                 let admitted = self.gate.admits(captured, self.device.backlight_sign_active());
-                if self.pipeline.streaming() {
+                if carries_stream(&stream, self.pipeline.streaming()) {
                     let stage = self.pipeline.streaming_stage();
                     let speech = stage == Some("speech");
                     let passes = if stage == Some("wake") {
@@ -1714,6 +1720,10 @@ impl Worker {
             self.capture = None;
             return Vec::new();
         }
+        let listening = self.capture.as_ref().is_some_and(|capture| capture.listening());
+        if listener_changed(listening, injected, self.listener.is_some(), self.pipeline.wants_microphone()) {
+            self.capture = None;
+        }
         if self.capture.is_some() {
             return Vec::new();
         }
@@ -1741,9 +1751,10 @@ impl Worker {
             }
         });
         let echo_cancellation = voice.echo_cancellation();
+        let listening = self.listener.is_some();
         let trouble = voice.trouble();
         let injection = capture_injection(mode, run_wants_it, self.listener.is_some());
-        let opened = self.device.voice.unless_muted(|| Capture::open(move || voice.gain(), echo_cancellation, injection, meter, trouble, deliver, ended));
+        let opened = self.device.voice.unless_muted(|| Capture::open(move || voice.gain(), echo_cancellation, listening, injection, meter, trouble, deliver, ended));
         match opened {
             None => Vec::new(),
             Some(Ok(capture)) => {
@@ -1864,6 +1875,18 @@ fn capture_injection(mode: Mode, run_wants_it: bool, listener: bool) -> Option<I
         Mode::PanelWakeWord if listener => Some(Injection::WakeWord),
         _ => None,
     }
+}
+
+fn carries_wake(wake: &WakeChunk) -> bool {
+    !wake.0.is_empty()
+}
+
+fn carries_stream(stream: &[u8], streaming: bool) -> bool {
+    streaming && !stream.is_empty()
+}
+
+fn listener_changed(capture_listening: bool, injected: bool, listener: bool, run_wants_it: bool) -> bool {
+    listener != capture_listening && !injected && !run_wants_it
 }
 
 fn injected_capture_outlived(injected: bool, capture_mode: Mode, mode: Mode, run_wants_it: bool) -> bool {
@@ -2512,6 +2535,26 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_is_handled_by_the_parts_it_carries() {
+        let (wake, none) = (WakeChunk(vec![0; 1024]), WakeChunk(Vec::new()));
+        let stream = vec![0u8; 1024];
+        assert!(carries_wake(&wake) && !carries_wake(&none));
+        assert!(carries_stream(&stream, true) && !carries_stream(&[], true) && !carries_stream(&stream, false));
+    }
+
+    #[test]
+    fn a_listener_that_comes_or_goes_after_the_microphone_opened_gets_a_new_capture() {
+        assert!(listener_changed(false, false, true, false));
+        assert!(listener_changed(true, false, false, false));
+        assert!(!listener_changed(true, false, true, false));
+        assert!(!listener_changed(false, true, true, false));
+        assert!(!listener_changed(true, true, false, false));
+        assert!(!listener_changed(false, false, true, true));
+        assert!(!listener_changed(true, false, false, true));
+        assert!(!listener_changed(false, false, false, false));
+    }
+
+    #[test]
     fn the_inbox_never_blocks_and_bounds_microphone_chunks_and_home_assistant_bytes() {
         let (inbox, messages) = Inbox::new();
         let chunk = [0u8; 1024];
@@ -2523,6 +2566,7 @@ mod tests {
         for _ in 0..MICROPHONE_QUEUE * 2 {
             assert!(inbox.microphone(1, Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![0; 4], captured: Instant::now() }));
         }
+        assert!(inbox.queued.microphone_dropped.load(Ordering::SeqCst));
         inbox.post(Inbound::PlaybackFinished(1, true));
         let received: Vec<Inbound> = messages.try_iter().collect();
         let microphone = received.iter().filter(|message| matches!(message, Inbound::Microphone(..))).count();
@@ -2531,6 +2575,7 @@ mod tests {
         for message in &received {
             inbox.taken(message);
         }
+        assert!(!inbox.queued.microphone_dropped.load(Ordering::SeqCst));
         assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
         assert!(inbox.microphone(1, Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![0; 4], captured: Instant::now() }));
         drop(messages);

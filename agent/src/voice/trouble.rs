@@ -1,4 +1,5 @@
 use std::io::{self, BufRead, BufReader, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -19,7 +20,11 @@ pub fn is_trouble(line: &str) -> bool {
     is_overrun(line) || is_underrun(line)
 }
 
-pub fn watch(stderr: impl Read + Send + 'static, name: &'static str, notify: Notify, mut each: impl FnMut(&str) + Send + 'static) -> io::Result<JoinHandle<()>> {
+pub fn watch(stderr: impl Read + Send + 'static, name: &'static str, notify: Notify, each: impl FnMut(&str) + Send + 'static) -> io::Result<JoinHandle<()>> {
+    watch_printing(stderr, name, Arc::new(AtomicBool::new(true)), notify, each)
+}
+
+pub fn watch_printing(stderr: impl Read + Send + 'static, name: &'static str, print: Arc<AtomicBool>, notify: Notify, mut each: impl FnMut(&str) + Send + 'static) -> io::Result<JoinHandle<()>> {
     thread::Builder::new().name(name.into()).spawn(move || {
         let mut lines = BufReader::new(stderr);
         let mut bytes = Vec::new();
@@ -33,7 +38,9 @@ pub fn watch(stderr: impl Read + Send + 'static, name: &'static str, notify: Not
             }
             let line = String::from_utf8_lossy(&bytes);
             let line = line.trim_end_matches(['\n', '\r']);
-            eprintln!("{line}");
+            if print.load(Ordering::SeqCst) {
+                eprintln!("{line}");
+            }
             each(line);
             if is_trouble(line) {
                 notify();
