@@ -8,7 +8,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from aioesphomeapi import APIClient, VoiceAssistantEventType as E, VoiceAssistantTimerEventType as T
+from aioesphomeapi import VoiceAssistantEventType as E, VoiceAssistantTimerEventType as T
+
+from pairing import paired_client
 
 OUT = os.environ["SIM_OUT"]
 CUE_BYTES = 2 * 16000 * 160 // 1000
@@ -138,8 +140,7 @@ async def next_start(cli, timeout=5):
 
 async def main():
     check("volume applied at start", mixer_calls()[:1] == ["-q -c Pro sset Master playback 220"])
-    cli = APIClient("127.0.0.1", 6053, None)
-    await cli.connect(login=True)
+    cli = await paired_client()
     info = await cli.device_info()
     check("feature flags 31", info.voice_assistant_feature_flags == 31)
     entities, _ = await cli.list_entities_services()
@@ -398,8 +399,7 @@ async def main():
     check("a press without a voice session plays the error tone", await error_tone_after(before))
     cli.subscribe_voice_assistant(handle_start=handle_start, handle_stop=handle_stop, handle_audio=handle_audio, handle_announcement_finished=handle_announcement_finished)
     await asyncio.sleep(0.5)
-    other = APIClient("127.0.0.1", 6053, None)
-    await other.connect(login=True)
+    other = await paired_client()
     other.subscribe_voice_assistant(handle_start=handle_start, handle_stop=handle_stop, handle_audio=handle_audio, handle_announcement_finished=handle_announcement_finished)
     await asyncio.sleep(0.5)
     response = await announce(cli, media + "/message.wav", 3)

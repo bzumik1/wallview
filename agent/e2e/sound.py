@@ -4,7 +4,9 @@ import os
 import sys
 import time
 
-from aioesphomeapi import APIClient, EntityCategory, NumberMode, VoiceAssistantTimerEventType
+from aioesphomeapi import EntityCategory, NumberMode, VoiceAssistantTimerEventType
+
+from pairing import paired_client
 
 STUBS = os.environ["STUBS"]
 SETTINGS = "/data/wallview/sound"
@@ -105,8 +107,7 @@ async def never(name, condition, seconds, detail=lambda: ""):
 
 
 async def session():
-    api = APIClient("127.0.0.1", 6053, None)
-    await api.connect(login=True)
+    api = await paired_client()
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
     await until("Home Assistant reads the sound sensor", lambda: home_assistant.value("sound_sensor") is not None)

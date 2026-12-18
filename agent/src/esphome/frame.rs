@@ -123,6 +123,9 @@ pub struct Sender {
 
 impl Connection {
     pub fn accept(mut stream: TcpStream, key: Option<[u8; 32]>, name: &str, mac: &str) -> io::Result<Self> {
+        if key == Some([0; 32]) {
+            return Err(protocol_error("invalid stored API key"));
+        }
         let mut preamble = [0u8; 1];
         stream.peek(&mut preamble)?;
         if preamble[0] == PLAINTEXT_PREAMBLE && key.is_none() {
@@ -207,8 +210,12 @@ impl Connection {
 }
 
 impl Sender {
+    pub fn encrypted(&self) -> bool {
+        self.transport.is_some()
+    }
+
     pub fn keyed(&self) -> bool {
-        self.keyed && self.transport.is_some()
+        self.keyed && self.encrypted()
     }
 
     pub fn close(&self) {
@@ -266,6 +273,16 @@ impl Sender {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn the_bootstrap_key_is_never_a_stored_identity() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let result = Connection::accept(server, Some([0; 32]), "panel", "mac");
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidData));
+    }
 
     #[test]
     fn a_write_that_times_out_is_remembered_for_every_sender() {

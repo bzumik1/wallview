@@ -7,6 +7,8 @@ import sys
 
 from aioesphomeapi import APIClient, EntityCategory
 
+from pairing import refused_during_setup
+
 SETTING = "/data/wallview/browser"
 KEY_FILE = "/data/wallview/api.key"
 MARKER = "/run/wallview/kiosk-webkit"
@@ -119,21 +121,8 @@ def unknown(state):
 
 
 async def unkeyed():
-    panel = Panel(None)
-    by_name = await panel.connect()
-    select = by_name.get("Kiosk browser")
-    engine = by_name.get("Kiosk engine")
-    check("entities listed", select is not None and engine is not None)
-    check("select keys and options", select.key == SELECT and engine.key == ENGINE and select.options == ["Chromium", "WebKit"])
-    check("select is a config entity, disabled by default", select.entity_category == EntityCategory.CONFIG and select.disabled_by_default)
-    check("engine is diagnostic", engine.entity_category == EntityCategory.DIAGNOSTIC)
-    check("no setting is WebKit before the default changes", (await panel.select(lambda state: True)).state == "WebKit")
-    check("no kiosk is Not running", await panel.engine(lambda text: True) == "Not running")
-    mark = panel.choose("Chromium")
-    text = await panel.engine(lambda text: text.startswith("switch refused"), since=mark)
-    check("a switch from a connection without the API key is refused", text == "switch refused: panel not adopted")
+    check("a browser choice ends plaintext setup", await refused_during_setup(lambda api: api.select_command(SELECT, "Chromium"), None))
     check("the refused switch stored nothing and restarted nothing", read(SETTING) is None and read(CALLS) is None and read(PENDING) is None)
-    await panel.client.disconnect()
 
 
 def adopt():
@@ -148,8 +137,15 @@ async def wait_out_the_interval(since):
 async def keyed():
     loop = asyncio.get_running_loop()
     panel = Panel(key())
-    await panel.connect()
-    await panel.select(lambda state: True)
+    by_name = await panel.connect()
+    select = by_name.get("Kiosk browser")
+    engine = by_name.get("Kiosk engine")
+    check("entities listed", select is not None and engine is not None)
+    check("select keys and options", select.key == SELECT and engine.key == ENGINE and select.options == ["Chromium", "WebKit"])
+    check("select is a config entity, disabled by default", select.entity_category == EntityCategory.CONFIG and select.disabled_by_default)
+    check("engine is diagnostic", engine.entity_category == EntityCategory.DIAGNOSTIC)
+    check("no setting is WebKit before the default changes", (await panel.select(lambda state: True)).state == "WebKit")
+    check("no kiosk is Not running", await panel.engine(lambda text: True) == "Not running")
 
     mark = panel.choose("Chromium")
     text = await panel.engine(lambda text: text.startswith("switch refused"), since=mark)

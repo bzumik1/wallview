@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 import os
 import socket
@@ -8,9 +7,10 @@ import time
 
 from aioesphomeapi import APIClient, EntityCategory
 
+from pairing import provision, refused_during_setup
+
 SOCKET = "/run/wallview/ui.sock"
 SETTINGS = "/data/wallview/screensaver"
-ZERO = base64.b64encode(bytes(32)).decode()
 STUBS = os.environ["STUBS"]
 AGENT_LOG = os.environ["AGENT_LOG"]
 results = []
@@ -96,15 +96,6 @@ async def until(name, condition, timeout=3.0, detail=lambda: ""):
     check(name, condition(), detail())
 
 
-async def never(name, condition, seconds, detail=lambda: ""):
-    deadline = time.monotonic() + seconds
-    happened = False
-    while time.monotonic() < deadline and not happened:
-        happened = condition()
-        await asyncio.sleep(0.05)
-    check(name, not happened, detail())
-
-
 async def session(key):
     api = APIClient("127.0.0.1", 6053, None, noise_psk=key)
     await api.connect(login=True)
@@ -112,32 +103,6 @@ async def session(key):
     home_assistant = HomeAssistant(api, entities)
     await until("Home Assistant reads the clock style", lambda: home_assistant.value("clock_style") is not None)
     return api, home_assistant
-
-
-async def without_a_key(ui):
-    api, home_assistant = await session(ZERO)
-    select = home_assistant.entities["clock_style"]
-    check("the Clock style select offers Digits and Analog", list(select.options) == ["Digits", "Analog"], select.options)
-    check("the Clock style select is a configuration entity", select.entity_category == EntityCategory.CONFIG, select.entity_category)
-    check("the Clock style select is named Clock style", select.name == "Clock style", select.name)
-    check("a new panel shows the digits", home_assistant.value("clock_style") == "Digits", home_assistant.value("clock_style"))
-    check("the UI socket says digits", ui.style_is("digits"), ui.style())
-    sent = home_assistant.sent("clock_style")
-    home_assistant.choose("clock_style", "Analog")
-    await until(
-        "without an API key a choice is refused and the kept one sent again",
-        lambda: home_assistant.sent("clock_style") > sent and home_assistant.value("clock_style") == "Digits",
-    )
-    await never("and nothing is stored or passed to the UI", lambda: stored().get("style") == "analog" or ui.style_is("analog", 0.05), 1.0, lambda: (stored(), ui.style()))
-    key = base64.b64encode(os.urandom(32))
-    await api.noise_encryption_set_key(key)
-    try:
-        await api.disconnect()
-    except Exception:
-        pass
-    with open(f"{STUBS}/key", "w") as file:
-        file.write(key.decode())
-    return key.decode()
 
 
 async def chosen(home_assistant, ui):
@@ -163,9 +128,18 @@ async def chosen(home_assistant, ui):
 
 async def choose():
     ui = Ui()
-    key = await without_a_key(ui)
-    await asyncio.sleep(1)
+    check("a clock choice ends setup", await refused_during_setup(lambda api: api.select_command(85, "Analog")))
+    check("the clock style is unchanged", stored().get("style") != "analog")
+    key = await provision()
+    with open(f"{STUBS}/key", "w") as file:
+        file.write(key)
     api, home_assistant = await session(key)
+    select = home_assistant.entities["clock_style"]
+    check("the Clock style select offers Digits and Analog", list(select.options) == ["Digits", "Analog"], select.options)
+    check("the Clock style select is a configuration entity", select.entity_category == EntityCategory.CONFIG, select.entity_category)
+    check("the Clock style select is named Clock style", select.name == "Clock style", select.name)
+    check("a new panel shows the digits", home_assistant.value("clock_style") == "Digits", home_assistant.value("clock_style"))
+    check("the UI socket says digits", ui.style_is("digits"), ui.style())
     await chosen(home_assistant, ui)
     await api.disconnect()
     ui.close()

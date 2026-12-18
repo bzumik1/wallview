@@ -3,7 +3,9 @@ import json
 import os
 import sys
 
-from aioesphomeapi import APIClient, UpdateCommand
+from aioesphomeapi import UpdateCommand
+
+from pairing import paired_client
 
 CHANNELS = sys.argv[1]
 SETTINGS = "/data/wallview/update"
@@ -57,8 +59,7 @@ async def main():
 
     publish("stable", "2026.12.1")
     publish("beta", "2026.12.0b1")
-    client = APIClient("127.0.0.1", 6053, None)
-    await client.connect(login=True)
+    client = await paired_client()
     info = await client.device_info()
     results.append(("project_version is the OS version", info.project_version == "2026.12.0"))
     entities, _ = await client.list_entities_services()

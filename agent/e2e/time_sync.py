@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 import os
 import socket
@@ -8,11 +7,12 @@ import time
 
 from aioesphomeapi import APIClient
 
+from pairing import provision, refused_during_setup
+
 SOCKET = "/run/wallview/ui.sock"
 ZONE_FILE = "/data/wallview/timezone"
 HOME_ASSISTANT_TIME = "/run/wallview/time-ha"
 SYNCED = "/run/wallview/time-synced"
-ZERO = base64.b64encode(bytes(32)).decode()
 PRAGUE = "<+01>-1<+02>-2,M3.5.0/2,M10.5.0/3"
 NEW_YORK = "<-05>5<-04>4,M3.2.0/2,M11.1.0/2"
 REAL_TIME = time.time
@@ -45,20 +45,6 @@ def boot_epoch():
     return REAL_TIME() - time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
-async def provision():
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO, timezone="Europe/Prague")
-    await api.connect(login=True)
-    api.subscribe_states(lambda state: None)
-    await asyncio.sleep(1.5)
-    key = base64.b64encode(os.urandom(32))
-    await api.noise_encryption_set_key(key)
-    try:
-        await api.disconnect()
-    except Exception:
-        pass
-    return key.decode()
-
-
 async def session(key, timezone, clock=REAL_TIME, subscribe=True, hold=1.5):
     time.time = clock
     try:
@@ -77,8 +63,9 @@ def main():
     results = []
     clock_offset = boot_epoch()
     results.append(("no time and no zone at start", time_state() == UNKNOWN))
+    results.append(("state subscription ends setup", asyncio.run(refused_during_setup(lambda api: api.subscribe_states(lambda state: None)))))
     key = asyncio.run(provision())
-    results.append(("no time request on an unencrypted session", time_state() == UNKNOWN and not os.path.exists(ZONE_FILE)))
+    results.append(("no time request during setup", time_state() == UNKNOWN and not os.path.exists(ZONE_FILE)))
     asyncio.run(session(key, "America/New_York", subscribe=False))
     results.append(("no time request on a session that does not subscribe to states", time_state() == UNKNOWN))
     asyncio.run(session(key, "Europe/Prague", clock=lambda: 1_700_000_000.0, hold=35))

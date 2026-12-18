@@ -1,19 +1,19 @@
 import asyncio
-import base64
 import json
 import os
 import socket
 import sys
 import time
 
-from aioesphomeapi import APIClient, EntityCategory, UserServiceArgType
+from aioesphomeapi import APIClient, EntityCategory, UserService, UserServiceArgType
+
+from pairing import provision, refused_during_setup
 
 SOCKET = "/run/wallview/ui.sock"
 CHOICE = "/data/wallview/language-choice"
 LANGUAGE = "/data/wallview/language"
 REQUESTED = "esphome.wallview_language_requested"
 RESTART = "engine: browser restart pending until the kiosk connects"
-ZERO = base64.b64encode(bytes(32)).decode()
 STUBS = os.environ["STUBS"]
 AGENT_LOG = os.environ["AGENT_LOG"]
 results = []
@@ -147,29 +147,6 @@ def the_entities(home_assistant):
     check("the home_assistant_language action takes a language string", arguments == [("language", UserServiceArgType.STRING)], arguments)
 
 
-async def without_a_key(ui):
-    api, home_assistant = await session(ZERO)
-    the_entities(home_assistant)
-    check("a new panel is on Automatic", home_assistant.value() == "Automatic", home_assistant.value())
-    check("and writes no language while Home Assistant's is unknown", files() == (None, None), files())
-    check("the UI socket says English", ui.language_is("en"), ui.language())
-    home_assistant.listen()
-    sent = home_assistant.sent()
-    home_assistant.choose("Čeština")
-    await until("without an API key a choice is refused and the kept one sent again", lambda: home_assistant.sent() > sent and home_assistant.value() == "Automatic")
-    await home_assistant.tell("cs")
-    await never("without an API key Home Assistant's language is refused", lambda: files() != (None, None), 1.5, files)
-    check("a connection without a key is not asked for the language", REQUESTED not in home_assistant.events, home_assistant.events)
-    key = base64.b64encode(os.urandom(32))
-    await api.noise_encryption_set_key(key)
-    try:
-        await api.disconnect()
-    except Exception:
-        pass
-    write(f"{STUBS}/key", key.decode())
-    return key.decode()
-
-
 async def automatic(home_assistant, ui):
     home_assistant.listen()
     await until("a keyed connection asks Home Assistant for its language once", lambda: home_assistant.events.count(REQUESTED) == 1, detail=lambda: home_assistant.events)
@@ -207,9 +184,15 @@ async def fixed(home_assistant, ui):
 
 async def choose():
     ui = Ui()
-    key = await without_a_key(ui)
-    await asyncio.sleep(1)
+    check("a language choice ends setup", await refused_during_setup(lambda api: api.select_command(83, "Čeština")))
+    check("the language action ends setup", await refused_during_setup(lambda api: api.execute_service(UserService(key=84), {})))
+    key = await provision()
+    write(f"{STUBS}/key", key)
     api, home_assistant = await session(key)
+    the_entities(home_assistant)
+    check("a new panel is on Automatic", home_assistant.value() == "Automatic", home_assistant.value())
+    check("and writes no language while Home Assistant's is unknown", files() == (None, None), files())
+    check("the UI socket says English", ui.language_is("en"), ui.language())
     await automatic(home_assistant, ui)
     await fixed(home_assistant, ui)
     await api.disconnect()

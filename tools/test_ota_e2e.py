@@ -155,7 +155,7 @@ class Panel:
         self.changed = asyncio.Event()
 
     async def start(self):
-        from aioesphomeapi import APIClient
+        from pairing import paired_client
 
         with open(work("agent.log"), "a") as log:
             self.agent = subprocess.Popen([work("bin/wallview-agent")], stdout=log, stderr=subprocess.STDOUT)
@@ -166,8 +166,7 @@ class Panel:
                 break
         self.states = {}
         self.history = {}
-        self.client = APIClient("127.0.0.1", 6053, None)
-        await self.client.connect(login=True)
+        self.client = await paired_client()
         entities, _ = await self.client.list_entities_services()
         self.entities = {entity.name: entity for entity in entities}
         self.client.subscribe_states(self.on_state)
