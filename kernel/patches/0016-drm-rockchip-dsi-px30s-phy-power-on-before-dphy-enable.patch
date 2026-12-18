@@ -1,0 +1,90 @@
+diff --git i/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.c w/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.c
+index 8fc2e282f..688e58db3 100644
+--- i/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.c
++++ w/drivers/gpu/drm/bridge/synopsys/dw-mipi-dsi.c
+@@ -1011,6 +1011,9 @@ static void dw_mipi_dsi_mode_set(struct dw_mipi_dsi *dsi,
+ 	if (ret)
+ 		DRM_DEBUG_DRIVER("Phy init() failed\n");
+ 
++	if (dsi->plat_data->phy_power_on_first && phy_ops->power_on)
++		phy_ops->power_on(dsi->plat_data->priv_data);
++
+ 	dw_mipi_dsi_dphy_enable(dsi);
+ 
+ 	dw_mipi_dsi_wait_for_two_frames(adjusted_mode);
+@@ -1018,7 +1021,7 @@ static void dw_mipi_dsi_mode_set(struct dw_mipi_dsi *dsi,
+ 	/* Switch to cmd mode for panel-bridge pre_enable & panel prepare */
+ 	dw_mipi_dsi_set_mode(dsi, 0);
+ 
+-	if (phy_ops->power_on)
++	if (!dsi->plat_data->phy_power_on_first && phy_ops->power_on)
+ 		phy_ops->power_on(dsi->plat_data->priv_data);
+ }
+ 
+diff --git i/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c w/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
+index 5523911b9..cf152b50c 100644
+--- i/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
++++ w/drivers/gpu/drm/rockchip/dw-mipi-dsi-rockchip.c
+@@ -257,6 +257,7 @@ struct rockchip_dw_dsi_chip_data {
+ 
+ 	unsigned int flags;
+ 	unsigned int max_data_lanes;
++	bool phy_power_on_first;
+ };
+ 
+ struct dw_mipi_dsi_rockchip {
+@@ -1445,6 +1446,7 @@ static int dw_mipi_dsi_rockchip_probe(struct platform_device *pdev)
+ 	dsi->pdata.phy_ops = &dw_mipi_dsi_rockchip_phy_ops;
+ 	dsi->pdata.host_ops = &dw_mipi_dsi_rockchip_host_ops;
+ 	dsi->pdata.priv_data = dsi;
++	dsi->pdata.phy_power_on_first = dsi->cdata->phy_power_on_first;
+ 	platform_set_drvdata(pdev, dsi);
+ 
+ 	mutex_init(&dsi->usage_mutex);
+@@ -1496,6 +1498,24 @@ static const struct rockchip_dw_dsi_chip_data px30_chip_data[] = {
+ 	{ /* sentinel */ }
+ };
+ 
++static const struct rockchip_dw_dsi_chip_data px30s_chip_data[] = {
++	{
++		.reg = 0xff450000,
++		.lcdsel_grf_reg = PX30_GRF_PD_VO_CON1,
++		.lcdsel_big = FIELD_PREP_WM16_CONST(PX30_DSI_LCDC_SEL, 0),
++		.lcdsel_lit = FIELD_PREP_WM16_CONST(PX30_DSI_LCDC_SEL, 1),
++
++		.lanecfg1_grf_reg = PX30_GRF_PD_VO_CON1,
++		.lanecfg1 = FIELD_PREP_WM16_CONST((PX30_DSI_TURNDISABLE |
++						PX30_DSI_FORCERXMODE |
++						PX30_DSI_FORCETXSTOPMODE), 0),
++
++		.max_data_lanes = 4,
++		.phy_power_on_first = true,
++	},
++	{ /* sentinel */ }
++};
++
+ static const struct rockchip_dw_dsi_chip_data rk3128_chip_data[] = {
+ 	{
+ 		.reg = 0x10110000,
+@@ -1681,6 +1701,9 @@ static const struct of_device_id dw_mipi_dsi_rockchip_dt_ids[] = {
+ 	{
+ 	 .compatible = "rockchip,px30-mipi-dsi",
+ 	 .data = &px30_chip_data,
++	}, {
++	 .compatible = "rockchip,px30s-mipi-dsi",
++	 .data = &px30s_chip_data,
+ 	}, {
+ 	 .compatible = "rockchip,rk3128-mipi-dsi",
+ 	 .data = &rk3128_chip_data,
+diff --git i/include/drm/bridge/dw_mipi_dsi.h w/include/drm/bridge/dw_mipi_dsi.h
+index 65d5e6806..e7d75d5a5 100644
+--- i/include/drm/bridge/dw_mipi_dsi.h
++++ w/include/drm/bridge/dw_mipi_dsi.h
+@@ -74,6 +74,7 @@ struct dw_mipi_dsi_plat_data {
+ 	const struct dw_mipi_dsi_host_ops *host_ops;
+ 
+ 	void *priv_data;
++	bool phy_power_on_first;
+ };
+ 
+ struct dw_mipi_dsi *dw_mipi_dsi_probe(struct platform_device *pdev,

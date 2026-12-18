@@ -92,6 +92,7 @@ def main():
     parser.add_argument("--kernel")
     parser.add_argument("--ramdisk")
     parser.add_argument("--dtb")
+    parser.add_argument("--logo")
     parser.add_argument("--cmdline", default="")
     parser.add_argument("--output")
     args = parser.parse_args()
@@ -103,7 +104,10 @@ def main():
     kernel = open(args.kernel, "rb").read()
     ramdisk = open(args.ramdisk, "rb").read()
     dtb = open(args.dtb, "rb").read()
-    second = make_resource([("rk-kernel.dtb", dtb)])
+    entries = [("rk-kernel.dtb", dtb)]
+    if args.logo:
+        entries.append(("logo.bmp", open(args.logo, "rb").read()))
+    second = make_resource(entries)
     image = make_boot_image(kernel, ramdisk, second, args.cmdline)
     open(args.output, "wb").write(image)
     print(f"{args.output}: {len(image)} bytes ({len(image) / 1048576:.1f} MiB)")
