@@ -7,7 +7,8 @@ SIM_OUT=$(mktemp -d)
 export SIM_OUT
 mkdir -p /data/wallview
 printf 'version=2\nmode=wake-word\ngain=0\n' > /data/wallview/voice
-PATH="$here/fake-bin:$PATH" "$agent" > "$SIM_OUT/agent.log" 2>&1 &
+cc -shared -fPIC -o "$SIM_OUT/pcm.so" "$here/../../agent/e2e/fake-pcm.c" -ldl
+PATH="$here/fake-bin:$PATH" FAKE_PCM="$SIM_OUT" LD_PRELOAD="$SIM_OUT/pcm.so" "$agent" > "$SIM_OUT/agent.log" 2>&1 &
 agent_pid=$!
 trap 'kill "$agent_pid" 2>/dev/null || true' EXIT
 sleep 2

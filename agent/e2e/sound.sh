@@ -12,6 +12,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK/bin"
+cc -shared -fPIC -o "$WORK/pcm.so" "$HERE/fake-pcm.c" -ldl
 cat > "$WORK/bin/arecord" <<'EOF'
 #!/usr/bin/env python3
 import math, os, struct, sys, time
@@ -32,6 +33,10 @@ while True:
         sample = int((2075 + amplitude * math.sin(2 * math.pi * 1000 * n / 16000)) * 65536)
         frames += struct.pack("<4i", 0, 0, sample, sample)
         n += 1
+    status = os.environ["FAKE_PCM"] + "/capture"
+    with open(status + ".new", "w") as file:
+        file.write(f"state: RUNNING\nowner_pid: {os.getpid()}\ntrigger_time: {begin}\nhw_ptr: {n}\n")
+    os.replace(status + ".new", status)
     try:
         out.write(frames)
         out.flush()
@@ -73,7 +78,7 @@ touch /run/wallview/storage-ready
 export STUBS='$WORK' AGENT_LOG='$WORK/agent.log'
 status=0
 for phase in run restarted; do
-	PATH='$WORK/bin':\$PATH '$AGENT' >> '$WORK/agent.log' 2>&1 &
+	PATH='$WORK/bin':\$PATH FAKE_PCM='$WORK' LD_PRELOAD='$WORK/pcm.so' '$AGENT' >> '$WORK/agent.log' 2>&1 &
 	agent=\$!
 	for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 6053 2>/dev/null && break; done
 	'$PYTHON' '$HERE/sound.py' \$phase || status=\$?

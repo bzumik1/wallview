@@ -65,10 +65,12 @@ enum Inbound {
     MicrophoneEnded(u64),
     PlaybackFinished(u64, bool),
     AnswerWritten,
+    Listen,
 }
 
 #[derive(Default)]
 struct Queued {
+    listen: AtomicBool,
     microphone: AtomicUsize,
     api: AtomicUsize,
     dropping: AtomicBool,
@@ -135,6 +137,7 @@ impl Inbox {
             Inbound::Microphone(..) => {
                 self.queued.microphone.fetch_sub(1, Ordering::SeqCst);
             }
+            Inbound::Listen => self.queued.listen.store(false, Ordering::SeqCst),
             Inbound::MicrophoneEnded(_) | Inbound::PlaybackFinished(..) | Inbound::AnswerWritten => {}
         }
     }
@@ -154,12 +157,21 @@ fn reserve(queued: &AtomicUsize, amount: usize, limit: usize) -> bool {
 
 #[derive(Default)]
 pub struct Control {
+    inbox: std::sync::OnceLock<Inbox>,
     stopping: AtomicBool,
     finished: Mutex<bool>,
     done: Condvar,
 }
 
 impl Control {
+    pub(super) fn wake_for_listen(&self) {
+        if let Some(inbox) = self.inbox.get() {
+            if !inbox.queued.listen.swap(true, Ordering::SeqCst) {
+                inbox.post(Inbound::Listen);
+            }
+        }
+    }
+
     fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
     }
@@ -223,8 +235,9 @@ impl Session {
         let (inbox, messages) = Inbox::new();
         let worker_inbox = inbox.clone();
         let voice = device.voice.clone();
-        let body = move |control, run| {
+        let body = move |control: Arc<Control>, run| {
             if run {
+                let _ = control.inbox.set(worker_inbox.clone());
                 Worker::new(sender, device, worker_inbox, control).run(messages);
             } else {
                 if refuse_queued_announcements(&sender, &worker_inbox, &messages).is_err() {
@@ -1018,7 +1031,7 @@ impl Worker {
                 }
                 Ok(actions)
             }
-            Inbound::AnswerWritten => Ok(Vec::new()),
+            Inbound::Listen | Inbound::AnswerWritten => Ok(Vec::new()),
             Inbound::PlaybackFinished(generation, played) => {
                 if generation != self.generation || self.playback.is_none() {
                     return Ok(Vec::new());
@@ -1982,6 +1995,26 @@ mod tests {
             let verdict = self.verdict(millis);
             effective_mode(Mode::WakeWord, verdict)
         }
+    }
+
+    #[test]
+    fn listen_wakes_the_worker_once_without_waiting_for_a_tick() {
+        let voice = Voice::unmuted();
+        let control = Arc::new(Control::default());
+        let (inbox, messages) = Inbox::new();
+        let _ = control.inbox.set(inbox.clone());
+        voice.replace_session(control);
+        voice.open_session();
+        for _ in 0..10 {
+            assert!(voice.request_listen());
+        }
+        let wake = messages.try_recv().unwrap();
+        assert!(matches!(wake, Inbound::Listen));
+        assert!(messages.try_recv().is_err());
+        inbox.taken(&wake);
+        voice.request_listen();
+        assert!(matches!(messages.try_recv(), Ok(Inbound::Listen)));
+        assert_eq!(voice.listen_requests(), 11);
     }
 
     #[test]

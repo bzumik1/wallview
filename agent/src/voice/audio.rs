@@ -224,11 +224,43 @@ pub struct Capture {
     test_input: Option<Arc<AtomicBool>>,
 }
 
+const CAPTURE_STATUS: &str = "/proc/asound/PDM/pcm0c/sub0/status";
+
+struct CaptureClock {
+    owner: u32,
+    received: u64,
+    trigger: Option<String>,
+}
+
+impl CaptureClock {
+    fn backlog(&mut self, length: usize, status: &str) -> Option<usize> {
+        self.received += length as u64;
+        let frame = (CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES) as u64;
+        let hardware = self.position(status)?;
+        usize::try_from(hardware.checked_sub(self.received / frame)?.checked_mul(frame)?).ok()
+    }
+
+    fn position(&mut self, status: &str) -> Option<u64> {
+        let field = |name| status.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim() == name).then(|| value.trim())
+        });
+        if field("state")? != "RUNNING" || field("owner_pid")?.parse::<u32>().ok()? != self.owner {
+            return None;
+        }
+        let trigger = field("trigger_time")?;
+        if self.trigger.get_or_insert_with(|| trigger.to_owned()) != trigger {
+            return None;
+        }
+        field("hw_ptr")?.parse().ok()
+    }
+}
+
 fn spawn_reader(
     mut source: impl Read + Send + 'static,
     mut conditioner: Conditioner,
     gain: impl Fn() -> i32 + Send + 'static,
-    backlog: impl Fn() -> usize + Send + 'static,
+    mut backlog: impl FnMut(usize) -> Option<usize> + Send + 'static,
     deliver: impl Fn(Chunk) -> bool + Send + 'static,
     ended: impl FnOnce(&AtomicBool) + Send + 'static,
     stopping: Arc<AtomicBool>,
@@ -239,7 +271,12 @@ fn spawn_reader(
             match source.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(length) => {
-                    for chunk in conditioner.push_with_backlog(&buffer[..length], gain(), backlog()) {
+                    let read_at = Instant::now();
+                    let Some(queued) = backlog(length) else {
+                        crate::log_warning!("voice: capture timing unavailable, closing microphone");
+                        break;
+                    };
+                    for chunk in conditioner.push_at(&buffer[..length], gain(), read_at, queued) {
                         if !deliver(chunk) {
                             return;
                         }
@@ -284,13 +321,14 @@ impl Capture {
             let stopping = Arc::new(AtomicBool::new(false));
             let feeding = Arc::new(AtomicBool::new(injection == measure::Injection::WakeWord));
             let input = InjectedInput::new(file, feeding.clone(), stopping.clone());
-            let reader = spawn_reader(input, Conditioner::new().metered(meter), gain, || 0, deliver, ended, stopping.clone())?;
+            let reader = spawn_reader(input, Conditioner::new().metered(meter), gain, |_| Some(0), deliver, ended, stopping.clone())?;
             return Ok(Capture { child: None, reader: Some(reader), stopping, reference: None, watcher: None, test_input: Some(feeding) });
         }
         let (rate, channels) = (SAMPLE_RATE.to_string(), CAPTURE_CHANNELS.to_string());
         let arguments = ["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &rate, "-c", &channels, "-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS];
         let mut child = Command::new("arecord")
             .args(&arguments)
+            .arg("--fatal-errors")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -319,8 +357,9 @@ impl Capture {
             }
         }
         let stopping = Arc::new(AtomicBool::new(false));
-        let descriptor = stdout.as_raw_fd();
-        match spawn_reader(stdout, conditioner.metered(meter), gain, move || piped_bytes(descriptor), deliver, ended, stopping.clone()) {
+        let mut clock = CaptureClock { owner: child.id(), received: 0, trigger: None };
+        let backlog = move |length| clock.backlog(length, &std::fs::read_to_string(CAPTURE_STATUS).ok()?);
+        match spawn_reader(stdout, conditioner.metered(meter), gain, backlog, deliver, ended, stopping.clone()) {
             Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference, watcher, test_input: None }),
             Err(error) => {
                 stop(&mut child);
@@ -475,12 +514,6 @@ fn piped_bytes_of(descriptor: std::os::fd::RawFd) -> Option<usize> {
     let mut bytes: libc::c_int = 0;
     let read = unsafe { libc::ioctl(descriptor, libc::FIONREAD as _, &mut bytes) };
     (read == 0).then(|| usize::try_from(bytes).unwrap_or(0))
-}
-
-const PIPE_CAPACITY: usize = 65536;
-
-fn piped_bytes(descriptor: std::os::fd::RawFd) -> usize {
-    piped_bytes_of(descriptor).unwrap_or(PIPE_CAPACITY)
 }
 
 fn piped_samples(stdin: &impl AsRawFd) -> Option<usize> {
@@ -751,6 +784,50 @@ pub fn duration_in(format: Format, bytes: usize) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_counts_frames_still_in_the_device_recorder_and_pipe() {
+        let mut clock = CaptureClock { owner: 5, received: 0, trigger: None };
+        let status = "state: RUNNING\nowner_pid : 5\ntrigger_time: 2.5\nhw_ptr : 2048\nappl_ptr : 1024\n";
+        let frame = CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES;
+        assert_eq!(clock.backlog(frame * 512 - 1, status), Some(frame * 1537));
+        assert_eq!(clock.backlog(1, status), Some(frame * 1536));
+        assert_eq!(clock.backlog(frame * 1536, status), Some(0));
+        assert_eq!(clock.backlog(frame, status), None);
+        for bad in ["", &status.replace("RUNNING", "XRUN"), &status.replace("2.5", "3.0"), &status.replace("pid : 5", "pid : 6")] {
+            assert_eq!(clock.position(bad), None);
+        }
+    }
+
+    #[test]
+    fn a_reader_pause_cannot_move_a_marker_past_confirmation() {
+        let frames = SETTLE_SAMPLES + CHUNK_SAMPLES;
+        let mut input = vec![0; frames * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES];
+        for frame in input.chunks_exact_mut(CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES).skip(SETTLE_SAMPLES).step_by(4) {
+            frame[8..12].copy_from_slice(&(2000i32 << 16).to_le_bytes());
+        }
+        let (sent, received) = mpsc::channel();
+        let (sign, shown) = mpsc::channel();
+        let conditioner = Conditioner::new().metered(Box::new(move |_| {
+            sign.send(Instant::now()).unwrap();
+            thread::sleep(Duration::from_millis(150));
+        }));
+        let reader = spawn_reader(
+            io::Cursor::new(input), conditioner, || 0, |_| Some(0),
+            move |chunk| sent.send(chunk).is_ok(), |_| {}, Arc::new(AtomicBool::new(false)),
+        ).unwrap();
+        reader.join().unwrap();
+        let confirmed = shown.recv().unwrap();
+        let marker = received.recv().unwrap();
+        assert!(marker.stream.iter().any(|&byte| byte != 0));
+        use crate::voice::gate::{Gate, Observation};
+        let mut gate = Gate::default();
+        gate.step(confirmed, Some(Observation {
+            run: 1, follow_up: false, confirmed: Some(confirmed), left: 0, display_awake: true, streaming: true,
+        }));
+        assert!(!gate.admits(marker.captured, false));
+        assert!(gate.admits(confirmed + Duration::from_millis(32), false));
+    }
 
     fn mono(chunk: &[u8]) -> Vec<i16> {
         chunk.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect()
