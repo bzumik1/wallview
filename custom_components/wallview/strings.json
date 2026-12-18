@@ -24,6 +24,10 @@
     }
   },
   "issues": {
+    "kiosk_account": {
+      "title": "Review the WallView kiosk account",
+      "description": "New kiosk sign-ins are paused. Check `{property}` in Settings → People → Users. The WallView account must be active, local only, named WallView and reserved for panels with standard user permissions. If a change was intentional, leave sign-in paused.\n\nFor `user_id`, keep one verified kiosk account. Remove a duplicate kiosk account or its WallView entry only after checking which panels use it. If all recorded accounts are gone, sign-in can create a new account when the name WallView is available. For `refresh_tokens`, if you cannot revoke an extra session, delete the verified kiosk account and sign in all its panels again.\n\nUse “Sign in again” on each affected panel’s ESPHome device."
+    },
     "esphome_missing": {
       "title": "Add {name} in ESPHome",
       "description": "Kiosk sign-in for {name} is approved, but the panel is not set up in the ESPHome integration yet. Add the discovered panel in ESPHome; the kiosk is signed in as soon as it is connected."
