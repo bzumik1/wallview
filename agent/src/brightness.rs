@@ -722,6 +722,7 @@ struct Shared {
     store: Mutex<()>,
     unsaved: AtomicBool,
     changes: AtomicU64,
+    outside_auto_choices: AtomicU64,
     runner: OnceLock<Thread>,
 }
 
@@ -805,11 +806,21 @@ impl Brightness {
     }
 
     pub fn set_auto(&self, auto: bool) {
-        self.update(|state| state.set_auto(auto));
+        self.update(|state| {
+            self.shared.outside_auto_choices.fetch_add(1, Ordering::SeqCst);
+            state.set_auto(auto);
+        });
     }
 
-    pub fn choose_auto(&self, auto: bool) -> bool {
+    pub fn outside_auto_choices(&self) -> u64 {
+        self.shared.outside_auto_choices.load(Ordering::SeqCst)
+    }
+
+    pub fn choose_auto(&self, auto: bool, seen: u64) -> bool {
         let mut state = self.lock();
+        if self.outside_auto_choices() != seen {
+            return false;
+        }
         let before = state.settings;
         state.set_auto(auto);
         let changed = state.settings != before;
@@ -1456,6 +1467,17 @@ mod tests {
         assert!(panel.shown() > 60);
         assert_eq!(panel.settle(), 30);
         assert!(!panel.state.clear_adjustment());
+    }
+
+    #[test]
+    fn a_new_outside_auto_choice_wins_even_between_dispatch_and_apply() {
+        let brightness = Brightness { shared: Arc::default() };
+        let seen = brightness.outside_auto_choices();
+        brightness.set_auto(false);
+        assert!(!brightness.choose_auto(true, seen));
+        assert!(!brightness.settings().auto);
+        assert!(brightness.choose_auto(true, brightness.outside_auto_choices()));
+        assert!(brightness.settings().auto);
     }
 
     #[test]

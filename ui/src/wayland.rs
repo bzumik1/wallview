@@ -13,7 +13,7 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 
 use crate::fade;
 use crate::gesture;
-use crate::sheetmath;
+use crate::sheetmath::{self, joined, Rows};
 use crate::touch::Contact;
 
 pub const WIDTH: i32 = 480;
@@ -23,6 +23,7 @@ const BUFFER_BYTES: usize = (STRIDE * HEIGHT) as usize;
 const BUFFERS: usize = 2;
 const SOLID_BYTES: usize = 4;
 const SHEET_ROWS: i32 = HEIGHT + 1;
+pub const SHEET_PAINTED: Rows = (0, HEIGHT as u32);
 const SHEET_BYTES: usize = (STRIDE * SHEET_ROWS) as usize;
 const SHEET_FRAME_TIMEOUT_NS: u64 = 100_000_000;
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -110,6 +111,40 @@ struct Layers {
     sheet: Layer,
 }
 
+#[derive(Default)]
+struct SheetBuffers {
+    current: Option<usize>,
+    attach: Option<usize>,
+    stale: [Option<Rows>; BUFFERS],
+    unflushed: Option<Rows>,
+}
+
+impl SheetBuffers {
+    fn ready(&self) -> bool {
+        self.current.is_some() || self.attach.is_some()
+    }
+
+    fn prepare(&mut self, dirty: Option<Rows>, busy: [bool; BUFFERS]) -> Option<(usize, Rows)> {
+        self.unflushed = if self.ready() { joined(self.unflushed, dirty) } else { Some(SHEET_PAINTED) };
+        let changed = self.unflushed?;
+        let free = |index: usize| !busy[index] && Some(index) != self.current;
+        let index = self.attach.filter(|index| free(*index)).or_else(|| (0..BUFFERS).find(|&index| free(index)))?;
+        for stale in &mut self.stale {
+            *stale = joined(*stale, Some(changed));
+        }
+        self.unflushed = None;
+        self.attach = Some(index);
+        Some((index, self.stale[index].take().unwrap_or(SHEET_PAINTED)))
+    }
+
+    fn commit(&mut self) -> Option<(usize, Rows)> {
+        let index = self.attach.take()?;
+        let damage = self.current.and_then(|shown| self.stale[shown]).unwrap_or(SHEET_PAINTED);
+        self.current = Some(index);
+        Some((index, damage))
+    }
+}
+
 struct Drawer {
     subcompositor: wl_subcompositor::WlSubcompositor,
     buffers: Vec<wl_buffer::WlBuffer>,
@@ -119,9 +154,7 @@ struct Drawer {
     clear: wl_buffer::WlBuffer,
     _clear_memory: Memory,
     layers: Option<Layers>,
-    current: Option<usize>,
-    attach: Option<usize>,
-    version: Option<u64>,
+    sheet: SheetBuffers,
     scrim_level: Option<usize>,
     serial: u64,
     committed: Option<(gesture::Frame, bool)>,
@@ -176,9 +209,7 @@ fn build_drawer(
         clear,
         _clear_memory: clear_memory,
         layers: None,
-        current: None,
-        attach: None,
-        version: None,
+        sheet: SheetBuffers::default(),
         scrim_level: None,
         serial: 0,
         committed: None,
@@ -576,9 +607,7 @@ impl Presenter {
         if let Some(layers) = self.drawer.as_mut().and_then(|drawer| {
             drawer.committed = None;
             drawer.pending = None;
-            drawer.current = None;
-            drawer.attach = None;
-            drawer.version = None;
+            drawer.sheet = SheetBuffers::default();
             drawer.scrim_level = None;
             drawer.layers.take()
         }) {
@@ -600,20 +629,11 @@ impl Presenter {
         self.drawer.is_some()
     }
 
-    pub fn sheet_paint(&mut self, version: u64, fill: impl FnOnce(&mut [u8])) -> bool {
-        let Some(drawer) = self.drawer.as_mut() else {
-            return false;
-        };
-        if drawer.version == Some(version) {
-            return true;
+    pub fn sheet_paint(&mut self, dirty: Option<Rows>, fill: impl FnOnce(&mut [u8], Rows)) {
+        let Some(drawer) = self.drawer.as_mut() else { return };
+        if let Some((index, rows)) = drawer.sheet.prepare(dirty, self.state.sheet_busy) {
+            fill(drawer.memory.sheet(index), rows);
         }
-        let Some(index) = (0..BUFFERS).find(|&index| !self.state.sheet_busy[index] && Some(index) != drawer.current) else {
-            return false;
-        };
-        fill(drawer.memory.sheet(index));
-        drawer.attach = Some(index);
-        drawer.version = Some(version);
-        true
     }
 
     pub fn sheet_waiting(&self) -> bool {
@@ -630,21 +650,32 @@ impl Presenter {
         Some(serial)
     }
 
-    pub fn sheet_present(&mut self, frame: gesture::Frame) -> Result<bool, String> {
+    fn sheet_presentable(&self) -> bool {
         let Some(window) = &self.window else {
-            return Ok(false);
+            return false;
         };
-        let covering = !window.strip;
-        if covering && self.last.is_none() {
+        if !window.strip && self.last.is_none() {
+            return false;
+        }
+        self.drawer.as_ref().is_some_and(|drawer| drawer.layers.is_some() && drawer.pending.is_none())
+    }
+
+    pub fn sheet_unpresented(&self) -> bool {
+        self.sheet_presentable() && self.drawer.as_ref().is_some_and(|drawer| drawer.sheet.attach.is_some())
+    }
+
+    pub fn sheet_present(&mut self, frame: gesture::Frame) -> Result<bool, String> {
+        if !self.sheet_presentable() {
             return Ok(false);
         }
+        let covering = self.window.as_ref().is_some_and(|window| !window.strip);
         let Some(drawer) = &self.drawer else {
             return Ok(false);
         };
-        if drawer.layers.is_none() || drawer.version.is_none() || drawer.pending.is_some() {
+        if frame.edge > 0 && (!drawer.sheet.ready() || drawer.sheet.unflushed.is_some()) {
             return Ok(false);
         }
-        if drawer.attach.is_none() && drawer.committed == Some((frame, covering)) {
+        if (frame.edge == 0 || drawer.sheet.attach.is_none()) && drawer.committed == Some((frame, covering)) {
             return Ok(false);
         }
         self.commit_layers(frame).map(|()| true)
@@ -660,7 +691,7 @@ impl Presenter {
             return Ok(false);
         };
         drawer.pending = None;
-        if drawer.layers.is_none() || drawer.version.is_none() || drawer.committed.is_none_or(|(frame, _)| frame == closed) {
+        if drawer.layers.is_none() || drawer.committed.is_none_or(|(frame, _)| frame == closed) {
             return Ok(false);
         }
         if covering && self.last.is_none() {
@@ -686,11 +717,10 @@ impl Presenter {
             self.window = Some(window);
             return Ok(());
         };
-        if let Some(index) = drawer.attach.take() {
+        if let Some((index, (top, bottom))) = (frame.edge > 0).then(|| drawer.sheet.commit()).flatten() {
             layers.sheet.surface.attach(Some(&drawer.buffers[index]), 0, 0);
-            layers.sheet.surface.damage_buffer(0, 0, WIDTH, SHEET_ROWS);
+            layers.sheet.surface.damage_buffer(0, top as i32, WIDTH, (bottom - top) as i32);
             self.state.sheet_busy[index] = true;
-            drawer.current = Some(index);
         }
         let crop = geometry.crop;
         layers.sheet.viewport.set_source(0.0, f64::from(crop.source_y), f64::from(WIDTH), f64::from(crop.height));
@@ -724,7 +754,7 @@ impl Presenter {
             window.surface.set_input_region(Some(&input));
             input.destroy();
         }
-        let shows = drawer.current.is_some();
+        let shows = frame.edge > 0 && drawer.sheet.current.is_some();
         if shows {
             drawer.serial += 1;
             layers.sheet.surface.frame(&self.handle, SheetSerial(drawer.serial));
@@ -980,5 +1010,37 @@ impl Dispatch<wp_presentation::WpPresentation, ()> for State {
         if let wp_presentation::Event::ClockId { clk_id } = event {
             state.clock = Some(clk_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_sheet_buffers_busy_preserves_each_change_until_release() {
+        let mut sheet = SheetBuffers::default();
+        assert_eq!(sheet.prepare(None, [false, false]), Some((0, SHEET_PAINTED)));
+        assert_eq!(sheet.commit(), Some((0, SHEET_PAINTED)));
+        assert_eq!(sheet.prepare(Some((78, 168)), [true, false]), Some((1, SHEET_PAINTED)));
+        assert_eq!(sheet.commit(), Some((1, (78, 168))));
+        assert_eq!(sheet.prepare(Some((168, 252)), [true, true]), None);
+        assert_eq!(sheet.prepare(Some((252, 336)), [true, true]), None);
+        assert_eq!(sheet.commit(), None);
+        assert_eq!(sheet.prepare(None, [true, false]), None);
+        assert_eq!(sheet.prepare(None, [false, true]), Some((0, (78, 336))));
+        assert_eq!(sheet.commit(), Some((0, (168, 336))));
+        assert_eq!(sheet.prepare(None, [false, false]), None);
+    }
+
+    #[test]
+    fn a_language_change_while_waiting_replaces_the_whole_pending_sheet() {
+        let mut sheet = SheetBuffers::default();
+        sheet.prepare(None, [false, false]);
+        sheet.commit();
+        sheet.prepare(Some((78, 168)), [true, false]);
+        assert_eq!(sheet.prepare(Some(SHEET_PAINTED), [true, false]), Some((1, SHEET_PAINTED)));
+        assert_eq!(sheet.commit(), Some((1, SHEET_PAINTED)));
+        assert_eq!(sheet.commit(), None);
     }
 }

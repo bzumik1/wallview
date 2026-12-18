@@ -100,10 +100,15 @@ fn flag(value: &Value, pointer: &str) -> bool {
 
 impl Facts {
     pub fn parse(line: &str) -> Option<Facts> {
+        Self::state(line).map(Self::from_state)
+    }
+
+    pub fn state(line: &str) -> Option<Value> {
         let value: Value = serde_json::from_str(line).ok()?;
-        if value.get("type").and_then(Value::as_str) != Some("state") {
-            return None;
-        }
+        (value.get("type").and_then(Value::as_str) == Some("state")).then_some(value)
+    }
+
+    pub fn from_state(value: Value) -> Facts {
         let in_range = value
             .pointer("/wifi/in_range")
             .and_then(Value::as_array)
@@ -117,7 +122,7 @@ impl Facts {
                     .collect()
             })
             .unwrap_or_default();
-        Some(Facts {
+        Facts {
             name: shown(&value, "/panel/name", MAX_SHOWN).unwrap_or_default(),
             version: shown(&value, "/panel/version", MAX_SHOWN).unwrap_or_default(),
             language: keyword(&value, "/panel/language"),
@@ -145,7 +150,7 @@ impl Facts {
             browser_failing: flag(&value, "/browser/failing"),
             browser_stalled: flag(&value, "/browser/stalled"),
             browser_certificate: flag(&value, "/browser/certificate"),
-        })
+        }
     }
 
     pub fn language(&self, chosen: Language) -> Language {

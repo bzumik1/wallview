@@ -14,6 +14,7 @@ use crate::fade::{Hide, Show};
 use crate::indicator::{Contents, Indicator};
 use crate::motion::Source;
 use crate::plan::{self, Surface};
+use crate::reported::Reported;
 use crate::screen::{self, Screen, Sleep};
 use crate::screens::{Kind, LocalTime, View};
 use crate::stage::Stage;
@@ -25,6 +26,7 @@ use crate::voice_render::BUFFER_BYTES;
 use crate::wayland::{self, copy_pixmap, missing_for_control_centre, Event, Presenter};
 
 const MAX_LINE: usize = 64 * 1024;
+const CONTROL_CENTRE: &str = "control-centre";
 const RECONNECT_FIRST: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_secs(1);
@@ -56,7 +58,7 @@ struct Agent {
     stream: Option<UnixStream>,
     buffer: Vec<u8>,
     outgoing: Vec<u8>,
-    reported: Option<Screen>,
+    reported: Option<&'static str>,
     stated: bool,
     stalled_since: Option<Instant>,
     next_attempt: Instant,
@@ -67,6 +69,15 @@ struct Agent {
 
 pub fn levels_message(on: bool) -> String {
     serde_json::json!({"type": "voice_levels", "on": on}).to_string()
+}
+
+fn send_settings(centre: &mut Centre, agent: &mut Agent) {
+    let messages = centre.take_messages();
+    if agent.accepts_settings() {
+        for message in messages {
+            agent.send(&message.json(), Instant::now());
+        }
+    }
 }
 
 fn picture_of(wanted: Option<&Drawn>, mut render: impl FnMut(Kind, &Overlay) -> tiny_skia::Pixmap) -> Option<Vec<u8>> {
@@ -80,8 +91,8 @@ fn picture_of(wanted: Option<&Drawn>, mut render: impl FnMut(Kind, &Overlay) -> 
     }
 }
 
-pub fn screen_message(screen: Screen) -> String {
-    serde_json::json!({"type": "screen", "name": screen.name()}).to_string()
+pub fn screen_message(name: &str) -> String {
+    serde_json::json!({"type": "screen", "name": name}).to_string()
 }
 
 pub fn stop_message(run: u64) -> String {
@@ -109,11 +120,15 @@ impl Agent {
         }
     }
 
-    fn report(&mut self, screen: Screen, now: Instant) {
-        if self.stream.is_some() && self.stated && self.reported != Some(screen) {
-            self.reported = Some(screen);
-            self.send(&screen_message(screen), now);
+    fn report(&mut self, name: &'static str, now: Instant) {
+        if self.stream.is_some() && self.stated && self.reported != Some(name) {
+            self.reported = Some(name);
+            self.send(&screen_message(name), now);
         }
+    }
+
+    fn accepts_settings(&self) -> bool {
+        self.stream.is_some() && self.stated && self.reported == Some(CONTROL_CENTRE)
     }
 
     fn send(&mut self, line: &str, now: Instant) -> bool {
@@ -559,6 +574,7 @@ pub fn run(options: Options) -> Result<(), String> {
             voice.reset();
             indicator.reset();
             levels_sent = false;
+            centre.disconnected();
         }
         if agent.stream.is_some() && facts.is_some() {
             heard = now;
@@ -576,10 +592,9 @@ pub fn run(options: Options) -> Result<(), String> {
             shown = None;
         }
         let screen = chosen_screen(facts.as_ref().map(|_| screen::service_screen(&situation)), silent);
-        agent.report(screen, now);
         let time = current.zone.as_deref().filter(|_| current.time_synchronized).and_then(crate::local_time);
         let minute = time.as_ref().map(|time| (time.day, time.hour, time.minute));
-        let offered = control_centre && !silent && current.api_key;
+        let offered = control_centre && !silent && current.api_key && centre.has_state();
         let plan = plan::plan(screen, &situation, time, current.dark_room, current.clock_style, offered);
         let centre_active = plan.control_centre && hiding.is_none() && stage.is_none();
         if !centre_active {
@@ -588,6 +603,8 @@ pub fn run(options: Options) -> Result<(), String> {
             }
             presenter.sheet_close_now()?;
         }
+        send_settings(&mut centre, &mut agent);
+        agent.report(if centre_active && centre.frame().edge >= 1 { CONTROL_CENTRE } else { screen.name() }, now);
         let wanted = match plan.surface {
             Surface::Frame(kind) => Some(drawn(kind, &current, minute, &overlay)),
             Surface::Black => Some(Drawn::Black),
@@ -939,6 +956,9 @@ pub fn run(options: Options) -> Result<(), String> {
             if let Some(wait) = centre.wait(presenter.sheet_waiting()) {
                 timeout = timeout.min(wait);
             }
+            if centre.frame().edge > 0 && presenter.sheet_unpresented() {
+                timeout = Duration::ZERO;
+            }
         }
         let after_render = monotonic_ms();
         if let Some(change) = voice.next_change(after_render) {
@@ -1014,7 +1034,11 @@ pub fn run(options: Options) -> Result<(), String> {
             }
         }
         if centre_active {
-            centre.step(wayland::now_ns() as f64 / 1e6);
+            centre.step(wayland::now_ns());
+            send_settings(&mut centre, &mut agent);
+            if plan.control_centre {
+                centre.paint(&mut presenter, &fonts, language);
+            }
             if let Some(serial) = presenter.sheet_expire(wayland::now_ns()) {
                 centre.timed_out(serial);
             }
@@ -1033,7 +1057,12 @@ pub fn run(options: Options) -> Result<(), String> {
         }
         if agent_ready {
             for line in agent.read(Instant::now()) {
-                if let Some(new) = Facts::parse(&line) {
+                if let Some(state) = Facts::state(&line) {
+                    let reported = if control_centre { Reported::from_state(&state) } else { None };
+                    let new = Facts::from_state(state);
+                    if control_centre {
+                        centre.state(if new.api_key { reported } else { None });
+                    }
                     facts = Some(new);
                     agent.stated = true;
                     heard = Instant::now();
@@ -1151,17 +1180,17 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let start = Instant::now();
         let mut agent = Agent::new(path.clone(), start);
-        agent.report(Screen::Boot, start);
+        agent.report(Screen::Boot.name(), start);
         assert!(!agent.send(&wake_message(), start));
         agent.connect(start);
         let (mut server, _) = listener.accept().unwrap();
-        agent.report(Screen::Boot, start);
+        agent.report(Screen::Boot.name(), start);
         agent.stated = true;
-        agent.report(Screen::Dashboard, start);
-        agent.report(Screen::Dashboard, start);
-        agent.report(Screen::Screensaver, start);
+        agent.report(Screen::Dashboard.name(), start);
+        agent.report(Screen::Dashboard.name(), start);
+        agent.report(Screen::Screensaver.name(), start);
         assert!(agent.send(&wake_message(), start));
-        agent.report(Screen::DisplayOff, start);
+        agent.report(Screen::DisplayOff.name(), start);
         assert_eq!(
             received(&mut server),
             vec![
@@ -1177,10 +1206,10 @@ mod tests {
         assert!(agent.stream.is_none());
         agent.connect(start + RECONNECT_FIRST);
         let (mut server, _) = listener.accept().unwrap();
-        agent.report(Screen::DisplayOff, start + RECONNECT_FIRST);
+        agent.report(Screen::DisplayOff.name(), start + RECONNECT_FIRST);
         assert!(received(&mut server).is_empty());
         agent.stated = true;
-        agent.report(Screen::DisplayOff, start + RECONNECT_FIRST);
+        agent.report(Screen::DisplayOff.name(), start + RECONNECT_FIRST);
         assert_eq!(received(&mut server), vec![r#"{"name":"display-off","type":"screen"}"#]);
         fs::remove_dir_all(&directory).unwrap();
     }

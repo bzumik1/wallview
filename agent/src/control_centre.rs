@@ -189,6 +189,7 @@ pub struct ControlCentre {
     volume_drag: Option<(u64, Instant)>,
     brightness_drag: Option<u64>,
     outside_voice_choices: u64,
+    outside_auto_choices: u64,
 }
 
 impl ControlCentre {
@@ -240,6 +241,15 @@ impl ControlCentre {
             acts.push(Act::EndBrightnessDrag);
         }
         acts
+    }
+
+    fn outside_auto_choices(&mut self, choices: u64) {
+        if choices != self.outside_auto_choices {
+            self.outside_auto_choices = choices;
+            if let Some(slot) = self.slots.get_mut(&Control::AutoBrightness) {
+                slot.queue.clear();
+            }
+        }
     }
 
     pub fn outside_voice_choices(&mut self, choices: u64) {
@@ -404,11 +414,11 @@ fn choose_voice(voice: &Voice, setting: Setting) -> Option<Act> {
     }
 }
 
-fn act(device: &Device, slow: &Sender<Act>, act: Act, seen: u64) {
+fn act(device: &Device, slow: &Sender<Act>, act: Act, seen: u64, auto_seen: u64) {
     let later = match act {
         Act::Apply(Command { setting: Setting::Brightness(_), .. }) if !device.display_awake() => None,
         Act::Apply(Command { setting: setting @ (Setting::MicrophoneMute(_) | Setting::VoiceMode(_) | Setting::RememberedWakeWordMode), .. }) => act_on_voice(&device.voice, setting, seen),
-        Act::Apply(Command { setting: Setting::AutoBrightness(auto), .. }) => device.brightness_control.choose_auto(auto).then_some(Act::StoreBrightness),
+        Act::Apply(Command { setting: Setting::AutoBrightness(auto), .. }) => device.brightness_control.choose_auto(auto, auto_seen).then_some(Act::StoreBrightness),
         Act::Apply(command @ Command { setting: Setting::Brightness(_) | Setting::Display(_), .. }) => {
             settings::apply(device, command.setting, command.phase);
             None
@@ -485,6 +495,8 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
         let now = Instant::now();
         let seen = device.voice.outside_choices();
         centre.outside_voice_choices(seen);
+        let auto_seen = device.brightness_control.outside_auto_choices();
+        centre.outside_auto_choices(auto_seen);
         let acts = match event {
             None => Vec::new(),
             Some(Event::Left(client)) => {
@@ -519,7 +531,7 @@ pub fn run(device: Device, keys: KeyStore, events: Receiver<Event>) {
             throttle.log(reason, now);
         }
         for planned in acts.into_iter().chain(due) {
-            act(&device, &slow, planned, seen);
+            act(&device, &slow, planned, seen, auto_seen);
         }
     }
 }
@@ -924,6 +936,27 @@ mod tests {
         assert_eq!(centre.due(at(1000), || OPEN).0, [Act::Apply(mute(false))]);
         assert_eq!(centre.due(at(1500), || OPEN).0, [Act::Apply(mode(Mode::Button))]);
         assert_eq!(centre.deadline(), None);
+    }
+
+    #[test]
+    fn a_newer_outside_auto_choice_cancels_the_queue_before_or_after_close() {
+        let now = Instant::now();
+        let on = command(Setting::AutoBrightness(true), Phase::Set);
+        let off = command(Setting::AutoBrightness(false), Phase::Set);
+        for close in [None, Some("dashboard"), Some("offline")] {
+            let mut centre = opened(now);
+            centre.outside_auto_choices(4);
+            assert_eq!(applied(centre.set(1, on, OPEN, now)), [Act::Apply(on)]);
+            assert!(applied(centre.set(1, off, OPEN, now)).is_empty());
+            centre.outside_auto_choices(4);
+            assert!(centre.deadline().is_some());
+            if let Some(screen) = close {
+                centre.screen(1, screen, now);
+            }
+            centre.outside_auto_choices(5);
+            assert_eq!(centre.deadline(), None);
+            assert_eq!(centre.due(now + Duration::from_secs(1), || OPEN), (vec![], vec![]));
+        }
     }
 
     #[test]

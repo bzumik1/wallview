@@ -3,6 +3,8 @@ mod analog;
 mod centre;
 mod clock;
 mod control;
+#[cfg(any(target_os = "linux", test))]
+mod control_model;
 mod control_view;
 mod facts;
 #[cfg(any(target_os = "linux", test))]
@@ -14,6 +16,7 @@ mod indicator;
 mod motion;
 mod paint;
 mod plan;
+mod reported;
 mod screen;
 mod screens;
 mod sequence;
@@ -23,6 +26,7 @@ mod service;
 mod sheet;
 #[cfg(any(target_os = "linux", test))]
 mod sheetmath;
+mod slider;
 #[cfg(target_os = "linux")]
 mod spike;
 mod stage;
@@ -440,7 +444,15 @@ fn render_all(fonts: &Path, output: &Path) -> Result<(), String> {
             }
         }
         save(&black(), &directory.join("display-off.png"))?;
-        for (name, controls) in control_view::fixtures() {
+        let all = control_view::fixtures();
+        for (name, controls) in &all {
+            for (other_name, other) in &all {
+                if let Err(problem) = control_view::repaint_matches(&fonts, language.strings(), other, controls) {
+                    problems.push(format!("{}/{other_name} to {name}: {problem}", language.code()));
+                }
+            }
+        }
+        for (name, controls) in all {
             let sheet = control_view::draw(&fonts, language.strings(), &controls);
             save(&sheet.pixmap, &directory.join(format!("{name}.png")))?;
             let at = |text: String, kind: &str| format!("{}/{name}: {kind}: {text}", language.code());
