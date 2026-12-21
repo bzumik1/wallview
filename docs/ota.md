@@ -151,7 +151,7 @@ The slot initramfs `init` (not the frozen loader) decides between the legacy lay
 
 **Legacy path** (no `rauc.slot=`: the legacy primary in `cache`, today's golden, and installs of `main` into the legacy layout until the migration): everything stays as it is today, including the BusyBox `watchdog -T 30 -t 5` daemon started right after devtmpfs and the rescue path's counter reset. The guard is not started there; the legacy layout keeps the daemon until the migration replaces it. Both armings of a reboot (`arm_watchdog` in `wallview-boot`, and the supervisor's deadman) kill either feeder, so they work on both paths (the coordination list in "Guard").
 
-Before `main` with this change is installed into the legacy primary, its boot image is started once with `kexec-panel.sh` on the legacy path (step 1 of the update procedure in the [bring-up guide](bring-up-guide.md#autoboot-slots-and-fallbacks)).
+The migration plan called for a [one-off RAM boot](bring-up-guide.md#steps-27-are-history) with `tools/kexec-panel.sh` on the running legacy system before installing the new image into primary.
 
 **A/B path** (`rauc.slot=A` or `rauc.slot=B`):
 1. **Guard:** right after devtmpfs, and only when the device tree model is the panel's, `init` starts `/bin/wallview-guard` in the background. If the binary is missing, the start counts as failed (below); the BusyBox daemon is not a fallback here, because no mode file would ever appear.
@@ -728,11 +728,13 @@ The panel hangs on the wall on 230 V: there is no USB and no BOOT button, so Loa
 - In M4 and M5 mark-good is manual. A flag in the state record, set before M4 and cleared in M6, only with the state tool over SSH, makes the health service only report; installs started from the update entity honour it as well. Mark-good is then run over SSH within the 10 minutes; an early Home Assistant connection does not mark good, "Last update" stays verifying, with "Last update detail" "<version> runs on trial until it is marked good"; the health result is read in the kernel log (`wallview-health: trial:`). A slot without working SSH therefore never becomes good; its trial fails by itself and ends in today's golden.
 - No automatic-install blueprint runs on the development panel before M6.
 
-#### Breaker procedure
+### Breaker procedure
 
 Switch the panel on, wait, switch it off; twice. The third start is golden (an earlier one if the counter was not 0), from any state in which golden is loadable: the loader increments the counter on every start, and no slot resets it before 60 s of uptime. It is the way out of a slot that boots but cannot be reached. The wait is 30 s, measured in M1 on 2026-12-04 on the legacy system: off for at least 10 s, on, off at 30 s, off for at least 10 s, on, and the counter read 2. The slot's kernel started about 17–19 s after power-on (SSH answered after 26–31 s), so the loader has written the counter well before 30 s, and at 30 s the slot's kernel has about 13 s of uptime, far below the 60 s reset. The first image on the screen was not timed: the power was cut by the smart plug and nobody watched the screen.
 
-Preconditions: #36 is fixed (`S05wallview-data` runs `mke2fs` whenever `/data` fails to mount, which would wipe the credentials and the RAUC status and cause a false rollback); `backup` still has the SHA-256 it had when `install-panel.sh` last booted it.
+### Historical migration steps
+
+The migration depended on the fix for #36 and a `backup` partition matching the SHA-256 recorded when `install-panel.sh` last booted it. A mount failure used to trigger formatting of `/data`, losing credentials and RAUC status and risking a false rollback. See [`S05wallview-data`](../buildroot/board/wallview/rootfs-overlay/etc/init.d/S05wallview-data) for the current repair and reset checks.
 
 - **M0** (read only): save `recovery`, `backup`, `cache`, `misc`, `stback`, `system`, `vendor` and `metadata` to the Mac with SHA-256. Which unit the full backup in [phase 0 findings](phase0-findings.md) came from is unclear, so this is the backup that matters.
 - **M1**: copy the Wi-Fi configuration and Jakub's key to `/data/wallview` as a persistent key, reboot normally, and prove that Wi-Fi and SSH come from `/data`. Way back: delete the files. Then measure the breaker procedure's timing on the legacy system: one cycle of power on, wait, off, on, and read the counter over SSH before the 60 s reset; it must be 2. The procedure then uses the measured wait with a margin.

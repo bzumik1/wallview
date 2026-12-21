@@ -49,6 +49,9 @@ Sources (in `~/src` inside the VM):
 
 ## Test image through the vendor U-Boot
 
+> [!WARNING]
+> **Do not write this image to a stock panel.** The old single-boot experiment predates the two-stage loader. Writing `recovery` and starting the loader also changes `misc`. The code suggests a reboot before Wi-Fi or SSH starts without a prepared slot. This has not been tried on a stock unit ([#251](https://github.com/bzumik1/wallview/issues/251)). See [read-only backup and boot history](bring-up-guide.md).
+
 `tools/build-recovery.sh` (run inside the VM) builds:
 
 1. the kernel `Image` and `kernel/dts/px30-itead-nspanel-pro.dts`,
@@ -59,9 +62,43 @@ Kernel patches in `kernel/patches/` are applied to the kernel tree by the build 
 
 Kernel configuration: `defconfig` plus the fragment `kernel/config/wallview.config`, merged by the build script. Notable: `RESET_GPIO=y` (needed by `mmc-pwrseq-simple` for the Wi-Fi reset), `RTW88_8723DS=y`, `CFG80211`/`MAC80211` built in, so no modules are needed in the initramfs. `ROCKCHIP_SARADC=y` lets Linux read the BOOT key (SARADC channel 2, `/sys/bus/iio/devices/*/in_voltage2_raw`) for the open boot chain work (#133); `KEYBOARD_ADC` is off, so `adc-keys` has no driver and the key sends no input events. `IPV6=y` with `IPV6_ROUTER_PREF`, `IPV6_ROUTE_INFO` and `IPV6_MROUTE` for the Thread border router (`defconfig` has IPv6 as a module, and the rootfs carries no modules); IPv6 stays disabled at boot by `/etc/sysctl.d/wallview-ipv6.conf` until Radio mode Thread runs ([radio modes](radio-modes.md#thread-border-router)).
 
-How to boot and iterate on the panel is described in the [bring-up guide](bring-up-guide.md). In short: write `recovery` once, boot it with BOOT + phone charger, then use `tools/kexec-panel.sh <panel-ip>` for every new build.
-
 **Never** boot a mainline DTB through the vendor U-Boot's own DTB selection (BCB `boot-recovery` in `misc`); the vendor U-Boot hangs on it. See the [incident report](incident-2026-11-11-recovery-boot.md).
+
+## Local build inputs
+
+[`tools/build-recovery.sh`](../tools/build-recovery.sh) reads these inputs from the checkout. Keep `local/` and the resulting image private. The derived Wi-Fi key in the image is enough to join the network.
+
+| Input | Use |
+|---|---|
+| `local/wifi/ssid` | Wi-Fi network name |
+| `local/wifi/psk` | Passphrase used to derive the network key |
+| `local/ssh/authorized_keys` | Public keys for root SSH access. The script requires this file and both Wi-Fi files when `local/wifi/` exists. |
+| `local/firmware/` | Everything here is copied into the initramfs, including subdirectories. Keep unrelated files out. |
+| `WALLVIEW_EXTRA_CMDLINE` | Optional environment variable appended to the kernel command line. Never put secrets here. |
+
+### Optional Bluetooth firmware from your own backup
+
+WallView OS can [load the pair from the panel's vendor partition](wallview-os.md#bluetooth-firmware). To include it in a private local boot image, use only a verified [backup of that panel](bring-up-guide.md#step-1-full-backup) with the [surveyed partition table](phase0-findings.md#partition-table-gpt). This extraction reads an image file on the build host and needs `debugfs` from e2fsprogs.
+
+Start in a new private directory with the backup and its checksum. Set `REPO` to the absolute path of your checkout. Stop on any error or unexpected size. Use a fresh destination so an old file cannot mask a failed extraction.
+
+```sh
+shasum -a 256 -c nspanel-emmc-full.img.sha256 &&
+  dd if=nspanel-emmc-full.img of=vendor.img bs=512 skip=4538368 count=786432 &&
+  test "$(wc -c < vendor.img)" -eq 402653184 &&
+  debugfs -R 'dump /etc/firmware/rtl8723ds_fw rtl8723ds_fw.bin' vendor.img &&
+  debugfs -R 'dump /etc/firmware/rtl8723ds_config rtl8723ds_config.bin' vendor.img &&
+  wc -c rtl8723ds_fw.bin rtl8723ds_config.bin
+```
+
+Check both files against the [known sizes and SHA-256 values](wallview-os.md#bluetooth-firmware) with `shasum -a 256 rtl8723ds_fw.bin rtl8723ds_config.bin`. Only on a match, copy them into the checkout. Stop if the target directory already exists.
+
+```sh
+dest="${REPO:?set REPO first}/local/firmware/rtl_bt"
+mkdir -p "$REPO/local/firmware" &&
+  mkdir "$dest" &&
+  cp rtl8723ds_fw.bin rtl8723ds_config.bin "$dest/"
+```
 
 ## MaskROM loader
 
