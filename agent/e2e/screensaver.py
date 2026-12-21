@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 import os
 import struct
@@ -7,6 +6,8 @@ import sys
 import time
 
 from aioesphomeapi import APIClient, EntityCategory, NumberMode
+
+from pairing import provision, refused_during_setup
 
 SOCKET = "/run/wallview/ui.sock"
 BACKLIGHT = "/sys/class/backlight/backlight"
@@ -24,7 +25,6 @@ LIGHT = 173
 FAR = 100
 NEAR = 2000
 DELAY = 30
-ZERO = base64.b64encode(bytes(32)).decode()
 STUBS = os.environ["STUBS"]
 AGENT_LOG = os.environ["AGENT_LOG"]
 EV_SYN = 0
@@ -247,30 +247,6 @@ def the_entities(home_assistant):
     configuration = [entities[name].entity_category for name in ["screensaver", "screensaver_delay", "wake_on_presence"]]
     check("the three settings are configuration entities", configuration == [EntityCategory.CONFIG] * 3, configuration)
     check("Screen is a diagnostic entity", entities["screen"].entity_category == EntityCategory.DIAGNOSTIC, entities["screen"])
-
-
-async def without_a_key():
-    api, home_assistant = await session(ZERO)
-    the_entities(home_assistant)
-    await home_assistant.until("the defaults are Clock after 120 s with Wake on presence", lambda: (home_assistant.value("screensaver"), home_assistant.value("screensaver_delay"), home_assistant.value("wake_on_presence")) == ("Clock", 120, True))
-    await home_assistant.until("Screen is unknown without a UI", lambda: home_assistant.missing("screen"))
-    home_assistant.api.select_command(home_assistant.keys["screensaver"], "Black")
-    home_assistant.api.number_command(home_assistant.keys["screensaver_delay"], 45)
-    home_assistant.api.switch_command(home_assistant.keys["wake_on_presence"], False)
-    await never("without an API key the settings are refused", lambda: home_assistant.value("screensaver") != "Clock" or home_assistant.value("screensaver_delay") != 120 or home_assistant.value("wake_on_presence") is not True, 1.5, home_assistant.describe)
-    check("and nothing is stored", read(SETTINGS) is None, read(SETTINGS))
-    return await provision(api)
-
-
-async def provision(api):
-    key = base64.b64encode(os.urandom(32))
-    await api.noise_encryption_set_key(key)
-    try:
-        await api.disconnect()
-    except Exception:
-        pass
-    write(f"{STUBS}/key", key.decode())
-    return key.decode()
 
 
 async def settings_and_no_ui(home_assistant, touchscreen):
@@ -518,9 +494,16 @@ async def clock_before_a_restart(panel):
 
 
 async def clock():
-    key = await without_a_key()
-    await asyncio.sleep(1)
+    check("a screensaver choice ends setup", await refused_during_setup(lambda api: api.select_command(58, "Black")))
+    check("a delay change ends setup", await refused_during_setup(lambda api: api.number_command(59, 45)))
+    check("a wake setting ends setup", await refused_during_setup(lambda api: api.switch_command(60, False)))
+    check("nothing is stored", read(SETTINGS) is None, read(SETTINGS))
+    key = await provision()
+    write(f"{STUBS}/key", key)
     api, home_assistant = await session(key)
+    the_entities(home_assistant)
+    await home_assistant.until("the defaults are Clock after 120 s with Wake on presence", lambda: (home_assistant.value("screensaver"), home_assistant.value("screensaver_delay"), home_assistant.value("wake_on_presence")) == ("Clock", 120, True))
+    await home_assistant.until("Screen is unknown without a UI", lambda: home_assistant.missing("screen"))
     touchscreen = Touchscreen()
     panel = await settings_and_no_ui(home_assistant, touchscreen)
     await clock_and_home_assistant(home_assistant, panel)
@@ -531,9 +514,8 @@ async def clock():
 
 
 async def wake():
-    api, _ = await session(ZERO)
-    key = await provision(api)
-    await asyncio.sleep(1)
+    key = await provision()
+    write(f"{STUBS}/key", key)
     api, home_assistant = await session(key)
     touchscreen = Touchscreen()
     panel = await awake_at_forty(home_assistant)

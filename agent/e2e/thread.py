@@ -22,6 +22,8 @@ import zlib
 
 from aioesphomeapi import APIClient
 
+from pairing import setup
+
 AGENT = sys.argv[1]
 OTBR = sys.argv[2] if len(sys.argv) > 2 else ""
 RCP = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -46,7 +48,6 @@ SECOND_CLIENT = "192.0.2.2"
 PIDFILE = "/run/wallview/otbr-agent.pid"
 IPV6_CONF = "/proc/sys/net/ipv6/conf"
 STRANGER = "An otbr-agent that WallView did not start is running; stop it first"
-ZERO = base64.b64encode(bytes(32)).decode()
 KEY = base64.b64encode(os.urandom(32)).decode()
 KEY_FILE = "/data/wallview/api.key"
 results = []
@@ -439,7 +440,7 @@ async def second_run(agent, dataset):
 async def third_run(agent, leftover):
     await until("without a stored address the proxy answers nobody", lambda: proxy_refuses("127.0.0.1"), 60, lambda: exchange("127.0.0.1"))
     check("the agent logs why nobody is forwarded", "no Home Assistant address is known yet" in log_text())
-    keyless, _ = await connect(ZERO)
+    keyless = await setup()
     await asyncio.sleep(1)
     check("a keyless session never sets the address", proxy_refuses("127.0.0.1") and not os.path.exists(CLIENT_FILE), (exchange("127.0.0.1"), os.path.exists(CLIENT_FILE)))
     check("the keyless session can provision the key", await keyless.noise_encryption_set_key(KEY.encode()) is True)
@@ -465,7 +466,7 @@ async def third_run(agent, leftover):
     await until("clearing the API key stops the proxy from forwarding anybody", lambda: proxy_refuses("127.0.0.1"), 10, lambda: exchange("127.0.0.1"))
     check("the agent logs that nobody is forwarded after the key was cleared", "answers nobody until Home Assistant connects over the encrypted API again" in log_text())
     await api.disconnect()
-    keyless, _ = await connect(ZERO)
+    keyless = await setup()
     check("the key can be provisioned again after it was cleared", await keyless.noise_encryption_set_key(KEY.encode()) is True)
     await keyless.disconnect()
 

@@ -11,7 +11,9 @@ import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from aioesphomeapi import APIClient, SupportsResponseType, VoiceAssistantEventType as E, VoiceAssistantTimerEventType as T
+from aioesphomeapi import APIClient, SupportsResponseType, UserService, VoiceAssistantEventType as E, VoiceAssistantTimerEventType as T
+
+from pairing import refused_during_setup
 
 STUBS = os.environ["STUBS"]
 MEASURE = os.environ.get("MEASURE") == "1"
@@ -246,11 +248,8 @@ class Backlight:
 
 class Panel:
     def __init__(self):
-        psk = None
-        if os.path.exists(KEY_FILE):
-            with open(KEY_FILE) as file:
-                psk = file.read().strip()
-        self.api = APIClient("127.0.0.1", 6053, None, noise_psk=psk)
+        with open(KEY_FILE) as file:
+            self.api = APIClient("127.0.0.1", 6053, None, noise_psk=file.read().strip())
         self.starts = asyncio.Queue()
         self.chunks = 0
         self.chunk_log = []
@@ -1154,17 +1153,9 @@ async def stop(panel):
     await ui.stop()
 
 
-async def unkeyed(panel):
-    audio = base64.b64encode(tone(FILLER_TONE, 0.5)).decode()
-    calls = {
-        "voice_fillers_use": {"key": FIRST_KEY, "key_2": FIRST_KEY, "wake_word": "", "wake_word_2": ""},
-        "voice_fillers_put": {"key": OTHER_KEY, "index": 0, "count": 1, "text": TEXTS[0], "audio": audio},
-        "voice_fillers_commit": {"key": OTHER_KEY, "count": 1, "language": "en"},
-    }
-    responses = [await panel.call(name, data) for name, data in calls.items()]
-    check("without the panel's API key every action is refused", all(not response.success and "API key" in response.error_message for response in responses))
-    _, record, filler, _ = await panel.run(SLOW)
-    check("and no filler plays", outcome(record) == (None, "no_set") and filler == 0)
+async def unkeyed():
+    for name, key in (("use", 80), ("put", 81), ("commit", 82)):
+        check(f"filler {name} ends plaintext setup", await refused_during_setup(lambda api: api.execute_service(UserService(key=key), {}), None))
 
 
 def sleeps(ui, since):
@@ -1211,11 +1202,14 @@ async def sleep_return(panel):
 
 
 async def main():
+    phase = sys.argv[1]
+    if phase == "unkeyed":
+        await unkeyed()
+        sys.exit(1 if failed else 0)
     panel = Panel()
     await panel.connect()
-    phase = sys.argv[1]
-    ui = await Ui(True, confirm=0.0).start() if phase in ("pushed", "restarted", "unkeyed") else None
-    await {"pushed": pushed, "restarted": restarted, "events": events, "gate": gate, "wake": wake_mode, "stop": stop, "sleep_return": sleep_return, "unkeyed": unkeyed}[phase](panel)
+    ui = await Ui(True, confirm=0.0).start() if phase in ("pushed", "restarted") else None
+    await {"pushed": pushed, "restarted": restarted, "events": events, "gate": gate, "wake": wake_mode, "stop": stop, "sleep_return": sleep_return}[phase](panel)
     if ui:
         await ui.stop()
     await panel.api.disconnect()

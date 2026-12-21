@@ -9,7 +9,9 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from aioesphomeapi import APIClient, MediaPlayerCommand as C, MediaPlayerState as S, VoiceAssistantTimerEventType as T
+from aioesphomeapi import MediaPlayerCommand as C, MediaPlayerState as S, VoiceAssistantTimerEventType as T
+
+from pairing import paired_client
 
 OUT = os.environ["SIM_OUT"]
 failed = []
@@ -119,8 +121,7 @@ async def main():
         secure_server = None
         check(f"untrusted https server starts ({error})", False)
 
-    cli = APIClient("127.0.0.1", 6053, None)
-    await cli.connect(login=True)
+    cli = await paired_client()
     entities, _ = await cli.list_entities_services()
     names = {e.object_id: e for e in entities}
     speaker = names.get("speaker")

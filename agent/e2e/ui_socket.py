@@ -96,11 +96,11 @@ def next_line(reader, kind, condition=lambda line: True, timeout=4.0):
     return None
 
 
-async def voice_facts_and_refusals():
+async def voice_facts_and_refusals(key):
     client, reader, state = first_state()
     client.settimeout(4)
     first = next_line(reader, "voice")
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
+    api = APIClient("127.0.0.1", 6053, None, noise_psk=key.decode())
     await api.connect(login=True)
     entities, _ = await api.list_entities_services()
     keys = {entity.object_id: entity.key for entity in entities}
@@ -195,8 +195,8 @@ def main():
     synced = wait_for(reader, lambda state: state["time"]["synchronized"])
     client.close()
     results.append(("state pushed after the time event", synced is not None))
-    results.extend(asyncio.run(voice_facts_and_refusals()))
     before, keyed, key = asyncio.run(provision_and_watch())
+    results.extend(asyncio.run(voice_facts_and_refusals(key)))
     results.append(("no key before provisioning", before["api_key"] is False))
     results.append(("state pushed when a key is stored", keyed is not None))
     client, reader, _ = first_state()

@@ -7,7 +7,9 @@ import stat
 import sys
 import time
 
-from aioesphomeapi import APIClient, Event, LogLevel, SupportsResponseType, TextSensorState
+from aioesphomeapi import APIClient, Event, LogLevel, SupportsResponseType, TextSensorState, UserService
+
+from pairing import ZERO, refused_during_setup, setup
 
 DATA = "/data/wallview"
 SPOOL = "/run/wallview/events"
@@ -21,7 +23,6 @@ SSID = "CanaryNet-7Q"
 PSK = "canary-psk-9X2b"
 HOST = "canary-host.example"
 CANARIES = [SSID, PSK, HOST, "192.0.2.10"]
-ZERO = base64.b64encode(bytes(32)).decode()
 SECTIONS = {"format", "generated", "versions", "system", "restart", "incidents", "supervisor", "network", "storage", "time", "log", "boots", "crash_records", "misc"}
 QUEUED_DETAIL = f"wpa_supplicant restarted on {SSID} at 192.0.2.10"
 
@@ -307,22 +308,16 @@ async def keyed():
 
 
 async def refused(psk, label):
-    api, services = await connect(psk)
-    home = Home(api, services)
-    home.subscribe()
+    client = await setup(psk)
     lines = []
-    api.subscribe_logs(lines.append, log_level=LogLevel.LOG_LEVEL_WARN)
-    await asyncio.sleep(1.5)
-    append_log(log_line("warn", "eta", f"{label} session"))
-    await asyncio.sleep(2)
-    check(f"live logs are refused {label}", not lines)
-    response = await home.diagnostics()
-    check(f"diagnostics are refused {label}", response is not None and not response.success and response.error_message)
-    check(f"replay_incidents still answers success {label}", await home.replay())
-    await asyncio.sleep(7)
-    check(f"the replay re-sends nothing {label}", not home.bus("true"))
+    client.subscribe_logs(lines.append, log_level=LogLevel.LOG_LEVEL_DEBUG, dump_config=True)
+    await client.device_info_and_list_entities()
+    await asyncio.sleep(0.5)
+    check(f"setup sends no logs {label}", not lines)
+    await client.disconnect()
+    for name, key in (("diagnostics", 41), ("replay", 42)):
+        check(f"{name} ends setup {label}", await refused_during_setup(lambda api: api.execute_service(UserService(key=key), {}), psk))
     check(f"no time from Home Assistant {label}", not os.path.exists(TIME_HA))
-    await api.disconnect()
 
 
 async def unkeyed():

@@ -322,7 +322,7 @@ for i in \$(seq 1 50); do [ -S "$work/bus" ] && break; sleep 0.1; done
 server=\$!
 for i in \$(seq 1 50); do sleep 0.2; nc -z 127.0.0.1 8765 2>/dev/null && break; done
 status=0
-PATH="$work/bin:\$PATH" "$API_PYTHON" "$WALLVIEW/tools/test_ota_e2e.py" run "$work" &
+PYTHONPATH="$WALLVIEW/agent/e2e" PATH="$work/bin:\$PATH" "$API_PYTHON" "$WALLVIEW/tools/test_ota_e2e.py" run "$work" &
 runner=\$!
 wait \$runner || status=\$?
 runner=""

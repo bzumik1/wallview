@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import hashlib
 import json
 import os
@@ -14,7 +13,9 @@ import time
 import tty
 import zlib
 
-from aioesphomeapi import APIClient, EntityCategory
+from aioesphomeapi import EntityCategory
+
+from pairing import paired_client
 
 PINS_ONLY = sys.argv[1:] == ["--pins"]
 if not PINS_ONLY and len(sys.argv) != 4:
@@ -38,7 +39,6 @@ FLASH_FILE = "/data/wallview/radio-flash"
 THREAD_PREVIEW_FILE = "/data/wallview/radio-thread-preview"
 ROUTER_PREVIEW_FILE = "/data/wallview/radio-router-preview"
 FLOW_CONTROL_FILE = "/data/wallview/radio-flow-control"
-ZERO = base64.b64encode(bytes(32)).decode()
 GUARD_LINE = "wallview-guard family=80 swcapa0=00000002 swcapa1=00000000"
 ROUTER_GUARD_LINE = "wallview-guard family=80 swcapa0=00000002 swcapa1=00000001 boots=1"
 STEERING_DELAY = 1.5
@@ -533,8 +533,7 @@ async def bridge_answers():
 
 
 async def run(chip, image):
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
-    await api.connect(login=True)
+    api = await paired_client()
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
     wanted = ["radio_mode", "apply_radio_mode", "radio_firmware", "radio_status", "radio_flash_progress", "radio_last_error", "radio_running_firmware", "zigbee_network", "join_zigbee_network", "leave_zigbee_network"]
@@ -625,8 +624,7 @@ async def run(chip, image):
 
 
 async def fall_back(chip):
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
-    await api.connect(login=True)
+    api = await paired_client()
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
     await home_assistant.until("the probe finds the OpenThread RCP", lambda: RCP_VERSION in (home_assistant.value("radio_running_firmware") or ""), 20)
@@ -691,8 +689,7 @@ async def resume_off_marker(chip, log_start):
     check("the agent leaves the silent radio alone and waits for Apply", "waiting for Apply radio mode" in log_since(log_start))
     check("nothing was uploaded while the radio was silent", chip.uploads == 0, chip.uploads)
     chip.state = "bootloader"
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
-    await api.connect(login=True)
+    api = await paired_client()
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
     api.button_command(home_assistant.keys["apply_radio_mode"])
@@ -707,8 +704,7 @@ async def resume_off_marker(chip, log_start):
 
 
 async def recover(chip, log_start):
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
-    await api.connect(login=True)
+    api = await paired_client()
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
     in_bootloader = lambda: (home_assistant.value("radio_running_firmware") or "").startswith("Gecko Bootloader")
@@ -777,8 +773,7 @@ async def recover(chip, log_start):
 
 
 async def router_mode(chip):
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
-    await api.connect(login=True)
+    api = await paired_client()
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
     ncp_running = lambda: f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or "")
@@ -841,8 +836,7 @@ async def router_mode(chip):
 
 
 async def router_guard(chip):
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
-    await api.connect(login=True)
+    api = await paired_client()
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
     await home_assistant.until("the probe finds the coordinator firmware", lambda: f"EmberZNet {NCP_VERSION}" in (home_assistant.value("radio_running_firmware") or ""), 20)
@@ -886,8 +880,7 @@ def stop_agent(agent):
 
 
 async def unpinned(chip, carries_test_pins, log_start):
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
-    await api.connect(login=True)
+    api = await paired_client()
     entities, _ = await api.list_entities_services()
     home_assistant = HomeAssistant(api, entities)
     label = "an agent with test pins" if carries_test_pins else "an agent without test pins"

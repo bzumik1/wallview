@@ -6,7 +6,9 @@ import socket
 import subprocess
 import sys
 
-from aioesphomeapi import APIClient, UpdateCommand
+from aioesphomeapi import UpdateCommand
+
+from pairing import paired_client
 
 AGENT = sys.argv[1]
 WORK = sys.argv[2]
@@ -146,8 +148,7 @@ class Panel:
         self.history = {}
         self.received = {}
         self.events = []
-        self.client = APIClient("127.0.0.1", 6053, None)
-        await self.client.connect(login=True)
+        self.client = await paired_client()
         entities, services = await self.client.list_entities_services()
         self.entities = {entity.name: entity for entity in entities}
         self.services = {service.name: service for service in services}
