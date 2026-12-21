@@ -46,6 +46,7 @@ KIND_KERNEL_CRASH: Final = "kernel_crash"
 
 CONF_USER_ID: Final = "user_id"
 CONF_REFRESH_TOKEN_ID: Final = "refresh_token_id"
+CONF_GENERATE_FILLERS: Final = "generate_fillers"
 
 USER_NAME: Final = "WallView"
 PAIRING_LIFETIME_SECONDS: Final = 600

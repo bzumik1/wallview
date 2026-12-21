@@ -3,7 +3,13 @@
     "flow_title": "Přihlášení kiosku {name}",
     "step": {
       "confirm": {
-        "description": "Přihlašovat kiosek panelu {name} do Home Assistantu automaticky? Vytvoří se uživatel Home Assistantu „WallView“ (bez práv správce, jen z místní sítě) a panel zobrazí jeho dashboardy bez zadávání hesla. Samotný panel je zařízením integrace ESPHome; přidej ho i tam, přihlášení se odešle, jakmile jsou nastavené obě. Tato integrace žádné vlastní zařízení nepřidává. Pro nové přihlášení kiosku později stiskni „Sign in again“ na zařízení panelu v ESPHome. Dashboard WallView na panelu zapneš přes Konfigurovat u této položky."
+        "description": "Přihlašovat kiosek panelu {name} do Home Assistantu automaticky? Vytvoří se uživatel Home Assistantu „WallView“ (bez práv správce, jen z místní sítě) a panel zobrazí jeho dashboardy bez zadávání hesla. Samotný panel je zařízením integrace ESPHome; přidej ho i tam, přihlášení se odešle, jakmile jsou nastavené obě. Tato integrace žádné vlastní zařízení nepřidává. Pro nové přihlášení kiosku později stiskni „Sign in again“ na zařízení panelu v ESPHome. Dashboard WallView na panelu zapneš přes Konfigurovat u této položky.",
+        "data": {
+          "generate_fillers": "Generovat výplňová slova pomocí Assist"
+        },
+        "data_description": {
+          "generate_fillers": "Vybraná služba převodu textu na řeč může účtovat poplatek za každou sadu krátkých frází, i po změně hlasu. Fráze se generují, i když je přehrávání vypnuté."
+        }
       }
     },
     "abort": {
@@ -21,6 +27,12 @@
     },
     "not_a_panel": {
       "message": "Toto zařízení není panel WallView."
+    },
+    "regeneration_rate_limit": {
+      "message": "Od poslední žádosti o nové vygenerování počkej pět minut. Limit platí pro všechny panely dohromady."
+    },
+    "no_eligible_voice": {
+      "message": "Žádný vybraný panel nemá vhodný hlas. Povolte generování výplňových slov a vyberte asistenta s podporovaným hlasem pro převod textu na řeč."
     }
   },
   "issues": {
@@ -52,13 +64,15 @@
   "options": {
     "step": {
       "init": {
-        "title": "Dashboard WallView na panelu {name}",
-        "description": "Zapnutí změní Dashboard URL panelu z {current} na {target} (stejné schéma, hostitel a port) a předchozí URL si zapamatuje; prohlížeč panelu se restartuje a zobrazí dashboard WallView. Vypnutí vrátí {previous}, pokud panel ještě zobrazuje dashboard WallView. Dashboard URL jde nastavit i ručně na zařízení panelu v ESPHome.",
+        "title": "Nastavení panelu {name}",
+        "description": "Zapnutí dashboardu WallView změní Dashboard URL panelu z {current} na {target} (stejné schéma, hostitel a port) a předchozí URL si zapamatuje; prohlížeč panelu se restartuje a zobrazí dashboard WallView. Vypnutí vrátí {previous}, pokud panel ještě zobrazuje dashboard WallView. Dashboard URL jde nastavit i ručně na zařízení panelu v ESPHome.",
         "data": {
-          "show_dashboard": "Zobrazovat dashboard WallView"
+          "show_dashboard": "Zobrazovat dashboard WallView",
+          "generate_fillers": "Generovat výplňová slova pomocí Assist"
         },
         "data_description": {
-          "show_dashboard": "Nasměruje Dashboard URL panelu na kioskovou stránku WallView, nebo zpět na stránku, kterou zobrazoval předtím."
+          "show_dashboard": "Nasměruje Dashboard URL panelu na kioskovou stránku WallView, nebo zpět na stránku, kterou zobrazoval předtím.",
+          "generate_fillers": "Vybraná služba převodu textu na řeč může účtovat poplatek za každou sadu krátkých frází, i po změně hlasu. Fráze se generují, i když je přehrávání vypnuté. U starších položek lze bez souhlasu přehrávat pouze již uložené sady. Vypnutím po udělení souhlasu se zastaví i jejich přehrávání."
         }
       }
     },
@@ -76,7 +90,7 @@
   "services": {
     "regenerate_voice_fillers": {
       "name": "Znovu vygenerovat výplňová slova",
-      "description": "Znovu namluví výplňová slova panelu hlasem z jeho Assist pipeline a pošle je do panelu.",
+      "description": "Znovu vygeneruje výplňová slova pro panely se souhlasem. Převod textu na řeč může být placený. Akci může spustit správce nebo systém bez uživatelského kontextu. Všechny panely sdílejí limit jedné žádosti za pět minut.",
       "fields": {
         "device_id": {
           "name": "Panel",
