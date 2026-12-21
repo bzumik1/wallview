@@ -307,7 +307,7 @@ class Panel:
         results.append((await self.call("voice_fillers_commit", {"key": key, "count": len(FILLERS), "language": "en"})).success)
         return all(results)
 
-    async def run(self, answer_after, request="Turn on the light", continued=False, follow_up=False, until=None, during=None):
+    async def run(self, answer_after, request="Turn on the light", continued=False, follow_up=False, until=None, during=None, late_audio=False):
         records = set(glob.glob(f"{RECORDS}/*.json"))
         played = set(glob.glob(f"{STUBS}/played/*.raw"))
         self.chunk_log = []
@@ -341,10 +341,13 @@ class Panel:
         event(E.VOICE_ASSISTANT_TTS_END, {"url": "http://ha/x.wav"})
         event(E.VOICE_ASSISTANT_RUN_END, {})
         answer = tone(ANSWER_TONE, 0.6)
-        for start in range(0, len(answer), 1024):
-            self.api.send_voice_assistant_audio(answer[start : start + 1024])
-            await asyncio.sleep(0.02)
+        if not late_audio:
+            for start in range(0, len(answer), 1024):
+                self.api.send_voice_assistant_audio(answer[start : start + 1024])
+                await asyncio.sleep(0.02)
         event(E.VOICE_ASSISTANT_TTS_STREAM_END, {})
+        if late_audio:
+            self.api.send_voice_assistant_audio(answer[:1024])
         self.record_seen_at = None
         for _ in range(200):
             if set(glob.glob(f"{RECORDS}/*.json")) - records:
@@ -572,8 +575,14 @@ async def events(panel):
     first, _ = span_of_tone(panel.files, ANSWER_TONE)
     check("the plain answer stream, without the thinking sound, makes output levels too", answered > 10 and 17 <= len(plain) <= 19 and "prelude" not in record)
     within("stamped from the measured queue as well, off the first sample heard by", abs(plain[0]["line"]["at"] - first), (0, 45), (0, 150))
-    panel.api.switch_command(panel.entities["thinking_sound"].key, True)
-    await asyncio.sleep(0.3)
+    for thinking in (False, True):
+        panel.api.switch_command(panel.entities["thinking_sound"].key, thinking)
+        await asyncio.sleep(0.3)
+        finished = len(panel.finished)
+        _, record, _, answered = await panel.run(LOCAL, continued=True, late_audio=True)
+        path = "prelude" if thinking else "plain"
+        check(f"{path} playback ignores audio after an empty stream", bool(record) and ("prelude" in record) == thinking and not answered and record["timing_ms"]["first_audio"] is None)
+        check(f"{path} playback finishes once without a follow-up", panel.finished[finished:] == [True] and panel.starts.empty())
 
     await ui.stop()
 
