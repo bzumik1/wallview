@@ -29,6 +29,18 @@ LANGUAGES: Final[dict[str, tuple[str, ...]]] = {
         "Right away.",
         "On it.",
     ),
+    "es": (
+        "Un momento.",
+        "Un momentito.",
+        "Un segundo.",
+        "Un segundito.",
+        "Espera.",
+        "Déjame ver.",
+        "Dame un segundo.",
+        "Ahora mismo.",
+        "Enseguida.",
+        "Vamos a ver.",
+    ),
 }
 
 
