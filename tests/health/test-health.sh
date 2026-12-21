@@ -898,6 +898,108 @@ expect_call "wallview-state mark-good" 160
 got_usr1 || fail "wallview-guard got no SIGUSR1"
 teardown
 
+setup "A/B trial without Wi-Fi configuration because the settings storage failed: not marked good"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+rm "$ROOT/run/wallview/storage-ready"
+echo read > "$ROOT/run/wallview/storage-failed"
+: > "$ROOT/proc/mounts"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+alive_at 400
+expect_no_call "mark-good" 400
+expect_no_call "userspace-up" 400
+logged "trial: waiting for storage failed (read)" || fail "storage failure not reported"
+teardown
+
+setup "A/B trial without Wi-Fi configuration and without storage-ready: not marked good"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+rm "$ROOT/run/wallview/storage-ready"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for storage not ready" || fail "missing storage-ready not reported"
+teardown
+
+setup "A/B trial with /data mounted read only: not marked good"
+ab_slot trial 0
+trial_ready
+echo "/dev/loop1 /data ext4 ro 0 0" > "$ROOT/proc/mounts"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for /data not mounted read-write" || fail "read-only /data not reported"
+teardown
+
+setup "A/B trial that cannot write to /data: not marked good"
+ab_slot trial 0
+trial_ready
+mkdir "$ROOT/data/wallview/.health-write"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for /data not readable and writable" || fail "unwritable /data not reported"
+teardown
+
+setup "A/B trial whose Wi-Fi configuration cannot be read: not marked good"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+mkdir "$ROOT/data/wallview/wpa_supplicant.conf"
+start_guard
+alive_at 100
+alive_at 160
+alive_at 220
+expect_no_call "mark-good" 220
+logged "trial: waiting for /data not readable and writable" || fail "unreadable configuration not reported"
+teardown
+
+setup "A/B trial: /data going read only during the interval restarts it"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+start_guard
+alive_at 100
+echo "/dev/loop1 /data ext4 ro 0 0" > "$ROOT/proc/mounts"
+alive_at 130
+alive_at 160
+echo "/dev/loop1 /data ext4 rw 0 0" > "$ROOT/proc/mounts"
+alive_at 190
+alive_at 220
+expect_no_call "mark-good" 220
+alive_at 250
+expect_call "wallview-state mark-good" 250
+teardown
+
+setup "A/B trial: storage failing during the interval restarts it"
+ab_slot trial 0
+trial_ready
+rm "$ROOT/etc/wpa_supplicant.conf"
+start_guard
+alive_at 100
+echo read > "$ROOT/run/wallview/storage-failed"
+alive_at 130
+alive_at 160
+expect_no_call "mark-good" 160
+rm "$ROOT/run/wallview/storage-failed"
+alive_at 190
+alive_at 220
+expect_no_call "mark-good" 220
+alive_at 250
+expect_call "wallview-state mark-good" 250
+teardown
+
 setup "Chromium A/B trial: mark-good after 60 s with a running, loaded, GPU-composited kiosk"
 ab_slot trial 0
 chromium_ready
