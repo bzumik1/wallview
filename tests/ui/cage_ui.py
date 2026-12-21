@@ -190,11 +190,13 @@ def sleep_and_wake(agent, alive, browser_log, ui_log, sleep, clock, screen, surf
     time.sleep(max(0, woken / 1e9 + 0.8 - time.monotonic()))
     sampled = (time.monotonic_ns() - woken) // 1_000_000
     stayed = not removed()
+    check(heartbeat(alive)[6:] == ["full"], f"the clear touch guard after {label} keeps full input")
     check(wait(screen_is(alive, "dashboard"), 5), f"sleep none after {label} shows the dashboard")
     check(agent.screen_reported("dashboard"), f"sleep none after {label} reports the dashboard")
     check(wait(lambda: log_count(ui_log, f"fades {fading} (woken by the agent)") > fades_before, 1), f"the hide after {label} fades {fading}")
     check(stayed, f"the clear surface stays for the touch guard after {label} (looked {sampled} ms after the wake)")
     check(wait(removed, 5), f"sleep none after {label} removes the surface")
+    check(wait(lambda: heartbeat(alive)[6:] == ["strip"], 1), f"removing the guard after {label} releases full input")
     first = next((at for at in browser_frames(browser_log) if at >= woken), None)
     late = None if first is None else (first - woken) / 1e6
     check(late is not None and late <= HOLD_MS + VM_MARGIN_MS,
@@ -435,10 +437,12 @@ def main():
         check(agent.accept(), "wallview-ui connects to the agent socket")
         fields = wait(screen_is(alive, "boot"), 10)
         check(bool(fields) and fields[3:5] == ["software", "1"], f"the heartbeat shows boot, software presenter, Wayland connected ({fields})")
+        check(fields and fields[6:] == ["full"], "boot owns full input")
         agent.send(None)
         check(stays(screen_is(alive, "boot"), 3), "no page loaded keeps boot")
         agent.send("dashboard")
         check(wait(screen_is(alive, "dashboard"), 5), "a loaded dashboard removes the surface")
+        check(heartbeat(alive)[6:] == ["strip"], "an unmapped UI also reports strip input")
         browser = subprocess.run(["/usr/sbin/chroot", f"--userspec={KIOSK_UID}:{KIOSK_UID}", f"--groups={WAYLAND_GID}", target, f"{inside}/wallview-ui", "spike-browser", "-", "1"],
                                  env={"XDG_RUNTIME_DIR": f"{inside}/compositor", "WAYLAND_DISPLAY": f"{inside}/compositor/wayland-0"},
                                  capture_output=True, text=True, timeout=30)

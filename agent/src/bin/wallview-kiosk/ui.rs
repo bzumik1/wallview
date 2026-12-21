@@ -1,6 +1,6 @@
 use std::fs;
-use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 use crate::{layout, sys};
 
 pub const HEARTBEAT: &str = "ui.alive";
+const FULL_TIMEOUT: i64 = 5;
+const MAX_HEARTBEAT: usize = 128;
 
 pub struct Settings {
     pub binary: PathBuf,
@@ -27,6 +29,43 @@ pub fn language(setting: Option<&str>) -> String {
     } else {
         "en".into()
     }
+}
+
+fn stale_full(text: &str, pid: libc::pid_t, now: i64) -> bool {
+    let Some(line) = text.strip_suffix('\n') else { return false };
+    let mut fields = line.split(' ');
+    let Some(at) = fields.next().and_then(|value| value.parse::<i64>().ok()) else { return false };
+    let Some(owner) = fields.next().and_then(|value| value.parse::<libc::pid_t>().ok()) else { return false };
+    let Some(screen) = fields.next() else { return false };
+    at >= 0
+        && now.saturating_sub(at) > FULL_TIMEOUT
+        && owner == pid
+        && screen.split('-').all(|word| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase()))
+        && fields.next() == Some("software")
+        && fields.next() == Some("1")
+        && fields.next().is_some_and(|age| age == "-" || age.parse::<u64>().is_ok())
+        && fields.next() == Some("full")
+        && fields.next().is_none()
+}
+
+fn stale_file(path: &Path, pid: libc::pid_t, uid: libc::uid_t, now: i64) -> io::Result<bool> {
+    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let status = file.metadata()?;
+    if !status.is_file() || status.uid() != uid || status.len() > MAX_HEARTBEAT as u64 {
+        return Ok(false);
+    }
+    let mut bytes = [0; MAX_HEARTBEAT + 1];
+    let count = file.read(&mut bytes)?;
+    if count != status.len() as usize || !std::str::from_utf8(&bytes[..count]).is_ok_and(|text| stale_full(text, pid, now)) {
+        return Ok(false);
+    }
+    let current = fs::symlink_metadata(path)?;
+    Ok(current.ino() == status.ino() && current.dev() == status.dev())
+}
+
+pub fn blocking_dashboard(directory: &Path, pid: libc::pid_t, now: i64) -> bool {
+    stale_file(&directory.join(HEARTBEAT), pid, layout::UI_UID, now).unwrap_or(false)
+        && fs::metadata(format!("/proc/{pid}")).is_ok_and(|process| process.uid() == layout::UI_UID)
 }
 
 pub fn prepare_directory(directory: &Path) -> io::Result<()> {
@@ -114,6 +153,47 @@ mod tests {
         fs::write(&switch, "on\n").unwrap();
         assert!(enabled(&switch));
         fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn only_a_current_child_with_full_input_older_than_five_seconds_is_stale() {
+        let line = "10 42 dashboard software 1 - full\n";
+        assert!(stale_full(line, 42, 16));
+        assert!(stale_full("10 42 display-off software 1 314 full\n", 42, 16));
+        assert!(!stale_full(line, 42, 15));
+        assert!(!stale_full(line, 42, 9));
+        assert!(!stale_full(line, 41, 16));
+        for broken in [
+            "10 42 dashboard software 1 -\n", "10 42 dashboard software 1 - strip\n", "10 42 dashboard software 1 - full",
+            "10 42 dashboard software 1 - full extra\n", "10 42 dashboard software 1 - full\n\n", "10 42 dashboard software 1 ? full\n",
+            "10 42 dashboard software 0 - full\n", "10 42 dashboard ? 1 - full\n", "-1 42 dashboard software 1 - full\n", "",
+        ] {
+            assert!(!stale_full(broken, 42, 30), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn never_follow_a_link_or_block_on_a_pipe_in_the_ui_directory() {
+        let directory = std::env::temp_dir().join(format!("wallview-kiosk-beat-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join(HEARTBEAT);
+        let uid = unsafe { libc::geteuid() };
+        let stale = || stale_file(&path, 42, uid, 16).unwrap_or(false);
+        assert!(!stale());
+        let target = directory.join("target");
+        fs::write(&target, "10 42 dashboard software 1 - full\n").unwrap();
+        assert!(stale_file(&target, 42, uid, 16).unwrap());
+        assert!(!stale_file(&target, 42, uid.wrapping_add(1), 16).unwrap());
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(!stale());
+        fs::remove_file(&path).unwrap();
+        let fifo = sys::path(&path).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(!stale());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, format!("10 42 {} software 1 - full\n", "a".repeat(MAX_HEARTBEAT))).unwrap();
+        assert!(!stale());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
