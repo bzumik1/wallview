@@ -17,7 +17,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 | GPU Mali-G31 | Panfrost | works (Mesa, renders the kiosk) |
 | Touch CST226SE | `hynitron_cstxxx` + patch | works (multi-touch, correct orientation); controller firmware and experiments: [docs/touch-controller.md](docs/touch-controller.md) |
 | Wi-Fi RTL8723DS | `rtw88_8723ds` | works |
-| Bluetooth RTL8723DS | `hci_uart` H5 + `btrtl` | works (vendor firmware from the panel's own `vendor` partition) |
+| Bluetooth RTL8723DS | `hci_uart` H5 + `btrtl` | works (Realtek's firmware from linux-firmware, fetched at build time) |
 | Light/proximity sensor | `stk3310` | works |
 | Speaker (RK809 codec), microphones (PX30 PDM) | `rk817` codec, `rockchip_pdm` | works (playback; both PDM microphones measured with test signals, no person's speech recorded yet) |
 | Zigbee/Thread module EFR32MG21 | UART5 | Zigbee coordinator over the network (EZSP bridge in the agent, EmberZNet 9.1.1.2; used with the panel's radio for probing and flashing, no Zigbee network run through it yet); Thread RCP image tested; the border router (`otbr-agent`) runs in Radio mode Thread; Thread networks tested in the build VM only (on the panel it has only been started), so Thread is hidden in the select until the panel tests are done |
@@ -56,6 +56,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 - [Board notes and test points](docs/board-nspanel-pro-86.md): photos and measured voltages of both board sides
 - [Incident 2026-11-11](docs/incident-2026-11-11-recovery-boot.md): panel stuck booting the first test image, recovery plan
 - [WallView OS](docs/wallview-os.md): eMMC layout, boot flow, root file system, data partition, kiosk
+- [Bluetooth firmware: findings](docs/bluetooth-firmware.md): Realtek's RTL8723DS files, the flow control bit, measurements against the vendor pair
 - [Over-the-air updates](docs/ota.md): A/B slots without touching the loader, RAUC, signing, Home Assistant update entity (design and implementation)
 - [Home Assistant integration](docs/home-assistant.md): the agent's ESPHome native API, entities, configuration, optional MQTT
 - [Touch controller](docs/touch-controller.md): CST226SE wiring, the controller image on the development panel, safe flashing, experiment history; entry to the touch firmware documents
@@ -71,7 +72,7 @@ Mainline Linux 6.18 runs on an NSPanel Pro 86 (Gen1) with the original bootloade
 
 What each directory holds is in the [architecture overview](docs/architecture.md#repository-layout).
 
-Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with files from `local/` (any local `tools/build-recovery.sh` run such as the test image of the [bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image), a local Buildroot build, or `tools/build-slot.sh` with `DEV_FILES=1`) contains your Wi-Fi network name and PSK hash (enough to join your network) and your SSH public key, and its boot image everything in `local/firmware/` (the vendor Bluetooth firmware from your backup, and any touch controller images kept there); never share such an image.
+Backups, firmware dumps and build outputs are intentionally excluded (`.gitignore`). The original ITEAD firmware must not be distributed (apart from the device tree in `reference/vendor/`, see [Licence](#licence)); everyone backs up their own unit. An image built with files from `local/` (any local `tools/build-recovery.sh` run such as the test image of the [bring-up guide](docs/bring-up-guide.md#step-2-build-the-test-image), a local Buildroot build, or `tools/build-slot.sh` with `DEV_FILES=1`) contains your Wi-Fi network name and PSK hash (enough to join your network) and your SSH public key, and its boot image everything in `local/firmware/` (for example touch controller images kept there); never share such an image.
 
 ## Licence
 
@@ -87,6 +88,7 @@ MIT (`LICENSE`), with these exceptions:
 | `buildroot/board/wallview/rootfs-overlay/usr/share/wallview/fonts/InterVariable.woff2`, `custom_components/wallview/frontend/inter.woff2` | SIL Open Font License 1.1 (the Inter font), licence text in `Inter-LICENSE.txt` next to each |
 | `custom_components/wallview/frontend/*.js` | built from `frontend/`; the bundle includes Lit (BSD-3-Clause), whose notices it keeps |
 | `buildroot/board/wallview/chromium/keys/` | Debian's public archive signing keys, third-party files as published by Debian, not MIT |
+| `lib/firmware/rtw88/`, `lib/firmware/rtl_bt/` in the boot images | Realtek's firmware files from linux-firmware, not in git: fetched at build time and shipped with `LICENCE.rtlwifi-firmware.txt` ([Bluetooth firmware](docs/wallview-os.md#bluetooth-firmware)) |
 | `radio-firmware/` | the manifests are MIT; the images built from them are not ([radio-firmware/README.md](radio-firmware/README.md#licences)) |
 
 Images built from this repository contain third-party software under its own licences, among them the Linux kernel (GPL-2.0), the Buildroot packages, the Rust crates built into `wallview-agent` and `wallview-ui` and, in the A/B slot images, a Debian root with Chromium.

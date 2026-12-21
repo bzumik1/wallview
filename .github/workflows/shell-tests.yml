@@ -10,7 +10,6 @@ on:
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S08wallview-userdata"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S99wallview-kiosk"
-      - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S10wallview-bluetooth-firmware"
       - "buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf"
       - "initramfs/wallview-boot"
       - "buildroot/board/wallview/inittab-arm.sh"
@@ -19,7 +18,6 @@ on:
       - "tests/logging/**"
       - "tests/userdata/**"
       - "tests/kiosk/**"
-      - "tests/bluetooth/**"
       - ".github/workflows/shell-tests.yml"
   pull_request:
     paths:
@@ -28,7 +26,6 @@ on:
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S07wallview-log"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S08wallview-userdata"
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S99wallview-kiosk"
-      - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S10wallview-bluetooth-firmware"
       - "buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf"
       - "initramfs/wallview-boot"
       - "buildroot/board/wallview/inittab-arm.sh"
@@ -37,7 +34,6 @@ on:
       - "tests/logging/**"
       - "tests/userdata/**"
       - "tests/kiosk/**"
-      - "tests/bluetooth/**"
       - ".github/workflows/shell-tests.yml"
 
 jobs:
@@ -57,10 +53,3 @@ jobs:
         run: sudo sh tests/userdata/test-userdata.sh
       - name: Kiosk service lock
         run: sudo env TEST_SHELL=dash sh tests/kiosk/test-s99.sh
-      - name: Bluetooth firmware from the vendor partition
-        run: sudo TEST_SHELL=dash sh tests/bluetooth/test-bluetooth-firmware.sh
-      - name: Bluetooth firmware with BusyBox applets
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends busybox
-          sudo TEST_SHELL="busybox sh" TEST_BUSYBOX=1 sh tests/bluetooth/test-bluetooth-firmware.sh

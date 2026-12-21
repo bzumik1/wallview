@@ -71,16 +71,15 @@ Local files (never committed, `local/` is in `.gitignore`):
 | `local/wifi/ssid` | Wi-Fi network name |
 | `local/wifi/psk` | Wi-Fi password; the build stores only the derived PSK hash in the image |
 | `local/ssh/authorized_keys` | public SSH key(s) allowed to log in as root |
-| `local/firmware/` | firmware for the image: everything in it is copied to `/lib/firmware` in the initramfs, subdirectories included; the Bluetooth firmware below goes here |
+| `local/firmware/` | firmware for the image: everything in it is copied to `/lib/firmware` in the initramfs, subdirectories included |
 
-Bluetooth firmware is not in linux-firmware for the RTL8723DS. The image takes it from the panel's own `vendor` partition at boot ([Bluetooth firmware](wallview-os.md#bluetooth-firmware)), so this is optional; to build it into a local image, take it from your own backup (vendor partition, LBA 4538368, 786432 sectors):
+The Bluetooth firmware for the RTL8723DS is Realtek's, from linux-firmware ([Bluetooth firmware](wallview-os.md#bluetooth-firmware)). Fetch it before the build; it needs no file from your backup:
 
 ```
-dd if=nspanel-emmc-full.img of=vendor.img bs=512 skip=4538368 count=786432
-mkdir -p local/firmware/rtl_bt
-debugfs -R "dump /etc/firmware/rtl8723ds_fw local/firmware/rtl_bt/rtl8723ds_fw.bin" vendor.img
-debugfs -R "dump /etc/firmware/rtl8723ds_config local/firmware/rtl_bt/rtl8723ds_config.bin" vendor.img
+tools/fetch-bluetooth-firmware.sh
 ```
+
+It runs on the Mac or in the VM, checks every download against a pinned SHA-256 and writes `out/bluetooth-firmware/firmware/`, which `tools/build-recovery.sh` picks up (another place: set `BLUETOOTH_FIRMWARE`). Without it the image has no Bluetooth.
 
 Additional kernel command line options can be passed with `WALLVIEW_EXTRA_CMDLINE`.
 

@@ -5,6 +5,8 @@ WALLVIEW=${WALLVIEW:-$(cd "$(dirname "$0")/.." && pwd)}
 LINUX=${LINUX:-$HOME/src/linux}
 RTW88_FIRMWARE_REQUIRED=${RTW88_FIRMWARE:+1}
 RTW88_FIRMWARE=${RTW88_FIRMWARE:-$HOME/src/firmware/rtw88/rtw8723d_fw.bin}
+BLUETOOTH_FIRMWARE_REQUIRED=${BLUETOOTH_FIRMWARE:+1}
+BLUETOOTH_FIRMWARE=${BLUETOOTH_FIRMWARE:-$WALLVIEW/out/bluetooth-firmware/firmware}
 INITRAMFS_BASE=${INITRAMFS_BASE:-}
 OUT=${OUT:-$WALLVIEW/out}
 DTS_NAME=px30-itead-nspanel-pro
@@ -86,6 +88,18 @@ elif [ -n "$RTW88_FIRMWARE_REQUIRED" ] || [ -d "$WIFI_DIR" ]; then
 	exit 1
 fi
 
+bluetooth_firmware=none
+if [ -d "$BLUETOOTH_FIRMWARE" ]; then
+	for file in rtl_bt/rtl8723ds_fw.bin rtl_bt/rtl8723ds_config.bin LICENCE.rtlwifi-firmware.txt; do
+		[ -f "$BLUETOOTH_FIRMWARE/$file" ] || { echo "Bluetooth firmware $BLUETOOTH_FIRMWARE/$file not found" >&2; exit 1; }
+		install -D -m 0644 "$BLUETOOTH_FIRMWARE/$file" "$rootfs/lib/firmware/$file"
+	done
+	bluetooth_firmware=$BLUETOOTH_FIRMWARE
+elif [ -n "$BLUETOOTH_FIRMWARE_REQUIRED" ]; then
+	echo "Bluetooth firmware $BLUETOOTH_FIRMWARE not found" >&2
+	exit 1
+fi
+
 if [ -d "$WIFI_DIR" ]; then
 	included="$included wifi ssh"
 	if [ -z "$INITRAMFS_BASE" ]; then
@@ -116,4 +130,5 @@ printf '%s' "$CMDLINE" > "$OUT/cmdline"
 
 ls -lh "$OUT"
 echo "initramfs base: ${INITRAMFS_BASE:-binaries of the build host}"
+echo "Bluetooth firmware: $bluetooth_firmware (tools/fetch-bluetooth-firmware.sh)"
 echo "from $WALLVIEW/local:${included:- nothing (no Wi-Fi credentials, no SSH key, no vendor firmware)}"

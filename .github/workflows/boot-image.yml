@@ -12,6 +12,7 @@ on:
       - "tools/mkbootimg.py"
       - "tools/test-loader-abi.sh"
       - "tools/check-initramfs.sh"
+      - "tools/fetch-bluetooth-firmware.sh"
       - "buildroot/configs/wallview_initramfs_defconfig"
       - "buildroot/board/wallview/initramfs/**"
       - "buildroot/Config.in"
@@ -64,6 +65,7 @@ jobs:
           cd "$HOME/dl"
           fetch "linux-$LINUX_VERSION.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$LINUX_VERSION.tar.xz" "$LINUX_SHA256"
           fetch rtw8723d_fw.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtw88/rtw8723d_fw.bin?h=$LINUX_FIRMWARE_TAG" "$RTW8723D_FW_SHA256"
+          "$GITHUB_WORKSPACE/tools/fetch-bluetooth-firmware.sh" "$HOME/dl/bluetooth"
           tar -xf "linux-$LINUX_VERSION.tar.xz" -C "$HOME"
 
       - name: Restore initramfs base
@@ -108,7 +110,7 @@ jobs:
         env:
           SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          export LINUX="$HOME/linux-$LINUX_VERSION" OUT="$HOME/out" RTW88_FIRMWARE="$HOME/dl/rtw8723d_fw.bin" INITRAMFS_BASE="$HOME/initramfs-base/rootfs.tar"
+          export LINUX="$HOME/linux-$LINUX_VERSION" OUT="$HOME/out" RTW88_FIRMWARE="$HOME/dl/rtw8723d_fw.bin" BLUETOOTH_FIRMWARE="$HOME/dl/bluetooth/firmware" INITRAMFS_BASE="$HOME/initramfs-base/rootfs.tar"
           export KBUILD_BUILD_USER=wallview KBUILD_BUILD_HOST=github KBUILD_BUILD_TIMESTAMP="$(git log -1 --format=%cd --date=rfc2822)"
           bash tools/build-recovery.sh
           cp "$LINUX/.config" "$OUT/kernel.config"
