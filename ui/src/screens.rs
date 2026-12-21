@@ -471,6 +471,12 @@ fn value_lines(canvas: &Canvas, parts: &[Vec<Span>], style: &Style, width: f32) 
 fn setup(canvas: &mut Canvas, view: &View) {
     let strings = view.strings;
     let facts = view.facts;
+    if facts.storage_problem {
+        canvas.icon(&ALERT, 138.0, 80.0, 44.0, rgb(WARNING), 2.0);
+        let style = Style::new(Weight::Medium, 18.0, 24.0).align(Align::Centre);
+        canvas.text(&plain(strings.diagnosis_storage), style, Frame::new(20.0, 144.0, 280.0, 4), colors(TEXT));
+        return;
+    }
     let active = if !facts.wifi_configured || !facts.wifi_connected {
         0
     } else if !facts.api_key {

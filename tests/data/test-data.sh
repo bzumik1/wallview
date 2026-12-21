@@ -5,10 +5,19 @@ if [ -z "$WALLVIEW_DATA_TEST_NAMESPACE" ]; then
 fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
+export WALLVIEW_STORAGE_LIB=$HERE/../../buildroot/board/wallview/rootfs-overlay/usr/lib/wallview/storage
 S05=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S05wallview-data
 S99=$HERE/../../buildroot/board/wallview/rootfs-overlay/etc/init.d/S99wallview-kiosk
+TEST_SHELL=${TEST_SHELL:-sh}
 FAILED=0
 CURRENT=
+if [ -n "$TEST_BUSYBOX" ]; then
+	APPLETS=$(mktemp -d)
+	for applet in od tr wc dd; do
+		ln -s "$(command -v busybox)" "$APPLETS/$applet"
+	done
+	PATH=$APPLETS:$PATH
+fi
 ORIGINAL_PATH=$PATH
 
 fail() {
@@ -25,15 +34,17 @@ setup() {
 	export WALLVIEW_DATA_RUN=$WORK/run
 	export WALLVIEW_DATA_KMSG=$WORK/kmsg
 	export WALLVIEW_DATA_RETRY_SECONDS=0
-	export WALLVIEW_DATA_SECOND_TRY_SECONDS=0
 	export WALLVIEW_DATA_FSCK_SECONDS=60
 	mkdir -p "$WORK/mnt" "$WORK/run" "$WORK/bin"
 	PATH=$ORIGINAL_PATH
+	if ! command -v fsync > /dev/null; then
+		stub fsync 'exec sync "$1"'
+	fi
 }
 
 teardown() {
 	PATH=$ORIGINAL_PATH
-	sh "$S05" stop > /dev/null 2>&1
+	$TEST_SHELL "$S05" stop > /dev/null 2>&1
 	for loop in $(loops); do losetup -d "$loop" 2>/dev/null; done
 	rm -rf "$WORK"
 }
@@ -45,20 +56,37 @@ loops() {
 }
 
 start() {
-	sh "$S05" start > "$WORK/out" 2>&1
+	$TEST_SHELL "$S05" start > "$WORK/out" 2>&1
 }
 
 stop() {
-	sh "$S05" stop > /dev/null 2>&1
+	$TEST_SHELL "$S05" stop > /dev/null 2>&1
 }
 
-random_area() {
+SUPERBLOCK_OFFSETS="1024 8389632 16777216 25166848 50331648"
+
+junk_area() {
+	local offset
 	head -c 67108864 /dev/urandom > "$WORK/area.img"
+	for offset in $SUPERBLOCK_OFFSETS; do
+		zero_bytes $((offset + 56)) 2
+	done
+}
+
+empty_area() {
+	truncate -s 64M "$WORK/area.img"
+}
+
+untouched() {
+	[ "$(image_hash)" = "$before" ] || fail "image written"
+	grep -q "creating\|formatting" "$WORK/kmsg" && fail "formatted: $(cat "$WORK/kmsg")"
+	[ -e "$WORK/mnt/wallview/storage-reset" ] && fail "reset recorded"
+	mountpoint -q "$WORK/mnt" && fail "mounted"
 }
 
 new_layout() {
 	truncate -s 64M "$WORK/area.img"
-	sh "$S05" format --yes-erase-data > /dev/null 2>&1
+	$TEST_SHELL "$S05" format --yes-erase-data > /dev/null 2>&1
 	stop
 	: > "$WORK/kmsg"
 }
@@ -151,8 +179,12 @@ fake() {
 	PATH=$WORK/bin:$ORIGINAL_PATH
 }
 
-setup "blank random area is formatted with backup superblocks"
-random_area
+setup "only explicit provisioning initializes a completely empty area"
+empty_area
+before=$(image_hash)
+start && fail "boot took over empty media"
+untouched
+$TEST_SHELL "$S05" provision || fail "provision failed"
 start || fail "start failed: $(cat "$WORK/out")"
 ready || fail "not ready"
 [ "$(dumpe2fs -h "$(loops)" 2>/dev/null | sed -n 's/^Filesystem volume name: *//p')" = wallview-data ] || fail "label missing"
@@ -160,6 +192,48 @@ dumpe2fs "$(loops)" 2>/dev/null | grep -q "Backup superblock at 4096" || fail "n
 dumpe2fs "$(loops)" 2>/dev/null | grep -q "Backup superblock at 12288" || fail "no backup superblock at 12288"
 [ -e "$WORK/mnt/wallview/storage-reset" ] && fail "a fresh area is not a reset"
 [ "$(stat -c %a "$WORK/mnt/wallview")" = 700 ] || fail "wallview is open to other users"
+teardown
+
+setup "an area with data but no file system is left untouched"
+junk_area
+before=$(image_hash)
+start && fail "start succeeded"
+failed_with unrecognised || fail "expected storage-failed unrecognised, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+untouched
+teardown
+
+setup "an area empty except for one byte at its start or its end is left untouched"
+for position in 0 512 67108863; do
+	empty_area
+	printf 'x' | dd of="$WORK/area.img" bs=1 seek="$position" conv=notrunc 2>/dev/null
+	before=$(image_hash)
+	start && fail "start succeeded with a byte at $position"
+	failed_with unrecognised || fail "byte at $position: expected unrecognised, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+	untouched
+	$TEST_SHELL "$S05" provision && fail "provisioned nonzero area"
+	stop
+done
+teardown
+
+for broken in "exit 1" "exit 127" "printf 53" "echo zz zz" "exit 0"; do
+	setup "decoder failure $broken preserves populated settings"
+	new_layout
+	fill
+	before=$(image_hash)
+	stub od "$broken"
+	start && fail "accepted broken probe"
+	failed_with read || fail "expected read"
+	untouched
+	teardown
+done
+
+setup "a failed full read never authorizes provisioning"
+empty_area
+before=$(image_hash)
+stub sha256sum "exit 1"
+$TEST_SHELL "$S05" provision && fail "accepted failed read"
+PATH=$ORIGINAL_PATH
+untouched
 teardown
 
 setup "an existing wallview directory is closed to other users"
@@ -190,99 +264,130 @@ debugfs -w -R "ssv state 3" "$WORK/area.img" > /dev/null 2>&1
 start || fail "start failed: $(cat "$WORK/out")"
 ready || fail "not ready"
 intact
-grep -q "errors recorded" "$WORK/kmsg" || fail "errors not noticed"
+grep -q "e2fsck -p" "$WORK/kmsg" || fail "errors not noticed"
 teardown
 
-setup "zeroed primary superblock is repaired from a backup"
+for layout in new_layout legacy_layout; do
+	for first in 8 4; do
+		setup "$layout missing primary with mixed backup results ($first first)"
+		$layout
+		fill
+		zero_bytes 1024 1024
+		before=$(image_hash)
+		stub e2fsck "if [ -e '$WORK/called' ]; then exit $((12 - first)); fi; touch '$WORK/called'; exit $first"
+		start && fail "mounted from stale backup"
+		[ ! -e "$WORK/called" ] || fail "attempted backup recovery"
+		untouched
+		teardown
+	done
+done
+
+setup "all superblocks zeroed on populated media"
 new_layout
 fill
-zero_bytes 1024 1024
-start || fail "start failed: $(cat "$WORK/out")"
-ready || fail "not ready"
-intact
-grep -q "backup superblock" "$WORK/run/storage-repaired" 2>/dev/null || fail "repair not recorded"
-grep -q "e2fsck -p -b 4096" "$WORK/mnt/wallview/fsck.log" 2>/dev/null || fail "fsck.log missing"
+for offset in $SUPERBLOCK_OFFSETS; do zero_bytes "$offset" 1024; done
+before=$(image_hash)
+start && fail "mounted unidentified area"
+$TEST_SHELL "$S05" provision && fail "provisioned damaged media"
+untouched
 teardown
 
-setup "garbage group descriptors are repaired from a backup, files kept"
-new_layout
-fill
-garbage_bytes 4096 4096
-start || fail "start failed: $(cat "$WORK/out")"
-ready || fail "not ready"
-intact
-grep -q "e2fsck -p with the backup superblock" "$WORK/run/storage-repaired" 2>/dev/null || fail "backup route not recorded"
-grep -q "e2fsck -y" "$WORK/kmsg" && fail "e2fsck -y ran"
-teardown
+for status in 2 3; do
+	setup "status $status requires a system restart"
+	new_layout
+	fill
+	before=$(image_hash)
+	stub e2fsck "exit $status"
+	start && fail "mounted before restart"
+	failed_with restart || fail "missing restart reason"
+	PATH=$ORIGINAL_PATH
+	stop
+	start && fail "service restart bypassed restart requirement"
+	untouched
+	teardown
+done
 
-setup "legacy 1 KiB layout: zeroed primary is repaired from its backup"
-legacy_layout
-fill
-zero_bytes 1024 1024
-start || fail "start failed: $(cat "$WORK/out")"
-ready || fail "not ready"
-intact
-grep -q "8193:1024" "$WORK/run/storage-repaired" 2>/dev/null || fail "legacy backup not used"
-teardown
-
-setup "legacy 1 KiB layout: garbage group descriptors repaired from a backup, files kept"
-legacy_layout
-fill
-garbage_bytes 2048 1024
-start || fail "start failed: $(cat "$WORK/out")"
-ready || fail "not ready"
-intact
-grep -q "e2fsck -y" "$WORK/kmsg" && fail "e2fsck -y ran"
-teardown
-
-setup "unreplayed journal with a garbage primary is repaired from a backup"
-new_layout
-start || fail "could not mount"
-mkdir -p "$WORK/mnt/wallview"
-echo key > "$WORK/mnt/wallview/api.key"
-head -c 3000000 /dev/urandom > "$WORK/mnt/wallview/blob"
-sha256sum "$WORK/mnt/wallview/blob" | cut -d' ' -f1 > "$WORK/blob.sha"
-sync
-cp "$WORK/area.img" "$WORK/crashed.img"
-stop
-mv "$WORK/crashed.img" "$WORK/area.img"
-dumpe2fs -h "$WORK/area.img" 2>/dev/null | grep -q needs_recovery || fail "no journal to replay in the copy"
-garbage_bytes 1024 1024
-: > "$WORK/kmsg"
-start || fail "start failed: $(cat "$WORK/out")"
-ready || fail "not ready"
-intact
-teardown
-
-setup "half-finished mke2fs (primary zapped, backups intact) takes the backup path"
-new_layout
-fill
-zero_bytes 0 65536
-start || fail "start failed: $(cat "$WORK/out")"
-ready || fail "not ready"
-intact
-teardown
-
-setup "all three superblocks zeroed counts as blank"
-new_layout
-zero_bytes 1024 1024
-zero_bytes 16777216 1024
-zero_bytes 50331648 1024
-start || fail "start failed"
-ready || fail "not ready"
-grep -q "no file system found" "$WORK/kmsg" || fail "not treated as blank"
-teardown
-
-setup "one-group layout with a broken superblock checksum is reset after two attempts"
+setup "one-group layout with a broken superblock checksum that e2fsck cannot open is left untouched"
 one_group_layout
-mkdir -p "$WORK/mnt"
-mount -o loop "$WORK/area.img" "$WORK/mnt" && echo key > "$WORK/mnt/old" && umount "$WORK/mnt"
 garbage_bytes 1068 4
+before=$(image_hash)
+start && fail "start succeeded"
+failed_with fsck || fail "expected storage-failed fsck, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+[ "$(image_hash)" = "$before" ] || fail "image written"
+grep -q "creating\|formatting" "$WORK/kmsg" && fail "formatted: $(cat "$WORK/kmsg")"
+[ -e "$WORK/mnt/wallview/storage-reset" ] && fail "reset recorded"
+teardown
+
+for status in 4 5 6 7 8 12 16 32 64 124 128 137; do
+	setup "e2fsck exit $status on a file system without backups formats and zeroes nothing"
+	one_group_layout
+	garbage_bytes 1068 4
+	before=$(image_hash)
+	stub e2fsck "exit $status"
+	start && fail "start succeeded after e2fsck exit $status"
+	failed_with fsck || fail "expected storage-failed fsck, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+	[ "$(image_hash)" = "$before" ] || fail "image written"
+	grep -q "creating\|formatting" "$WORK/kmsg" && fail "formatted: $(cat "$WORK/kmsg")"
+	teardown
+
+	setup "e2fsck exit $status on a mountable file system with errors recorded keeps the data"
+	new_layout
+	fill
+	debugfs -w -R "ssv state 3" "$WORK/area.img" > /dev/null 2>&1
+	stub e2fsck "exit $status"
+	start && fail "start succeeded after e2fsck exit $status"
+	failed_with fsck || fail "expected storage-failed fsck, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+	grep -q "creating\|formatting" "$WORK/kmsg" && fail "formatted: $(cat "$WORK/kmsg")"
+	rm -f "$WORK/bin/e2fsck"
+	if [ "$status" -ge 128 ]; then
+		start && fail "reused interrupted volume"
+		rmdir "$WORK/run/storage-restart" || fail "interlock missing"
+	fi
+	start || fail "start with the real e2fsck failed: $(cat "$WORK/out")"
+	ready || fail "not ready"
+	intact
+	teardown
+done
+
+setup "a file system with another label is left untouched"
+truncate -s 64M "$WORK/area.img"
+mke2fs -q -F -t ext4 -b 4096 -L other "$WORK/area.img"
+before=$(image_hash)
+start && fail "start succeeded"
+failed_with foreign || fail "expected storage-failed foreign, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+[ "$(image_hash)" = "$before" ] || fail "image written"
+grep -q "creating\|formatting" "$WORK/kmsg" && fail "formatted: $(cat "$WORK/kmsg")"
+teardown
+
+setup "superblocks with a destroyed label everywhere are left untouched"
+new_layout
+fill
+for offset in 1024 16777216 50331648; do
+	zero_bytes $((offset + 120)) 16
+done
+before=$(image_hash)
+start && fail "start succeeded"
+failed_with foreign || fail "expected storage-failed foreign, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+[ "$(image_hash)" = "$before" ] || fail "image written"
+grep -q "creating\|formatting" "$WORK/kmsg" && fail "formatted: $(cat "$WORK/kmsg")"
+teardown
+
+setup "an empty area that cannot be read to its end is not formatted"
+truncate -s 32M "$WORK/area.img"
+before=$(image_hash)
+start && fail "start succeeded on a short device"
+failed_with geometry || fail "expected storage-failed geometry, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+[ "$(image_hash)" = "$before" ] || fail "image written"
+grep -q "creating\|formatting" "$WORK/kmsg" && fail "formatted: $(cat "$WORK/kmsg")"
+teardown
+
+setup "the format command still resets a damaged file system on request"
+one_group_layout
+garbage_bytes 1068 4
+$TEST_SHELL "$S05" format --yes-erase-data > /dev/null 2>&1 || fail "format failed"
+stop
 start || fail "start failed: $(cat "$WORK/out")"
 ready || fail "not ready"
-grep -q "unrecoverable twice" "$WORK/kmsg" || fail "no second attempt before the reset"
-grep -q "^reason=unrecoverable" "$WORK/mnt/wallview/storage-reset" 2>/dev/null || fail "storage-reset missing"
-grep -q "^boot_id=" "$WORK/mnt/wallview/storage-reset" 2>/dev/null || fail "boot id missing"
 teardown
 
 setup "short device (read error) fails without writing"
@@ -291,14 +396,13 @@ fill
 truncate -s 32M "$WORK/area.img"
 before=$(image_hash)
 start && fail "start succeeded on a short device"
-failed_with read || fail "expected storage-failed read, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
+failed_with geometry || fail "expected storage-failed geometry, got '$(cat "$WORK/run/storage-failed" 2>/dev/null)'"
 [ "$(image_hash)" = "$before" ] || fail "image written"
 teardown
 
 setup "e2fsck timeout fails without formatting"
 new_layout
 fill
-zero_bytes 1024 1024
 before=$(image_hash)
 stub e2fsck "sleep 30"
 export WALLVIEW_DATA_FSCK_SECONDS=1
@@ -307,7 +411,7 @@ failed_with fsck || fail "expected storage-failed fsck, got '$(cat "$WORK/run/st
 [ "$(image_hash)" = "$before" ] || fail "image written"
 teardown
 
-setup "mount failing even after a backup repair fails without formatting"
+setup "mount failing after preen fails without formatting"
 new_layout
 fill
 before=$(image_hash)
@@ -333,7 +437,7 @@ setup "format refuses while mounted"
 new_layout
 fill
 start || fail "start failed"
-sh "$S05" format --yes-erase-data > /dev/null 2>&1 && fail "format ran while mounted"
+$TEST_SHELL "$S05" format --yes-erase-data > /dev/null 2>&1 && fail "format ran while mounted"
 intact
 teardown
 
