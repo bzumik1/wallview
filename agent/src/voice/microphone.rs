@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use super::echo::{Echo, EchoPath};
@@ -53,7 +54,7 @@ impl Output {
 }
 
 pub fn queued_samples(backlog_bytes: usize, echo_samples: usize, lookahead: usize, pending_samples: usize) -> usize {
-    backlog_bytes / (CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES) + echo_samples + lookahead + pending_samples
+    backlog_bytes.div_ceil(CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES) + echo_samples + lookahead + pending_samples
 }
 
 pub fn capture_start(now: Instant, queued_samples: usize, chunks_from_the_end: usize) -> Instant {
@@ -66,6 +67,8 @@ pub struct Conditioner {
     high_pass: Biquad,
     output_high_pass: [Biquad; 2],
     partial: Vec<u8>,
+    received: u64,
+    reads: VecDeque<(u64, Instant)>,
     stream: Output,
     wake: Output,
     echo: Option<EchoPath>,
@@ -104,6 +107,8 @@ impl Conditioner {
             high_pass: high_pass(),
             output_high_pass: output_high_pass(),
             partial: Vec::new(),
+            received: 0,
+            reads: VecDeque::new(),
             stream: Output::new(),
             wake: Output::new(),
             echo: None,
@@ -150,12 +155,20 @@ impl Conditioner {
     }
 
     pub fn push(&mut self, interleaved: &[u8], gain_db: i32) -> Vec<Chunk> {
-        self.push_with_backlog(interleaved, gain_db, 0)
+        self.push_at(interleaved, gain_db, Instant::now(), 0)
     }
 
-    pub fn push_with_backlog(&mut self, interleaved: &[u8], gain_db: i32, backlog_bytes: usize) -> Vec<Chunk> {
+    pub fn push_at(&mut self, interleaved: &[u8], gain_db: i32, read_at: Instant, backlog_bytes: usize) -> Vec<Chunk> {
         let (stream_factor, wake_factor) = (factor(gain_db), factor(WAKE_GAIN_DB));
         let frame_bytes = CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES;
+        let frames = |bytes: u64| bytes.div_ceil(frame_bytes as u64);
+        let before = frames(self.received);
+        self.received += interleaved.len() as u64;
+        let end = frames(self.received);
+        let read_end = capture_start(read_at, queued_samples(backlog_bytes, 0, 0, 0), 0);
+        if end > before {
+            self.reads.push_back((end, read_end));
+        }
         self.partial.extend_from_slice(interleaved);
         let whole = self.partial.len() / frame_bytes * frame_bytes;
         let frames: Vec<u8> = self.partial.drain(..whole).collect();
@@ -190,14 +203,20 @@ impl Conditioner {
         }
         self.stream.limiter.resync();
         self.wake.limiter.resync();
-        let now = Instant::now();
         let ready = self.stream.pending.len() / (CHUNK_SAMPLES * 2);
-        let queued = queued_samples(backlog_bytes, self.echo.as_ref().map_or(0, EchoPath::held_samples), self.stream.limiter.lookahead(), self.stream.pending.len() % (CHUNK_SAMPLES * 2) / 2);
+        let queued = queued_samples(0, self.echo.as_ref().map_or(0, EchoPath::held_samples), self.stream.limiter.lookahead(), self.stream.pending.len() % (CHUNK_SAMPLES * 2) / 2);
         let mut chunks = Vec::new();
         for index in 0..ready {
             let stream = self.stream.pending.drain(..CHUNK_SAMPLES * 2).collect();
             let wake = WakeChunk(self.wake.pending.drain(..CHUNK_SAMPLES * 2).collect());
-            chunks.push(Chunk { wake, stream, captured: capture_start(now, queued, ready - index) });
+            let behind = queued + CHUNK_SAMPLES * (ready - index);
+            let Some(first) = (self.received / frame_bytes as u64).checked_sub(behind as u64) else { continue };
+            while self.reads.front().is_some_and(|&(end, _)| end <= first) {
+                self.reads.pop_front();
+            }
+            let Some(&(end, at)) = self.reads.front() else { continue };
+            let captured = capture_start(at, (end - first) as usize, 0).min(capture_start(read_end, behind, 0));
+            chunks.push(Chunk { wake, stream, captured });
         }
         chunks
     }
@@ -223,6 +242,35 @@ mod tests {
 
     fn mono(chunk: &[u8]) -> Vec<i16> {
         chunk.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect()
+    }
+
+    #[test]
+    fn echo_backlog_flushed_after_a_gap_keeps_the_earlier_capture_time() {
+        use crate::voice::echo::{deliver, ReferenceConditioner};
+
+        let loopback = SharedLoopback::default();
+        let mut reference = ReferenceConditioner::new(high_pass(), 0);
+        deliver(&mut reference, &[0; 6144], &loopback);
+        let mut conditioner = Conditioner::with_echo(EchoPath::new(Preset::Balanced, loopback.clone(), Vec::new()));
+        let shown = Instant::now();
+        let data = capture(&vec![(512, 0); SETTLE_SAMPLES + CHUNK_SAMPLES]);
+        assert!(conditioner.push_at(&data, 0, shown, 0).is_empty());
+        deliver(&mut reference, &[0; 24576], &loopback);
+        let later = shown + Duration::from_millis(300);
+        let chunks = conditioner.push_at(&capture(&[(0, 0); CHUNK_SAMPLES]), 0, later, 0);
+        assert!(chunks.len() >= 2);
+        assert!(chunks[0].captured < shown && chunks[1].captured < shown);
+    }
+
+    #[test]
+    fn a_split_frame_keeps_its_original_time_across_a_stall() {
+        let mut conditioner = Conditioner::new();
+        let data = capture(&vec![(512, 0); SETTLE_SAMPLES + CHUNK_SAMPLES]);
+        assert!(conditioner.push(&data[..data.len() - 1], 0).is_empty());
+        let shown = Instant::now();
+        std::thread::sleep(Duration::from_millis(150));
+        let chunks = conditioner.push(&data[data.len() - 1..], 0);
+        assert!(chunks[0].captured < shown);
     }
 
     #[test]
@@ -276,7 +324,7 @@ mod tests {
         let frame = CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES;
         assert_eq!(queued_samples(0, 0, 0, 0), 0);
         assert_eq!(queued_samples(512 * frame, 0, 0, 0), 512);
-        assert_eq!(queued_samples(512 * frame + frame - 1, 0, 0, 0), 512);
+        assert_eq!(queued_samples(512 * frame + frame - 1, 0, 0, 0), 513);
         assert_eq!(queued_samples(512 * frame, 300, 80, 100), 992);
     }
 
@@ -294,7 +342,7 @@ mod tests {
     fn a_backlog_in_the_pipe_moves_every_stamp_earlier() {
         let data = capture(&vec![(0, 0); SAMPLE_RATE as usize]);
         let plain = Conditioner::new().push(&data, 0);
-        let behind = Conditioner::new().push_with_backlog(&data, 0, 8000 * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES);
+        let behind = Conditioner::new().push_at(&data, 0, Instant::now(), 8000 * CAPTURE_CHANNELS * CAPTURE_SAMPLE_BYTES);
         assert_eq!(plain.len(), behind.len());
         let shift = plain[3].captured.duration_since(behind[3].captured);
         assert!(shift.abs_diff(Duration::from_millis(500)) < Duration::from_millis(50), "{shift:?}");

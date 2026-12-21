@@ -846,7 +846,14 @@ impl Voice {
         let mut presses = self.shared.presses.lock().unwrap();
         presses.count += 1;
         presses.last = Some(Instant::now());
-        presses.sessions > 0
+        let listening = presses.sessions > 0;
+        drop(presses);
+        if listening {
+            if let Some(control) = self.shared.session.lock().unwrap().as_ref() {
+                control.wake_for_listen();
+            }
+        }
+        listening
     }
 
     pub fn last_listen(&self) -> Option<Instant> {

@@ -11,60 +11,14 @@ PYTHON=$2
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-cat > "$WORK/pcm.c" <<'EOF'
-#define _GNU_SOURCE
-#include <dirent.h>
-#include <dlfcn.h>
-#include <fcntl.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-static const char *redirected(const char *path, char *buffer, size_t size)
-{
-	static const char prefix[] = "/proc/asound/Pro/";
-	const char *directory = getenv("FAKE_PCM");
-	if (!directory || strncmp(path, prefix, sizeof(prefix) - 1))
-		return path;
-	snprintf(buffer, size, "%s/%s", directory, path + sizeof(prefix) - 1);
-	return buffer;
-}
-
-#define REDIRECTED_OPEN(name) \
-int name(const char *path, int flags, ...) \
-{ \
-	static int (*real)(const char *, int, ...); \
-	char buffer[4096]; \
-	va_list arguments; \
-	va_start(arguments, flags); \
-	mode_t mode = va_arg(arguments, mode_t); \
-	va_end(arguments); \
-	if (!real) \
-		real = (int (*)(const char *, int, ...))dlsym(RTLD_NEXT, #name); \
-	return real(redirected(path, buffer, sizeof(buffer)), flags, mode); \
-}
-
-REDIRECTED_OPEN(open)
-REDIRECTED_OPEN(open64)
-
-DIR *opendir(const char *path)
-{
-	static DIR *(*real)(const char *);
-	char buffer[4096];
-	if (!real)
-		real = (DIR *(*)(const char *))dlsym(RTLD_NEXT, "opendir");
-	return real(redirected(path, buffer, sizeof(buffer)));
-}
-EOF
-cc -shared -fPIC -o "$WORK/pcm.so" "$WORK/pcm.c" -ldl
+cc -shared -fPIC -o "$WORK/pcm.so" "$HERE/fake-pcm.c" -ldl
 
 mkdir -p "$WORK/bin" "$WORK/played" "$WORK/pcm/pcm0p/sub0"
 printf 'state: RUNNING\nowner_pid   : 0\ndelay       : 0\n' > "$WORK/pcm/pcm0p/sub0/status"
 printf 'rate: 16000 (16000/1)\n' > "$WORK/pcm/pcm0p/sub0/hw_params"
 cat > "$WORK/bin/arecord" <<'EOF'
 #!/usr/bin/env python3
-import math, struct, sys, time
+import math, os, struct, sys, time
 for _ in range(100):
     print("overrun!!! (at least 1.0 ms long)", file=sys.stderr, flush=True)
 out = sys.stdout.buffer
@@ -76,6 +30,10 @@ while True:
         sample = int(2075 + 300 * math.sin(2 * math.pi * 440 * n / 16000)) << 16
         frames += struct.pack("<4i", 0, 0, sample, sample)
         n += 1
+    status = os.environ["FAKE_PCM"] + "/capture"
+    with open(status + ".new", "w") as file:
+        file.write(f"state: RUNNING\nowner_pid: {os.getpid()}\ntrigger_time: {begin}\nhw_ptr: {n}\n")
+    os.replace(status + ".new", status)
     try:
         out.write(frames)
         out.flush()

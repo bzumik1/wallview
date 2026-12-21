@@ -16,6 +16,10 @@ while True:
         v = int(2075 + amplitude * math.sin(2 * math.pi * 440 * n / 16000)) << 16
         frames += struct.pack("<4i", 9000 << 16, 9000 << 16, v, v)
         n += 1
+    status = os.environ["FAKE_PCM"] + "/capture"
+    with open(status + ".new", "w") as file:
+        file.write(f"state: RUNNING\nowner_pid: {os.getpid()}\ntrigger_time: {begin}\nhw_ptr: {n}\n")
+    os.replace(status + ".new", status)
     try:
         out.write(frames); out.flush()
     except BrokenPipeError:
