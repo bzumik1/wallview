@@ -9,12 +9,6 @@ pub enum Surface {
     Frame(Kind),
 }
 
-pub const SWITCH_FILE: &str = "/data/wallview/control-centre";
-
-pub fn enabled(contents: Option<&str>) -> bool {
-    contents.is_some_and(|text| text.trim() == "on")
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Plan {
     pub surface: Surface,
@@ -158,18 +152,6 @@ mod tests {
         let situation = Situation::default();
         for (screen, expected) in table {
             assert_eq!(surface(screen, &situation, time(), false, ClockStyle::Digits), expected, "{screen:?}");
-        }
-    }
-
-    #[test]
-    fn only_the_word_on_enables_the_control_centre() {
-        assert!(enabled(Some("on")));
-        assert!(enabled(Some("on\n")));
-        assert!(enabled(Some(" on \n")));
-        for contents in
-            [None, Some(""), Some("off"), Some("off\n"), Some("ON"), Some("On"), Some("onn"), Some("yes"), Some("1"), Some("on off")]
-        {
-            assert!(!enabled(contents), "{contents:?}");
         }
     }
 
