@@ -451,14 +451,21 @@ Tested 2026-11-26 with Home Assistant 2026.11.3 in the build VM: migration from 
 
 ### Development and quality
 
-The integration follows the Home Assistant core conventions so a later core submission stays possible: docstrings, strict typing (`mypy --strict`), Ruff with core's rule set (`pyproject.toml`), translated exceptions and repair issues, `quality_scale.yaml` (Bronze rules done or exempt with a reason), brand images in `custom_components/wallview/brand/`, no dependency on Home Assistant internals (the client ID check is our own because `indieauth.verify_client_id` changed its signature between 2026.10 and 2026.11). Tests use `pytest-homeassistant-custom-component` with 100 % coverage:
+The integration uses strict typing, Ruff with Core's rule set, translated exceptions and repair issues, a Bronze quality scale checklist and local brand images. The unit tests use `pytest-homeassistant-custom-component`, which pins its own Core version. They require 100 % line coverage.
 
 ```
 pip install -r requirements_test.txt
 ruff format --check && ruff check && mypy && pytest --cov
 ```
 
-`.github/workflows/integration.yml` runs these plus hassfest and the HACS validation on every change. Core acceptance itself is not likely yet: new integrations go to the Marketplace first and need an established user base, and no core integration creates users or issues tokens, which would need an architecture discussion. The core-friendly alternative is a sign-in on the panel side with Home Assistant's standard authorization flow (QR code), planned for later.
+The separate Core smoke test copies the shipped component into a temporary configuration directory. It checks the HACS minimum version, runs discovery with a synthetic panel and verifies entry setup, frontend registration, service validation, options and unload. Run it in a fresh Python 3.14 environment to keep Core independent of the pytest fixture package.
+
+```
+python -m pip install -r requirements_core.txt
+python -I tests/core_smoke.py
+```
+
+`.github/workflows/integration.yml` runs both suites, hassfest and HACS validation on integration changes. Core acceptance itself is not likely yet: new integrations go to the Marketplace first and need an established user base, and no core integration creates users or issues tokens, which would need an architecture discussion. The core-friendly alternative is a sign-in on the panel side with Home Assistant's standard authorization flow (QR code), planned for later.
 
 ### Manual: touch keyboard
 
