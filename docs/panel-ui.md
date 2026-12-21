@@ -584,7 +584,7 @@ The dashboard's origin comes only from `pair` (its URL candidates). The existing
 - **Browser liveness:** a browser behind a native screen keeps its timer heartbeat; while frozen for a prompt, the supervisor keeps `browser.alive` fresh and pauses its probes, and thaws after 90 s by itself. In WebKit mode the start script owns stopping and starting the browser, so a missing `wallview-browser` while the UI shows is expected.
 - **Mark-good** (OTA) adds conditions, each latched once since boot (not required at one instant): the UI heartbeat was fresh; no engine fallback happened in this boot (a WebKit boot for `userdata` or a refused development override excepted, `docs/chromium.md` PR 9c); the presenter expected for the engine set in Home Assistant initialised (GL for Chromium, software for WebKit); and, only where the OTA rules require Home Assistant, "screen = dashboard" with the UI's surface gone, `browser.alive` fresh and the page class "dashboard" happened once. A panel in setup, in the screensaver or with Home Assistant down can pass.
 - **Golden:** the software presenter, static and without libseat, can draw golden's rescue screen, including "Hold to reset" (golden then needs touch and must re-create the `/data` it mounts read-only) and "Start normally" as the default after a countdown.
-- **Production images** drop `console=tty0 loglevel=7` from the command line, so no kernel text reaches the screen.
+- **No kernel text on the screen:** the command line of every image has no `console=tty0` ([boot animation](wallview-os.md#boot-animation)).
 
 ## Localisation
 
