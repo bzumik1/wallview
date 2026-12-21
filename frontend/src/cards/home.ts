@@ -19,9 +19,10 @@ const activityLabels = {
   en: {vacuum:"Vacuum",washer:"Washer",dryer:"Dryer",dishwasher:"Dishwasher",run:"Running",paused:"Paused",returning:"Returning",pause:"Pause",dock:"Dock",shortDock:"Dock",more:"More",back:"Back"},
   cs: {vacuum:"Vysavač",washer:"Pračka",dryer:"Sušička",dishwasher:"Myčka",run:"V provozu",paused:"Pozastaveno",returning:"Návrat",pause:"Pauza",dock:"Do stanice",shortDock:"Stanice",more:"Další",back:"Zpět"},
   fr: {vacuum:"Aspirateur",washer:"Lave-linge",dryer:"Sèche-linge",dishwasher:"Lave-vaisselle",run:"En marche",paused:"En pause",returning:"Retour",pause:"Pause",dock:"Retour à la base",shortDock:"Base",more:"Suite",back:"Retour"},
+  es: {vacuum:"Robot aspirador",washer:"Lavadora",dryer:"Secadora",dishwasher:"Lavavajillas",run:"En marcha",paused:"En pausa",returning:"Volviendo",pause:"Pausa",dock:"A la base",shortDock:"Base",more:"Más",back:"Atrás"},
 };
 
-const doorbellLabels = { en: "Doorbell", cs: "Zvonek", fr: "Sonnette" };
+const doorbellLabels = { en: "Doorbell", cs: "Zvonek", fr: "Sonnette", es: "Timbre" };
 
 const formats = new FormatCache();
 

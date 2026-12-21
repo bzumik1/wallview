@@ -29,7 +29,7 @@ const supports = (features: unknown, bit: number) => typeof features === "number
 
 export function bulkActions(hass: HomeAssistant, entities: readonly string[], pending: Map<string, { state: string }>) {
   const lang = languageOf(hass.locale?.language);
-  const local = (en: string, cs: string, fr: string) => lang === "cs" ? cs : lang === "fr" ? fr : en;
+  const local = (en: string, cs: string, fr: string, es: string) => lang === "cs" ? cs : lang === "fr" ? fr : lang === "es" ? es : en;
   const domain = domainOf(entities[0] ?? "");
   const ids = [...new Set(entities)].filter(id => {
     const s = hass.states[id];
@@ -41,8 +41,8 @@ export function bulkActions(hass: HomeAssistant, entities: readonly string[], pe
     const live = buttons.filter(b => b.ids.length);
     if (live.length) rows.push(live);
   };
-  const mixed = local("Mixed", "Různé", "Mixte");
-  const drag = local("Drag the grip ↕ · 100% is fully open", "Táhni za úchyt ↕ · 100 % je úplně otevřeno", "Glisser la barre ↕ · 100 % ouvert");
+  const mixed = local("Mixed", "Různé", "Mixte", "Variado");
+  const drag = local("Drag the grip ↕ · 100% is fully open", "Táhni za úchyt ↕ · 100 % je úplně otevřeno", "Glisser la barre ↕ · 100 % ouvert", "Arrastra la barra ↕ · 100 % es abierto del todo");
   let note: string | undefined;
   let range: BulkRange | undefined;
   const scale = (ids: string[], field: string, service: string, label: string, read: (s: HassEntity) => unknown,
@@ -64,7 +64,7 @@ export function bulkActions(hass: HomeAssistant, entities: readonly string[], pe
     const lights = targets(s => s.state === "on" || s.state === "off");
     const power = (state: string) => lights.filter(id => (pending.get(id)?.state ?? hass.states[id].state) !== state);
     row(
-      { key: "all-on", label: local("Turn on", "Rozsvítit", "Allumer"), ids: power("on"), service: "turn_on", data: {} },
+      { key: "all-on", label: local("Turn on", "Rozsvítit", "Allumer", "Encender"), ids: power("on"), service: "turn_on", data: {} },
       { key: "all-off", label: t(lang, "turn_off"), ids: power("off"), service: "turn_off", data: {} },
     );
     const dim = lights.filter(id => {
@@ -75,13 +75,13 @@ export function bulkActions(hass: HomeAssistant, entities: readonly string[], pe
       s.state === "off" ? 0 : typeof s.attributes.brightness === "number" ? Math.round(s.attributes.brightness * 100 / 255) : undefined, [25, 50, 75, 100]);
     const colour = dim.filter(id => supportsColour(hass, hass.states[id]));
     row(...[0, 40, 125, 210, 280].map((hue, i) => ({
-      key: "colour:" + hue, label: local("Red Orange Green Blue Purple", "Červená Oranžová Zelená Modrá Fialová", "Rouge Orange Vert Bleu Violet").split(" ")[i],
+      key: "colour:" + hue, label: local("Red Orange Green Blue Purple", "Červená Oranžová Zelená Modrá Fialová", "Rouge Orange Vert Bleu Violet", "Rojo Naranja Verde Azul Morado").split(" ")[i],
       ids: colour, service: "turn_on", data: { hs_color: [hue, 100] }, hue,
     })));
   } else if (domain === "cover") {
     const covers = (feature: number) => targets(s => tileKind(s) === "blinds" && !s.attributes.entity_id && supports(s.attributes.supported_features, feature));
-    scale(covers(4), "position", "set_cover_position", local("Position", "Poloha", "Position"), s => s.attributes.current_position, [100, 50, 0]);
-    row({ key: "stop", label: local("Stop", "Stop", "Arrêt"), ids: covers(8), service: "stop_cover", data: {} });
+    scale(covers(4), "position", "set_cover_position", local("Position", "Poloha", "Position", "Posición"), s => s.attributes.current_position, [100, 50, 0]);
+    row({ key: "stop", label: local("Stop", "Stop", "Arrêt", "Parar"), ids: covers(8), service: "stop_cover", data: {} });
   } else if (domain === "climate") {
     const unit = hass.config.unit_system?.temperature ?? "°C";
     const f = unit === "°F";
@@ -101,7 +101,7 @@ export function bulkActions(hass: HomeAssistant, entities: readonly string[], pe
         const v = +(min + i * step).toFixed(6);
         if (grids.every(g => v >= g.min && v <= g.max && Number.isInteger(+((v - g.min) / g.step).toFixed(6)))) values.push(v);
       }
-      if (!values.length) note = local("No shared setpoint", "Bez společné teploty", "Aucune consigne commune");
+      if (!values.length) note = local("No shared setpoint", "Bez společné teploty", "Aucune consigne commune", "Sin consigna común");
       scale(grids.map(g => g.id), "temperature", "set_temperature", t(lang, "target"), s => s.attributes.temperature,
         f ? [64, 68, 72, 76] : [18, 20, 22, 24], values, unit);
     }
