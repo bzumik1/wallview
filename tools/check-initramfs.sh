@@ -8,6 +8,7 @@ FILES=(
 	bin/wallview-boot
 	bin/wallview-splash
 	boot/wallview.dtb
+	boot/wallview-nspanel-pro-120.dtb
 	etc/udhcpc.script
 	lib/firmware/rtw88/rtw8723d_fw.bin
 	usr/bin/aplay

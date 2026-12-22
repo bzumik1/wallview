@@ -1,0 +1,12 @@
+diff --git a/Documentation/devicetree/bindings/display/panel/jadard,jd9365da-h3.yaml b/Documentation/devicetree/bindings/display/panel/jadard,jd9365da-h3.yaml
+index b8783eba3..214cd2268 100644
+--- a/Documentation/devicetree/bindings/display/panel/jadard,jd9365da-h3.yaml
++++ b/Documentation/devicetree/bindings/display/panel/jadard,jd9365da-h3.yaml
+@@ -17,6 +17,7 @@ properties:
+     items:
+       - enum:
+           - chongzhou,cz101b4001
++          - itead,nspanel-pro-120-panel
+           - kingdisplay,kd101ne3-40ti
+           - melfas,lmfbx101117480
+           - radxa,display-10hd-ad001
