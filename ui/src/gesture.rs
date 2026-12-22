@@ -126,6 +126,11 @@ impl Recognizer {
     }
 
     pub fn set_layout(&mut self, layout: Layout) {
+        if let Mode::Pressed { id, target: target @ Target::Segment(_), x, y } = self.mode {
+            if control::target_at(&layout, x, y) != target {
+                self.mode = Mode::Dead { id };
+            }
+        }
         self.layout = layout;
     }
 
@@ -135,6 +140,14 @@ impl Recognizer {
 
     pub fn holding(&self) -> bool {
         self.id().is_some()
+    }
+
+    pub fn touched(&self) -> Option<Target> {
+        match self.mode {
+            Mode::Pressed { target, .. } => Some(target),
+            Mode::Slider { slider, .. } => Some(Target::Slider(slider)),
+            _ => None,
+        }
     }
 
     pub fn drain(&mut self) -> Vec<Output> {
@@ -747,6 +760,18 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_replaced_during_a_press_cannot_fire_on_lift() {
+        let mut trace = Trace::opened();
+        trace.down(1, 200.0, 200.0);
+        trace.recognizer.set_layout(Layout::without_segments());
+        assert_eq!(trace.recognizer.touched(), None);
+        trace.recognizer.set_layout(Layout::default());
+        trace.up(1);
+        assert!(trace.outputs().is_empty());
+        assert_eq!(trace.recognizer.frame(), OPEN);
+    }
+
+    #[test]
     fn a_segment_is_taken_from_the_edges_the_painter_used() {
         let mut trace = Trace::opened();
         let cell = |x: f64, width: f64| control::Area { x, y: 177.0, width, height: 38.0 };
@@ -967,5 +992,21 @@ mod tests {
         assert_eq!(trace.recognizer.frame(), OPEN);
         trace.up(1);
         assert_eq!(trace.recognizer.frame(), OPEN);
+    }
+
+    #[test]
+    fn the_control_under_the_finger_is_known_until_it_lifts() {
+        let mut trace = Trace::opened();
+        assert_eq!(trace.recognizer.touched(), None);
+        trace.down(1, 50.0, 250.0);
+        assert_eq!(trace.recognizer.touched(), Some(Target::Mute));
+        trace.up(1);
+        assert_eq!(trace.recognizer.touched(), None);
+        trace.down(1, 100.0, 140.0);
+        assert_eq!(trace.recognizer.touched(), Some(Target::Slider(Slider::Volume)));
+        trace.to(1, 200.0, 140.0, 60.0);
+        assert_eq!(trace.recognizer.touched(), Some(Target::Slider(Slider::Volume)));
+        trace.up(1);
+        assert_eq!(trace.recognizer.touched(), None);
     }
 }

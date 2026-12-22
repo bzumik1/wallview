@@ -52,27 +52,33 @@ pub const SEGMENTS: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     cuts: Option<[f64; SEGMENTS - 1]>,
+    wake_word: bool,
 }
 
 impl Default for Layout {
     fn default() -> Layout {
         let third = VOICE.width / SEGMENTS as f64;
-        Layout { cuts: Some([VOICE.x + third, VOICE.x + 2.0 * third]) }
+        Layout { wake_word: true, cuts: Some([VOICE.x + third, VOICE.x + 2.0 * third]) }
     }
 }
 
 impl Layout {
     pub fn segments(cells: [Area; SEGMENTS]) -> Layout {
         let cut = |left: Area, right: Area| (left.x + left.width + right.x) / 2.0;
-        Layout { cuts: Some([cut(cells[0], cells[1]), cut(cells[1], cells[2])]) }
+        Layout { wake_word: true, cuts: Some([cut(cells[0], cells[1]), cut(cells[1], cells[2])]) }
+    }
+
+    pub fn without_wake_word(self) -> Layout {
+        Layout { wake_word: false, ..self }
     }
 
     pub fn without_segments() -> Layout {
-        Layout { cuts: None }
+        Layout { wake_word: true, cuts: None }
     }
 
     fn segment_at(&self, x: f64) -> Target {
         match self.cuts {
+            Some(cuts) if !self.wake_word && x >= cuts[1] => Target::Nothing,
             Some(cuts) => Target::Segment(cuts.iter().filter(|cut| x >= **cut).count()),
             None => Target::Nothing,
         }

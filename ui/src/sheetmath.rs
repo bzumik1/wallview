@@ -5,6 +5,15 @@ pub const STRIP: i32 = 12;
 pub const SCRIM_LEVELS: usize = 32;
 pub const SCRIM_ALPHA: u8 = 115;
 
+pub type Rows = (u32, u32);
+
+pub fn joined(first: Option<Rows>, second: Option<Rows>) -> Option<Rows> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some((first.0.min(second.0), first.1.max(second.1))),
+        (rows, None) | (None, rows) => rows,
+    }
+}
+
 const PULL_START: f64 = 9.0;
 const OPEN_AT: f64 = 144.0;
 const CLOSE_AT: f64 = 72.0;
@@ -383,6 +392,15 @@ impl Recognizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_join_into_the_smallest_range_that_holds_both() {
+        assert_eq!(joined(None, None), None);
+        assert_eq!(joined(Some((10, 20)), None), Some((10, 20)));
+        assert_eq!(joined(None, Some((10, 20))), Some((10, 20)));
+        assert_eq!(joined(Some((10, 20)), Some((40, 50))), Some((10, 50)));
+        assert_eq!(joined(Some((10, 60)), Some((20, 30))), Some((10, 60)));
+    }
 
     fn pull_to(recognizer: &mut Recognizer, y_end: f64, step_ms: f64) -> f64 {
         let mut now = 1000.0;

@@ -122,6 +122,16 @@ impl<'a> Canvas<'a> {
         Canvas { pixmap, fonts, clipped: Vec::new(), shortened: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
     }
 
+    pub fn over(fonts: &'a Fonts, pixmap: Pixmap) -> Canvas<'a> {
+        Canvas { pixmap, fonts, clipped: Vec::new(), shortened: Vec::new(), transform: Transform::from_scale(SCALE, SCALE) }
+    }
+
+    pub fn fill_rows(&mut self, top: u32, bottom: u32, color: Color) {
+        if let Some(rows) = tiny_skia::Rect::from_xywh(0.0, top as f32, SIZE as f32, (bottom - top) as f32) {
+            self.pixmap.fill_rect(rows, &Self::solid(color), Transform::identity(), None);
+        }
+    }
+
     pub fn shift(&mut self, x: i32, y: i32) {
         self.transform = Transform::from_scale(SCALE, SCALE).post_translate(x as f32, y as f32);
     }

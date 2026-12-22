@@ -18,7 +18,8 @@ STATE = {
     "wifi": {"configured": True, "connected": True, "network": "TestNet", "ssid": "TestNet", "signal_dbm": -50.0, "address": "192.0.2.10", "in_range": []},
     "home_assistant": {"origin": None, "api_key": True, "connected": True},
     "time": {"synchronized": False, "source": None, "boot_epoch": None, "zone": None},
-    "display": {"on": True},
+    "display": {"on": True, "brightness": 40, "auto": False, "auto_level": 40, "adjustment": "none", "minimum": 5, "maximum": 100, "curve": "perceptual"},
+    "voice": {"mode": "button", "wake_word_mode": None, "muted": False, "status": "idle", "volume": 30, "media_muted": False},
     "update": {"state": "idle"},
     "problems": {"temperature_sensor": False, "overheating": False, "storage": False},
     "browser": {"connected": False, "page": None},
@@ -74,12 +75,16 @@ class Agent:
         except socket.timeout:
             return False
 
-    def send(self, browser_page, signed_in=None, api_key=True, display=None, clock=None, wifi_connected=True, **browser):
+    def send(self, browser_page, signed_in=None, api_key=True, display=None, clock=None, wifi_connected=True, voice=None, language=None, **browser):
         state = dict(STATE, browser={"connected": browser_page is not None, "page": browser_page, **browser})
+        if language:
+            state["panel"] = dict(STATE["panel"], language=language)
         state["wifi"] = dict(STATE["wifi"], connected=wifi_connected)
         state["home_assistant"] = dict(STATE["home_assistant"], signed_in=signed_in, api_key=api_key)
         if display:
             state["display"] = dict(STATE["display"], **display)
+        if voice:
+            state["voice"] = dict(STATE["voice"], **voice)
         if clock:
             state["time"] = dict(STATE["time"], synchronized=True, source="ntp", zone=clock)
         self.client.sendall((json.dumps(state) + "\n").encode())
@@ -422,9 +427,12 @@ def main():
         def chroot(user, groups, command, environment, log):
             return spawn(target, work, processes, user, groups, command, environment, log)
 
+        fifo = os.path.join(runtime, "input")
+        os.mkfifo(fifo, 0o600)
+        os.chown(fifo, COMPOSITOR_UID, WAYLAND_GID)
         cage = chroot(COMPOSITOR_UID, str(WAYLAND_GID), ["/usr/bin/cage"], [
             f"XDG_RUNTIME_DIR={inside}/compositor", "WLR_BACKENDS=headless", "WLR_RENDERER=pixman", "WLR_HEADLESS_OUTPUTS=1",
-            "WLR_LIBINPUT_NO_DEVICES=1", f"CAGE_UI_UID={UI_UID}", "PATH=/usr/bin:/bin"], "cage.log")
+            "WLR_LIBINPUT_NO_DEVICES=1", f"CAGE_UI_UID={UI_UID}", f"CAGE_TEST_INPUT={inside}/compositor/input", "CAGE_TEST_OUTPUT=480x480", "PATH=/usr/bin:/bin"], "cage.log")
         if not check(wait(lambda: os.path.exists(os.path.join(runtime, "wayland-0")), 10), "cage makes its socket"):
             return
         os.chmod(runtime, 0o750)
