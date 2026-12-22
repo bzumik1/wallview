@@ -344,6 +344,17 @@ settle
 expect_call "wallview-boot reboot --health 1 Wi-Fi fast for 7200 s while inhibited" 7600
 teardown
 
+setup "panel lock: a paused agent for hours causes no restart and no reboot"
+wifi_ok
+mkdir "$ROOT/tmp/wallview-panel.lock"
+echo 9999990 > "$ROOT/stub/agent"
+fake_process 9999990 wallview-agent 2000
+for time in 100 400 1600 4000 7600 11200 14800; do at "$time"; done
+settle
+expect_no_call "S60wallview-agent" 14800
+expect_no_call "wallview-boot reboot" 14800
+teardown
+
 setup "no Wi-Fi configuration with /data mounted: boot confirmed, no network action"
 rm "$ROOT/etc/wpa_supplicant.conf"
 at 100

@@ -21,6 +21,11 @@ on:
       - "tests/userdata/**"
       - "tests/kiosk/**"
       - "tests/bluetooth/**"
+      - "tools/touchfw/*"
+      - "tools/perf/panel-touchprobe.sh"
+      - "tools/panel-lock.sh"
+      - "docs/touch-controller.md"
+      - "tests/touchfw/**"
       - ".github/workflows/shell-tests.yml"
   pull_request:
     paths:
@@ -40,6 +45,11 @@ on:
       - "tests/userdata/**"
       - "tests/kiosk/**"
       - "tests/bluetooth/**"
+      - "tools/touchfw/*"
+      - "tools/perf/panel-touchprobe.sh"
+      - "tools/panel-lock.sh"
+      - "docs/touch-controller.md"
+      - "tests/touchfw/**"
       - ".github/workflows/shell-tests.yml"
 
 jobs:
@@ -68,3 +78,29 @@ jobs:
           sudo TEST_SHELL="busybox sh" TEST_BUSYBOX=1 sh tests/bluetooth/test-bluetooth-firmware.sh
       - name: Boot tool with BusyBox ash and applets
         run: TEST_BUSYBOX=1 sh tests/health/test-boot.sh
+  touch-flash-tool:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: writer on a simulated chip
+            run: sh tests/touchfw/test-writer.sh
+          - name: scenarios on a fake panel
+            run: TEST_SHELL=dash sh tests/touchfw/test-tool.sh
+          - name: scenarios with BusyBox
+            run: >-
+              sudo apt-get update &&
+              sudo apt-get install -y --no-install-recommends busybox &&
+              TEST_SHELL=busybox sh tests/touchfw/test-tool.sh
+          - name: connection lost at every call
+            run: TEST_SHELL=dash sh tests/touchfw/test-connection.sh
+          - name: killed at every step before and during a write
+            run: TEST_SHELL=dash JOBS=4 COMMANDS_TO_KILL="session-begin flash-candidate recover" sh tests/touchfw/test-kill.sh
+          - name: killed at every step after a write
+            run: TEST_SHELL=dash JOBS=4 COMMANDS_TO_KILL="return release touch-lost session-end" sh tests/touchfw/test-kill.sh
+    name: "Touch flash tool: ${{ matrix.name }}"
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: ${{ matrix.run }}
