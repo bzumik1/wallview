@@ -41,7 +41,9 @@ The boot command is the text `boot-recovery` in `misc`, at offset 0 and at offse
 - `boot command: missing`: one or both are empty.
 - `boot command: unexpected`: one of them holds something else or cannot be read. The tool does not overwrite it: do not restart, and open an issue.
 
-If `status` prints no such line, the tool in this image is older: do not run `linux` with it, not even with `--check`, because it either refuses A/B or writes without any check.
+In every case but `ok`, run `wallview-boot hold 3600` first: for an hour the health supervisor then does not restart the panel. It does not stop a crash, a power cut or the watchdog; run it again if you need longer.
+
+If `status` prints no `boot command:` line, the tool in this image is older. Every image built before this command has such a tool, the golden on the development panel in December 2026 included. Do not run its `linux` at all, not even with `--check`: unless it refuses A/B, it writes without any check. Do not restart the panel, and open an issue.
 
 When the line says `missing`, run the check first, on the panel **(SSH)**:
 
@@ -49,14 +51,14 @@ When the line says `missing`, run the check first, on the panel **(SSH)**:
 wallview-boot linux --check <SHA-256 of the installed loader>
 ```
 
-It makes every check of the real command, prints what each of the two places holds (`command`, `empty` or `other`) and writes nothing. Go on only when it ends with `check passed; nothing written`:
+It makes every check of the real command, prints what each of the two places holds (`command`, `empty` or `other`) and writes nothing. When it refuses with `the state lock is busy`, another tool is writing: try again in a minute. For any other refusal, compare the command and the SHA-256 you typed with the record; if they are right, do not restart, and open an issue. Go on only when it ends with `check passed; nothing written`:
 
 ```
 wallview-boot linux <SHA-256 of the installed loader>
 wallview-boot status
 ```
 
-**Do not restart the panel and do not cut power until `status` says `boot command: ok`.**
+**Do not restart the panel and do not cut power until `status` says `boot command: ok`.** Then `wallview-boot release` ends the hold.
 
 The SHA-256 is the one of the loader image alone. The image is shorter than the 64 MiB `recovery` partition, so the hash of the partition, or of a dump of it, is the wrong one. Take it from one of these:
 

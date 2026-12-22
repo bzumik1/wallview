@@ -104,6 +104,14 @@ setup() {
 		-e "s|/run/wallview|$ROOT/run/wallview|g" \
 		-e "s|conv=\([a-z,]*\)|conv=\1,notrunc|g" \
 		"$BOOT_TOOL" > bin/wallview-boot
+	if [ -n "$TEST_BUSYBOX" ]; then
+		{
+			echo '#!/bin/sh'
+			echo "sleep() { \"$ROOT/bin/sleep\" \"\$@\"; }"
+			sed 1d bin/wallview-boot
+		} > bin/wallview-boot.busybox
+		mv bin/wallview-boot.busybox bin/wallview-boot
+	fi
 	if real_paths bin/wallview-boot; then
 		echo "the copy of wallview-boot still names the paths above, not running it"
 		exit 1
@@ -143,7 +151,17 @@ exit 0
 EOF
 	PATH=$ROOT/bin:$ORIGINAL_PATH
 	export PATH
-	for command in reboot sync sleep pidof; do
+	guarded="reboot sync sleep pidof"
+	if [ -n "$TEST_BUSYBOX" ]; then
+		guarded="reboot sync pidof"
+		"$TEST_SHELL" -c "$(sed -n 2p bin/wallview-boot); sleep 60"
+		if [ "$(cat calls)" != "sleep 60" ]; then
+			echo "$TEST_SHELL does not run the sleep stub, not running wallview-boot"
+			exit 1
+		fi
+		: > calls
+	fi
+	for command in $guarded; do
 		if [ "$("$TEST_SHELL" -c "command -v $command")" != "$ROOT/bin/$command" ]; then
 			echo "$TEST_SHELL does not run $command from PATH, not running wallview-boot"
 			exit 1
@@ -828,6 +846,25 @@ expect_long 0 16384
 restored "slow writer" "8 0 "
 teardown
 
+ab_setup "A/B: a failing part of the writer leaves an accepted form that a second run finishes"
+misc_surroundings
+cp dev/mmcblk0p3 misc.expected
+printf boot-recovery | dd of=misc.expected bs=1 seek=16384 conv=notrunc 2>/dev/null
+stub head <<EOF
+#!/bin/sh
+case "\$*" in *"51 /dev/zero") exit 1 ;; esac
+exec "$REAL_HEAD" "\$@"
+EOF
+: > writes
+boot linux "$LOADER_SHA"
+expect_status 3
+expect_writes "8 "
+cmp -s misc.expected dev/mmcblk0p3 || fail "not exactly the short command at offset 16384"
+rm bin/head
+expect_long 0
+restored "second run" "0 "
+teardown
+
 ab_setup "A/B: linux --check makes every check and never writes"
 for system in A golden; do
 	for first in command empty; do
@@ -1119,24 +1156,25 @@ for system in A golden; do
 done
 teardown
 
-setup "legacy: linux writes the boot command as before, with or without an argument"
-for argument in "" anything; do
-	dd if=/dev/zero of=dev/mmcblk0p3 bs=512 count=2048 2>/dev/null
-	boot linux $argument
-	expect_status 0
-	[ "$(sector 0)" = boot-recovery ] && [ "$(sector 32)" = boot-recovery ] || fail "legacy linux $argument: '$(cat out)'"
-done
+setup "legacy: linux without an argument writes the boot command as before"
+boot linux
+expect_status 0
+[ "$(sector 0)" = boot-recovery ] && [ "$(sector 32)" = boot-recovery ] || fail "legacy linux: '$(cat out)'"
 teardown
 
-setup "legacy: an option never reaches the write"
+setup "legacy: linux with any argument writes nothing"
 sha=$(printf '%064d' 0)
-for arguments in "--check $sha" --check "--chek $sha" "$sha --check" -x; do
-	dd if=/dev/zero of=dev/mmcblk0p3 bs=512 count=2048 2>/dev/null
-	cp dev/mmcblk0p3 misc.before
-	boot linux $arguments
+long_dash=$(printf '\342\200\224check')
+cp dev/mmcblk0p3 misc.before
+for arguments in "$sha" anything "check $sha" "$long_dash $sha" "--check $sha" --check "--chek $sha" "$sha --check" -x ""; do
+	if [ -n "$arguments" ]; then
+		boot linux $arguments
+	else
+		boot linux ""
+	fi
 	expect_status 1
-	grep -q '^refusing linux: .*; nothing written$' out || fail "legacy linux $arguments: '$(cat out)'"
-	cmp -s misc.before dev/mmcblk0p3 || fail "legacy linux $arguments: misc was written"
+	grep -qx 'refusing linux: on the legacy layout linux takes no argument; nothing written' out || fail "legacy linux '$arguments': '$(cat out)'"
+	cmp -s misc.before dev/mmcblk0p3 || fail "legacy linux '$arguments': misc was written"
 done
 teardown
 

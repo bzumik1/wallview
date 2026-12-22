@@ -173,10 +173,10 @@ refuse_linux() {
 }
 
 boot_message() {
-	printf boot-recovery
-	head -c 51 /dev/zero
-	printf 'recovery\n'
-	head -c 1975 /dev/zero
+	printf boot-recovery &&
+		head -c 51 /dev/zero &&
+		printf 'recovery\n' &&
+		head -c 1975 /dev/zero
 }
 
 restore_boot_command() {
@@ -510,17 +510,16 @@ arm)
 	;;
 linux | android | reset | confirm | rescue | install | promote)
 	if [ "$1" = linux ] && [ $# -gt 1 ]; then
+		! legacy_layout linux || refuse_linux "on the legacy layout linux takes no argument"
 		if [ "$2" = --check ]; then
 			ab_check=yes
+			shift
 		else
 			case " $*" in *" -"*) refuse_linux "unknown option" ;; esac
 		fi
-		if ! legacy_layout linux || [ -n "$ab_check" ]; then
-			shift
-			[ -z "$ab_check" ] || shift
-			restore_boot_command "$@"
-			exit 0
-		fi
+		shift
+		restore_boot_command "$@"
+		exit 0
 	fi
 	require_legacy "$1"
 	misc=${legacy_disk}p3
