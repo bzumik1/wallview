@@ -397,6 +397,21 @@ async def scenario(device):
     check("B is good, A keeps 2026.12.1 as good, tries 0", status.get("slot_b_status") == "good" and status.get("slot_a_status") == "good" and status.get("slot_a_version") == "2026.12.1" and status.get("tries") == "0", str(status))
     device.checkpoint("2026.12.2 installed into slot B and marked good")
 
+    print("\n== one record copy becomes unreadable after mark-good", flush=True)
+    for copy in ("0", "1"):
+        rewrite(work("unreadable-copy"), copy)
+        for attempt in range(1, 5):
+            await device.start("B", f"copy {copy} unreadable, start {attempt}: the frozen loader starts slot B", userspace=False)
+            status = record()
+            check(f"copy {copy} unreadable, start {attempt}: slot B is good in the surviving copy", status.get(f"record_copy_{copy}") == "read-error" and status.get("slot_b_status") == "good", str(status))
+            healthy()
+            check(f"copy {copy} unreadable, start {attempt}: tries 0", record().get("tries") == "0", str(record().get("tries")))
+        remove(work("unreadable-copy"))
+    await device.start("B", "both copies readable again: the frozen loader starts slot B")
+    phase, detail = await panel.last_update("good")
+    check("the last update is still 2026.12.2, marked good", phase == "good" and "2026.12.2" in detail, f"{phase}: {detail}")
+    healthy()
+
     print("\n== 2026.12.5 refused by the pre-install handler", flush=True)
     publish("2026.12.5")
     before = fields(read(RESULT)).get("id")

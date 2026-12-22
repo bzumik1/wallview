@@ -207,7 +207,7 @@ impl Presence {
         if self.sensitivity() == sensitivity {
             return;
         }
-        let stored = storage::write_durably(SETTINGS_FILE, format!("sensitivity={sensitivity}\n").as_bytes());
+        let stored = storage::write_setting(SETTINGS_FILE, format!("sensitivity={sensitivity}\n").as_bytes());
         match stored {
             Ok(()) => self.shared.state.lock().unwrap().sensitivity = sensitivity,
             Err(error) => {

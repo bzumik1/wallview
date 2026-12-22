@@ -7,6 +7,11 @@ WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=${IMAGE:-$WALLVIEW/out/recovery-wallview.img}
 SSH_OPTIONS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10)
 
+case "$SLOT" in
+loader | primary | golden) ;;
+*) echo "slot must be loader, primary or golden" >&2; exit 2 ;;
+esac
+
 panel() {
 	ssh "${SSH_OPTIONS[@]}" "root@$PANEL" "$@"
 }
@@ -27,6 +32,13 @@ reboot_panel() {
 }
 
 upload_tool() {
+	local probe reply
+	probe=$(sed -n '/^legacy_layout() {$/,/^}$/p' "$WALLVIEW/initramfs/wallview-boot")
+	if [ -z "$probe" ] || ! reply=$(panel "$probe
+legacy_layout install && echo legacy") || [ "$reply" != legacy ]; then
+		echo "cannot confirm the legacy layout, refusing install" >&2
+		exit 1
+	fi
 	panel "cat > /tmp/wallview-boot" < "$WALLVIEW/initramfs/wallview-boot"
 }
 

@@ -148,11 +148,11 @@ If a new kernel does not come back, unplug and repeat step 4: the image in `reco
 
 Do this while the panel is still open.
 
-1. Make sure all slots hold an image that boots with Wi-Fi: `install-panel.sh <ip> loader`, `install-panel.sh <ip> primary`, reboot, check, `wallview-boot promote`.
+1. Verify that the loader, primary and golden already contain images that boot with Wi-Fi. The [legacy installer](#legacy-layout-check) requires an existing full legacy primary and a recognised boot role. A blank panel or a recovery-only image needs separate provisioning before assembly.
 2. On the panel: `wallview-boot linux`.
 3. Unplug and plug the charger **without** BOOT. The panel must come up with display and Wi-Fi on its own.
 4. Hold BOOT and plug into the PC: `rkdeveloptool ld` must show `Loader`. With the vendor DTB in `recovery` U-Boot still sees the button and the USB PHY.
-5. Unplug, assemble, connect mains. From now on everything is done over Wi-Fi; to go back to Android run `wallview-boot android` and reboot. That works only while `system` still holds Android, as on the layout this guide sets up. The A/B migration of the [OTA design](ota.md#migration-of-the-development-panel) overwrites `system`; after that the command leaves a vendor boot that does not come back by itself (a boot loop per the [OTA failure table](ota.md#power-cut-or-failure-at-each-step), or a stop in Loader mode once Android's init fails to mount `system`; inferred, never tried) instead of WallView, and only the BOOT button or USB, with the panel opened, gets it back: BOOT with a charger for one start of `recovery`, then `wallview-boot linux`, or Loader mode and writing BCB `boot-recovery` from there.
+5. Unplug, assemble and connect mains. Use `wallview-boot android` only if you have independently confirmed that `system` still holds a working Android installation. A/B repurposes that partition. Current tools refuse the command there. Older copies can leave the unit unreachable.
 
 ## Two-stage boot
 
@@ -162,7 +162,7 @@ The loader and the slots currently contain the same image; the loader is a separ
 
 ## Autoboot, slots and fallbacks
 
-This section describes the legacy layout, which a panel set up with this guide has. On the A/B layout, after the [migration](ota.md#migration-of-the-development-panel), `cache` 0–64 MiB holds the boot copy of the active slot, golden is a rescue system that repairs the boot copy and retries or switches slots, golden resets the counter itself, as do the good slot's mark-good and `wallview-state userspace-up` ([counter writers](ota.md#counter-writers)), and updates are RAUC bundles; `wallview-boot install`, `promote` and `install-panel.sh` are not used in normal operation there, since they bypass the state record ([WallView OS: eMMC layout](wallview-os.md#emmc-layout), [OTA: golden](ota.md#golden)).
+This section describes the legacy layout, which a panel set up with this guide has. On the A/B layout, after the [migration](ota.md#migration-of-the-development-panel), `cache` 0–64 MiB holds the boot copy of the active slot, golden is a rescue system that repairs the boot copy and retries or switches slots, golden resets the counter itself, as do the good slot's mark-good and `wallview-state userspace-up` ([counter writers](ota.md#counter-writers)), and updates are RAUC bundles. The [legacy commands](#legacy-layout-check) refuse A/B, except `linux <loader SHA-256>`, which has its own checks there ([lost boot command](recovery.md#lost-boot-command-on-ab)).
 
 For an assembled panel (no BOOT button, no USB, mains power) the BCB `boot-recovery` is written to `misc`; U-Boot then selects `recovery` on every power-up, still running on the vendor DTB. BOOT + PC still gives Loader mode with the BCB set (tested).
 
@@ -205,14 +205,26 @@ Commands on the panel (`wallview-boot`):
 | `wallview-boot health <n>` / `proven <identity>` | health supervisor reboot counter / proven-slot marker |
 | `wallview-boot reboot [--force] [--reset-tries] [--health <n>] <reason>` | reboot with the hardware watchdog armed, see [Unattended recovery](wallview-os.md#wallview-boot-reboot) |
 
-From the Mac, `tools/install-panel.sh <panel-ip> <loader|primary|golden>` uploads `out/recovery-wallview.img` (or `IMAGE=…`) and the repository's `wallview-boot`, and runs `wallview-boot install` with it. It reboots with `wallview-boot reboot --force`.
+### What changes on the panel
+
+A full development image can [format Android data](wallview-os.md#browser-file-system-userdata). Stop on stock or unknown layouts.
+
+### Legacy layout check
+
+The host runs the read-only layout check over SSH before uploading the tool or image and repeats it after a rescue reboot. The writer takes the metadata lock and checks again before `install`, `promote`, `linux`, `android`, `rescue`, `reset`, `confirm` or `reboot --reset-tries`. Ordinary reboots and the RAUC hold and release commands remain available on A/B.
+
+A supported legacy panel boots as primary or golden without a RAUC slot or test argument. The seven relevant partitions must have unique names and the expected positions and sizes on one eMMC. Both record sectors must be zero. The primary in `cache` must have an Android boot header without a RAUC slot and an EROFS at 64 MiB. Neither `stback` nor `system` may have a slot boot image or slot EROFS. The old `system` must show ext4 or a standalone EROFS. Only ext4 passes the additional Android check. A filesystem signature cannot establish whether Android still boots.
+
+An unknown layout, failed probe or busy lock stops the legacy operation. A supervisor reboot with `--health` still proceeds without resetting tries, subject to the normal reboot holds. Do not clear metadata to make the check pass. On A/B use [RAUC](ota.md) for a signed update and the state tool for rescue maintenance. Leave the installed loader alone.
+
+For a recognised legacy installation, `tools/install-panel.sh <panel-ip> <loader|primary|golden>` uploads the repository's `wallview-boot` and the selected image. Use `IMAGE=…` to select a [full primary image](wallview-os.md#building-and-installing-a-full-slot) for `primary`. The default `out/recovery-wallview.img` contains only the boot image.
 
 Never write `primary` while the system runs from the root file system in that slot: the EROFS changes under the running system, programs fail with "Structure needs cleaning" and even SSH stops working (happened once on 2026-11-26, a power cycle was needed). `wallview-boot install primary` therefore refuses when `/` is EROFS. `install-panel.sh` handles it: it runs `wallview-boot rescue`, reboots into `golden`, installs, runs `wallview-boot reset` and reboots into the new `primary`.
 
 Update procedure:
 
 1. Build and test with `kexec-panel.sh` (only in RAM).
-2. `install-panel.sh <ip> primary`, then `reboot -f` on the panel (done by the script when it went through `golden`): the loader starts the new `primary`.
+2. `IMAGE=out/wallview-primary.img tools/install-panel.sh <ip> primary`, then `reboot -f` on the panel (done by the script when it went through `golden`): the loader starts the new `primary`.
 3. Check display, Wi-Fi and `wallview-boot status` (counter back to 0 after about a minute).
 4. `wallview-boot promote`.
 

@@ -20,8 +20,8 @@ FILES=(
 	usr/sbin/kexec
 )
 APPLETS=(
-	sh ash cat chmod cp cpio cut dd devmem dmesg echo getty grep head hostname ifconfig ip ln losetup ls mkdir
-	mount mv od printf reboot rm route sed seq setsid sha256sum sleep switch_root sync tar telnetd test tr true
+	sh ash cat chmod cp cpio cut dd devmem dmesg echo flock getty grep head hexdump hostname ifconfig ip ln losetup ls mkdir
+	mount mv od printf reboot rm route sed seq setsid sha1sum sha256sum sleep switch_root sync tar telnetd test tr true
 	udhcpc umount watchdog wc yes zcat
 )
 

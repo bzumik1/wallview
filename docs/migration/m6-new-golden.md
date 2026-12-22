@@ -22,6 +22,8 @@ shasum -a 256 candidate.img | tee SHA256SUMS
 
 ## Preconditions
 
+**Stop:** do not run `write-golden` from a release in which golden does not return to a good slot by itself when one record copy is unreadable (`docs/ota.md`, "`write-golden`"). No release has that yet.
+
 1. M5 is done, and `S` is good and primary: `panel 'wallview-state status'` says `booted=S`, `primary=S`, S's `slot_<a|b>_status=good`, `manual_good=1`, `tries=0`.
 2. `backup` still has the golden reference of M0, and `golden_length`/`golden_sha256` in `status` are those of M0.
 3. The pull request that adds `write-golden` is merged, its commands are in this file (section "The write"), and `risk-reviewer` has passed them.

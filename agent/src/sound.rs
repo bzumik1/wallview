@@ -243,7 +243,7 @@ impl Sound {
         let mut next = self.settings();
         change(&mut next);
         if next != self.settings() {
-            match storage::write_durably(SETTINGS_FILE, format_settings(&next).as_bytes()) {
+            match storage::write_setting(SETTINGS_FILE, format_settings(&next).as_bytes()) {
                 Ok(()) => {
                     *self.shared.settings.lock().unwrap() = next;
                     if !next.enabled {

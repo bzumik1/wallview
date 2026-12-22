@@ -1,11 +1,13 @@
 # M5: a real update into B, then two deliberate failures
 
-Slot A is good and primary. A newer Dev release is installed from the update entity in Home Assistant into B, as every later update will be, and passes its trial with the manual mark-good. Then two bundles that must fail are installed into A over SSH: one that never becomes healthy, one whose kernel hangs after the watchdog probe. Each must end in today's golden by itself, and each is repaired by hand from there back to B.
+**Historical procedure. Do not start.** Recovery from golden requires a separately reviewed replacement.
+
+Slot A is good and primary. A newer Dev release is installed from the update entity in Home Assistant into B, as every later update will be, and passes its trial with the manual mark-good. Then two bundles that must fail are installed into A over SSH: one that never becomes healthy, one whose kernel hangs after the watchdog probe. The test depended on a manual repair after each failure. That repair is unavailable.
 
 - **Lock text:** `<agent> · OTA M5 update into B`
 - **Writes on the panel:** `system` (the update, by RAUC), `stback` twice (the failing bundles, by RAUC), `cache` 0–64 MiB (each `set-primary`, and the repairs), `metadata`, the counter.
 - **Review:** `risk-reviewer`; covered by Jakub's one confirmation ([README](README.md#approvals-power-and-the-screen)); the agent switches the power with the plug.
-- **Way back:** each failure ends in today's golden; the [repair from golden](#repair-from-todays-golden) restores B's saved boot copy and makes B primary again. A kernel that hangs before the `dw_wdt` probe needs the [breaker procedure](../ota.md#breaker-procedure); a good B without SSH needs [three power cuts in a row](#a-good-b-without-ssh). Before part 1 the [way back to the legacy system](#way-back-before-part-1) runs from A. From any state, the [way back from any state before M6](README.md#way-back-from-any-state-before-m6) still holds, because `cache` 64–320 MiB is never written.
+- **Way back unavailable.** A failed trial can reach golden, where the legacy installer refuses the disk layout.
 
 ## Rebooting
 
@@ -34,7 +36,7 @@ The reboot runs in the background, so an SSH call hanging on the dead connection
 
 ## `Start` in #7
 
-> Start: OTA M5, the Dev release into B through the update entity (manual mark-good), then two failing bundles into A over SSH (no browser; a kernel that hangs after the watchdog probe), each ending in today's golden. Lock `<agent> · OTA M5 update into B` (gone at each reboot, taken again at once). Way back: from golden, B's saved boot copy back into `cache` 0–64 MiB, A bad, B primary, counter 0; a hang before the watchdog probe needs two power cuts with the plug; a good B without SSH needs three in a row.
+The original message promised a restore from golden. That procedure is unavailable.
 
 ## Way back before part 1
 
@@ -67,13 +69,13 @@ panel 'wallview-state status'
    RAUC refuses to extract a bundle from the VM's virtiofs share ("bundle is stored on an unsafe filesystem", seen in M2), so the bundle is copied to the VM's own `/var/tmp`, its SHA-256 checked again, extracted there and the result copied back. The bundle is the one Home Assistant will install; the extract is only the source of the failing bundles.
 2. The last resort works before anything is written, as in M4 command 1: Home Assistant answers, `switch.zasuvka` reads `on`, and a `switch.turn_on` on it succeeds. Stop otherwise. Then the lock, the state before: `"$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M5 update into B"`, `panel 'wallview-state status' > "$STORE/m5/status-before.txt"`.
 3. Read `latest_version` of the panel's OS update entity (`update.<device>_wallview_os`) once more: it must equal `$version_b`; stop if it differs (the Dev channel moved; a #7 request for no Dev release during M5 has been posted). Then the agent, through Home Assistant (`update.install` on that entity): Install. The agent downloads, RAUC writes B, the backend runs `set-primary B`, the agent reboots. Watch "Last update" go through downloading, installing; note the time of the reboot.
-4. Wait as in M4 command 5, but the loop starts, and the 25 minutes count, only after SSH has dropped: `until ! panel true 2>/dev/null; do sleep 5; done; date`. If the panel then answers with `rauc.slot=A` and "Last update" still reads downloading or installing, it was not the reboot: run the loop again. If "Last update" reads failed, or SSH has not dropped 30 minutes after Install, stop and report; `primary=A` is unchanged. Take the lock again and read `panel 'cat /proc/cmdline'` first: `wallview.slot=golden` means B's trial failed; [repair from golden](#repair-from-todays-golden) with `$STORE/m4/slot-a-boot-copy.img` and A in place of B (A primary, B bad), and report. If neither B nor golden answers within 25 minutes of the reboot, it is a hang before the watchdog probe: the agent runs the breaker procedure with the plug ([README](README.md#approvals-power-and-the-screen)). Otherwise check B as in M4 command 6, saved to `$STORE/m5/trial-b.txt`: `rauc.slot=B`, `VERSION_ID` is `$version_b`, `wallview-init: guard mode: trial`, `booted=B`, `slot_b_status=trial`, `slot_b_version=$version_b`, `slot_a_status=good`, `manual_good=1`, `tries=1`; the guard's line `slot B is on trial: reboot at 600 s of uptime unless it is marked good` (match on `reboot at 600 s`; an empty grep means "not proven", not "mode none"); the agent and the browser run. "Last update" = verifying.
+4. Wait as in M4 command 5, but the loop starts, and the 25 minutes count, only after SSH has dropped: `until ! panel true 2>/dev/null; do sleep 5; done; date`. If the panel then answers with `rauc.slot=A` and "Last update" still reads downloading or installing, it was not the reboot: run the loop again. If "Last update" reads failed, or SSH has not dropped 30 minutes after Install, stop and report; `primary=A` is unchanged. Take the lock again and read `panel 'cat /proc/cmdline'` first: `wallview.slot=golden` means B's trial failed; [stop in golden](#repair-from-todays-golden) and report. If neither B nor golden answers within 25 minutes of the reboot, it is a hang before the watchdog probe: the agent runs the breaker procedure with the plug ([README](README.md#approvals-power-and-the-screen)). Otherwise check B as in M4 command 6, saved to `$STORE/m5/trial-b.txt`: `rauc.slot=B`, `VERSION_ID` is `$version_b`, `wallview-init: guard mode: trial`, `booted=B`, `slot_b_status=trial`, `slot_b_version=$version_b`, `slot_a_status=good`, `manual_good=1`, `tries=1`; the guard's line `slot B is on trial: reboot at 600 s of uptime unless it is marked good` (match on `reboot at 600 s`; an empty grep means "not proven", not "mode none"); the agent and the browser run. "Last update" = verifying.
 5. Mark good as in M4 command 7, on its conditions, between 60 s and 9:00. Home Assistant does not show the health result: while B is on trial, "Last update detail" reads "`$version_b` runs on trial until it is marked good". The health line is read on the panel, and uptime and the last health line are checked again in the same command as the mark-good:
    ```sh
    panel 'u=$(cut -d. -f1 /proc/uptime); echo "uptime $u"; [ "$u" -ge 60 ] && [ "$u" -lt 540 ] && dmesg | grep "wallview-health: trial:" | tail -1 | grep -q "health passed, waiting for manual mark-good" && wallview-state mark-good --manual && kill -USR1 $(pidof wallview-guard) && echo marked'
    ```
    If `marked` does not print, read `panel 'wallview-state status'` first: `mark-good` may have succeeded with only the `kill` failing (the guard re-reads the record within 30 s). Otherwise read again with M4 command 7's read command and decide on its conditions.
-   The guard logs `slot B is marked good: plain feeder`, `slot_b_status=good`; "Last update" becomes good. If a condition fails by 9:00, do not mark good: B's trial fails by itself and ends in today's golden; then [repair from golden](#repair-from-todays-golden) with `$STORE/m4/slot-a-boot-copy.img` and A in place of B (A primary, B bad), and report.
+   The guard logs `slot B is marked good: plain feeder`, `slot_b_status=good`; "Last update" becomes good. If a condition fails by 9:00, do not mark good: B's trial fails by itself and ends in today's golden; [stop in golden](#repair-from-todays-golden) and report.
 6. The good path: the last-resort check of step 2 again, then one more reboot as in M4 command 8 (tag `m5-good`): `m5_reboot m5-good`, with the wait loop cut to about 5 minutes (20 tries). In B again, `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`; `slot_b_status=good`, and the counter, 1 at first, reads 0 once userspace is up. If B does not answer SSH within that, it is [a good B without SSH](#a-good-b-without-ssh); from here its repair is A's boot copy, as in steps 4 and 5, and M5 does not continue.
 7. Before part 2, in the good B, the cold start of the kernel's watchdog settings:
    ```sh
@@ -178,25 +180,11 @@ If neither A nor golden answers within 30 minutes of the reboot for `fail-browse
 
 ### Repair from today's golden
 
-`panel 'cat /proc/cmdline'` shows `wallview.slot=golden`; take the lock again. Today's golden does not mount `/data`, so what survived is read only after the repair, from B (see the end of this section). Then:
-1. `golden_hold` prints `golden-hold` (stop otherwise); then `panel '/tmp/wallview-state status'`, to see the record before anything is written.
-2. The image is `IMG=$STORE/m5/slot-b-boot-copy.img` (`$STORE/m4/slot-a-boot-copy.img` in part 1 steps 4, 5 and 6): `[ -s "$IMG" ] && [ "$(wc -c < "$IMG" | tr -d ' ')" = "$(bootlen "$IMG")" ] && grep -q "$(shasum -a 256 < "$IMG" | cut -d' ' -f1)  $(basename "$IMG")" "$(dirname "$IMG")/SHA256SUMS" && echo boot-copy-ok` (stop otherwise). Then `IMAGE=$IMG "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
-3. Each command with a dry run first (`golden_hold` uploaded the state tool):
-   ```sh
-   for c in "slot-set A status=bad reason=trial-failed" "slot-set B primary" "tries 0"; do
-   	panel "/tmp/wallview-state --admin --dry-run $c && /tmp/wallview-state --admin $c" || break
-   done
-   panel '/tmp/wallview-state status'
-   ```
-   `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `manual_good=1`, `tries=0`. `$STORE/m2/wallview-state` is the tool M2 used; if a release since then changed the record format (`status` from it says `record=unknown-format`), stop: the tool of B's release (`usr/sbin/wallview-state` in `rootfs.erofs`) is used only after a review in #54.
-4. `m5_reboot m5-repair`. B starts good: `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot B is good: plain feeder`, `booted=B`, the counter goes from 1 to 0. If B does not answer SSH within about 5 minutes of the drop, it is [a good B without SSH](#a-good-b-without-ssh).
-5. Take the lock again. What survived, from B, to `$STORE/m5/$f/`: `panel 'tail -6 /data/wallview/log/boots; ls -l /data/wallview/pstore'` and the pstore files of the failed boots (the hang's panic message, `VFS: Unable to mount root fs`, for `fail-hang`).
-
-Only after the repair of `fail-browser` succeeded does `fail-hang` follow.
+**Stop here.** The [legacy layout check](../bring-up-guide.md#legacy-layout-check) refuses the saved image even from golden after M2. Leave golden running. Do not write `cache`, change or clear either state record, adjust the counter or reboot. Preserve the images and logs for independent review. USB loader repair cannot restore the boot copy.
 
 ## A good B without SSH
 
-After part 1 step 5, B is good: its guard never reboots, and the health service sets the counter to 0 about 60 s after userspace is up, with or without Wi-Fi. Two power cuts then end at counter 2, which is B again. So if B does not answer SSH within about 5 minutes of a reboot, the agent cuts the power three times in a row, each start cut at 30 s after its `on` (off, at least 10 s, on, off at 30 s, at least 10 s, on, off at 30 s, at least 10 s, on). The third start is golden: wait for SSH and require `wallview.slot=golden` on the command line. If golden does not answer within 5 minutes of the third `on`, one more such cycle (off at 30 s, at least 10 s, on) at a time until it does. From golden, reached after part 1 step 6, the repair is as in part 1 steps 4 and 5: the [repair from golden](#repair-from-todays-golden) with `$STORE/m4/slot-a-boot-copy.img`, `slot-set B status=bad reason=trial-failed`, `slot-set A primary`, `tries 0`; the report names this case and M5 does not continue. Reached after a part 2 repair, the repair is the one in that section, with B's boot copy.
+If golden starts, stop there. Leave the boot copy, both records and the counter untouched.
 
 ## The end
 
@@ -204,8 +192,8 @@ After part 1 step 5, B is good: its guard never reboots, and the health service 
 2. `panel 'wallview-state status'`: `booted=B`, `primary=B`, `slot_b_status=good`, `slot_b_version=$version_b`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `manual_good=1`, `tries=0`. Save it to `$STORE/m5/status-after.txt`.
 3. Delete the failing bundles' build inputs in the VM's `/var/tmp` if any remain (`ls -d /var/tmp/m5-root.*`), never anything else there. The bundles stay in `$STORE/m5`.
 
-Release the lock. From here the way back from B is "Previous version" only once A holds a good image again; until M6, the way back from any state is in the [README](README.md#way-back-from-any-state-before-m6).
+Release the lock. From here the way back from B is "Previous version" only once A holds a good image again. The [full legacy restore](README.md#way-back-from-any-state-before-m6) is unavailable.
 
 ## `Done` in #7
 
-> Done: OTA M5. `$version_b` installed into B from the update entity, trial passed with manual mark-good. A bundle without a browser and a kernel that hangs after the watchdog probe each ended in today's golden by themselves (… and … minutes); repaired to B each time (the agent had no record of them: "Last update" unchanged, no hold). B good primary, A bad (trial failed), manual mark-good on. Way back: from today's golden, B's saved boot copy, A bad, B primary, counter 0; to reach golden from a good B without SSH, three power cuts in a row with the plug, each start cut at 30 s. Lock released.
+The original message promised a restore from golden. That procedure is unavailable.

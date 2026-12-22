@@ -6,13 +6,15 @@ Most steps below were written for the development setup. Two layouts exist: the 
 
 ## Safety first
 
+The current [legacy layout check](bring-up-guide.md#legacy-layout-check) refuses the legacy installer, BCB changes and counter resets on A/B or ambiguous media. Older copies can still perform the dangerous operations described below. Keep the running rescue system intact if the check refuses. A one-shot boot does not verify the loader or the slots. The one BCB change allowed on A/B is restoring a [lost boot command](#lost-boot-command-on-ab) with the SHA-256 of the installed loader. Do not bypass the guard or rewrite the loader. USB repair of confirmed loader damage cannot restore `cache`.
+
 - **The panel runs on mains voltage (230 V AC).** Switch it off at the breaker before you take it off the wall, and never connect mains while it is open ([bring-up guide](bring-up-guide.md#what-you-need)). Everything that needs USB or the BOOT button needs the panel opened.
 - **These steps can leave the panel without a way back. Do not take them to "try something":**
   - writing a BCB command into `misc` while `recovery` holds an image whose `RSCE` resource (block 13) does not carry the vendor device tree, or writing such an image into `recovery` while the BCB is set: U-Boot hangs on the mainline device tree and then ignores the BOOT button ([incident 2026-11-11](incident-2026-11-11-recovery-boot.md), [vendor U-Boot behaviour](phase0-findings.md#vendor-u-boot-behaviour), [two-stage boot](bring-up-guide.md#two-stage-boot));
   - writing `recovery` (`wallview-boot install loader`, `install-panel.sh … loader`): with the BCB set, as autoboot always has it, a torn or wrong write is expected to leave U-Boot without the vendor device tree and without Loader mode, opened or not (see the first point); on a panel you cannot open, even a clean write of a loader that does not start needs the panel opened ([OTA constraints](ota.md#constraints-and-facts));
   - writing golden (`backup`) any other way than `wallview-state write-golden` on the A/B layout: `wallview-boot promote` there copies the boot copy, whose `rauc.slot=` makes golden boot that slot again, and `wallview-boot install golden` or `install-panel.sh <ip> golden` bypass the state record ([`write-golden`](ota.md#write-golden)); on the legacy layout, writing golden (`wallview-boot install golden`, `install-panel.sh <ip> golden`, `wallview-boot promote`) with an image that has not first booted as a slot through the loader, or sending the panel into an unproven golden (`wallview-boot rescue`): from the third start the loader always prefers a loadable golden, so a golden that hangs is never left ([migration rules](ota.md#migration-of-the-development-panel), [`write-golden`](ota.md#write-golden));
   - writing `uboot`, `trust`, `boot`, `kernel`, `resource` or the partition table: `uboot` and `trust` are the bootloader itself, and U-Boot takes its device tree from `boot` whenever the BCB is clear, before it checks the BOOT button ([OTA constraints](ota.md#constraints-and-facts), [vendor U-Boot behaviour](phase0-findings.md#vendor-u-boot-behaviour));
-  - clearing the BCB (`wallview-boot android`): on the legacy layout, while `system` still holds Android, Android is expected to restore its stock `recovery` (a normal power-up with a clear BCB and WallView in `recovery` started Android on 2026-11-25, before the first slot tests; this path itself is not tried) and coming back needs Loader mode; once WallView wrote `system`, the vendor boot is not expected to come back by itself (inferred, [step 7](bring-up-guide.md#step-7-autoboot-and-assembly)) and needs BOOT + charger, then `wallview-boot linux`, or Loader mode (panel opened); on the A/B layout Android no longer exists, so the panel is expected to boot-loop (not tried) until it is opened: BOOT + phone charger boots the loader in `recovery` once, after which **(SSH)** `wallview-boot linux` sets the BCB again, or Loader mode ([commands](bring-up-guide.md#autoboot-slots-and-fallbacks), [migration M2](ota.md#migration-of-the-development-panel));
+  - clearing the BCB (`wallview-boot android`). This changes the boot target without restoring Android or its data. A/B and some older experiments overwrote `system`. A full development image can also [erase Android data](bring-up-guide.md#what-changes-on-the-panel) on the legacy layout.
   - writing a slot while the system runs from it ([autoboot, slots and fallbacks](bring-up-guide.md#autoboot-slots-and-fallbacks));
   - flashing the touch controller ([flashing procedure](touch-controller.md#flashing-procedure), [`tools/touchfw/README.md`](../tools/touchfw/README.md));
   - changing the Zigbee radio firmware: the upgrade from the factory image is one-way, a generic Silicon Labs image locks the radio out, and a partial upload must never be reset or power-cycled ([way back](zigbee-radio-firmware.md#way-back)).
@@ -25,14 +27,51 @@ Most steps below were written for the development setup. Two layouts exist: the 
 3. Before the panel is closed, check that BOOT + PC still gives Loader mode ([step 7](bring-up-guide.md#step-7-autoboot-and-assembly)).
 4. Keep a way in that does not depend on the change: SSH keys that golden can use ([golden, access from `/data`](ota.md#golden)), and a USB-UART adapter for the debug console ([board notes](board-nspanel-pro-86.md#debug-console)).
 5. Back up ZHA before any radio change ([before any flash](radio-modes.md#before-any-flash)).
-6. After installing the loader, keep its image and SHA-256: on the A/B layout it is the only image that may be written back into `recovery` ([migration M0](ota.md#migration-of-the-development-panel)); your full backup holds the stock `recovery`.
+6. After installing the loader, keep its image and the SHA-256 of the image file: on the A/B layout it is the only image that may be written back into `recovery` ([migration M0](ota.md#migration-of-the-development-panel)); your full backup holds the stock `recovery`.
 
 SSH runs on every image, but CI and release images have no key built in: it is read from `/data/wallview/ssh/authorized_keys`, and the planned way to add one (a confirmation on the panel, [production image](ota.md#production-image-and-development-access)) is not built yet. Steps marked **(SSH)** need a local build with `local/ssh/authorized_keys` or a key already on `/data`.
+
+## Lost boot command on A/B
+
+The boot command is the text `boot-recovery` in `misc`, at offset 0 and at offset 16384. The vendor U-Boot reads the one at 16 KiB and starts the loader in `recovery` while it is there. Without it the next start is the vendor's own, which after the A/B migration is expected not to start the panel (not tried). On the development panel the word `recovery` and a line feed follow 64 bytes after the command; the tool accepts the command with or without them and writes it with them.
+
+**(SSH)** `wallview-boot status` only reads. One of its lines starts with `boot command:`:
+
+- `boot command: ok`: both places hold the command.
+- `boot command: missing`: one or both are empty.
+- `boot command: unexpected`: one of them holds something else or cannot be read. The tool does not overwrite it: do not restart, and open an issue.
+
+If `status` prints no such line, the tool in this image is older: do not run `linux` with it, not even with `--check`, because it either refuses A/B or writes without any check.
+
+When the line says `missing`, run the check first, on the panel **(SSH)**:
+
+```
+wallview-boot linux --check <SHA-256 of the installed loader>
+```
+
+It makes every check of the real command, prints what each of the two places holds (`command`, `empty` or `other`) and writes nothing. Go on only when it ends with `check passed; nothing written`:
+
+```
+wallview-boot linux <SHA-256 of the installed loader>
+wallview-boot status
+```
+
+**Do not restart the panel and do not cut power until `status` says `boot command: ok`.**
+
+The SHA-256 is the one of the loader image alone. The image is shorter than the 64 MiB `recovery` partition, so the hash of the partition, or of a dump of it, is the wrong one. Take it from one of these:
+
+- the record kept when the loader was installed ([before anything goes wrong](#before-anything-goes-wrong), item 6), or `sha256sum` of the kept image file on your computer;
+- a copy of the whole partition made after the loader was last written, such as `m0/recovery.img` of the [migration](migration/README.md). Check the copy first: in its directory, `grep ' recovery.img$' SHA256SUMS | shasum -a 256 -c` must print `recovery.img: OK`. Then define `bootlen` and `bootsum` from the [migration helpers](migration/README.md#variables-and-helpers) and run `bootsum recovery.img`.
+
+The full backup of [step 1](bring-up-guide.md#step-1-full-backup), made before WallView, holds the stock `recovery` and is of no use here. Do not take the hash from `status` and do not compute it from `recovery` on the panel now: it has to prove that `recovery` still holds what you installed. Without such a record leave the BCB as it is and open an issue.
+
+The command writes only when all of this holds, and otherwise refuses with nothing written: it runs in an A/B slot or in golden, not in a test boot; the partitions are the panel's; no other tool holds the state lock; in golden there is a state record; each of the two places is empty or already holds the command; the loader image in `recovery` has a usable header, the given SHA-256 and an id that matches its content; its device tree starts at block 13 of the resource image, is the vendor's and is byte for byte the one in `boot`. It then writes only the empty places, the one at 16 KiB first, and reads each back. Exit status 3 means that a write failed or did not read back: do not restart and do not cut power, and run the command again until `status` says `boot command: ok`. If the second run refuses, do not restart either, and open an issue.
 
 ## Find the symptom
 
 | Symptom | Go to |
 |---|---|
+| `wallview-boot status` says `boot command: missing` or `unexpected` | [Lost boot command on A/B](#lost-boot-command-on-ab) |
 | Panel restarts again and again | [Boot loop](#boot-loop) |
 | An update failed or was rolled back | [Update failed](#update-failed-or-rolled-back) |
 | "Installing" or "verifying" does not end | [Stuck in an update](#stuck-in-an-update) |

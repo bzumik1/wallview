@@ -1,11 +1,13 @@
 # M4: trial of slot A on the real boot path
 
+**Historical procedure. Do not start.** Recovery from golden requires a separately reviewed replacement.
+
 The manual mark-good flag is set, `set-primary A` writes A's boot copy into `cache` 0–64 MiB from the legacy system, and the panel reboots: the loader starts slot A, the guard runs its trial on the real watchdog, and A becomes good only by `mark-good --manual` over SSH. A second reboot proves the good path. A's boot copy is then saved on the Mac.
 
 - **Lock text:** `<agent> · OTA M4 trial slot A`
 - **Writes on the panel:** `metadata` (the record: manual flag, A on trial, then good), `cache` 0–64 MiB (A's boot copy), the counter.
 - **Review:** `risk-reviewer`; covered by Jakub's one confirmation; the agent cuts the power with the plug if needed ([README](README.md#approvals-power-and-the-screen)).
-- **Way back:** a failed trial ends in today's golden by itself (two guard deadlines or two watchdog resets, about 22 minutes); from there [the legacy boot copy goes back](#way-back-from-todays-golden). A kernel that hangs before the `dw_wdt` probe needs the [breaker procedure](../ota.md#breaker-procedure). This is the first cold loader start of A's kernel: M3's kexec inherited a running watchdog, so `dw_wdt.start_at_boot=1` rests on M2's preparation check and CI's command-line check (`tools/test-loader-abi.sh`) until M5's `fail-hang`. A failed `set-primary` is [repaired from the legacy system](#if-set-primary-fails).
+- **Way back unavailable.** A failed trial can reach golden, where the legacy installer refuses the disk layout.
 
 Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legacy system no slot is booted, so `wallview-ab` has nothing to restore after a failed write and only turns the state tool's exit status 3 into 1. Calling the tool directly keeps the status that the [common rules](README.md#common-rules) stop on.
 
@@ -18,7 +20,7 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
 
 ## `Start` in #7
 
-> Start: OTA M4, slot A's boot copy into `cache` 0–64 MiB, manual mark-good on, reboot into a trial of slot A on the real path. Lock `<agent> · OTA M4 trial slot A` (gone at each reboot, taken again at once; the guard's 10 minutes run regardless). Way back: a failed trial ends in today's golden, which gets the legacy boot copy back over SSH (A bad, B primary, counter 0); a hang before the watchdog probe needs two power cuts with the plug; a good A without SSH after the second reboot needs three in a row.
+The original message promised a restore from golden. That procedure is unavailable.
 
 ## Commands
 
@@ -55,7 +57,7 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
    panel 'cat /proc/cmdline'
    "$REPO"/tools/panel-lock.sh root@$PANEL acquire "<agent> · OTA M4 trial slot A"
    ```
-   The loop waits up to 25 minutes. Read the command line before anything else: `wallview.slot=golden` means the trial failed, and the [way back](#way-back-from-todays-golden) follows instead of command 6.
+   The loop waits up to 25 minutes. Read the command line before anything else: `wallview.slot=golden` means the trial failed, so [stop in golden](#way-back-from-todays-golden).
 6. In slot A, at once (saved to `$STORE/m4/trial.txt`):
    ```sh
    panel 'cat /proc/cmdline; echo; cut -d" " -f1 /proc/uptime; grep -c dw_wdt.start_at_boot=1 /proc/cmdline; dmesg | grep "started at boot"; dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*reboot at"; wallview-state is-trial && echo on-trial; wallview-state status; dmesg | grep -E "wallview-(guard|init)" | tail -20; grep " / " /proc/mounts; pidof wallview-agent; pidof wallview-browser cog' | tee "$STORE/m4/trial.txt"
@@ -80,7 +82,7 @@ Why `wallview-state set-primary` and not `wallview-ab set-primary`: on the legac
    panel 'wallview-state mark-good --manual && kill -USR1 $(pidof wallview-guard) && echo marked'
    sleep 5; panel 'wallview-state status | grep -E "^(primary|slot_a_status|manual_good|tries)="; dmesg | grep wallview-guard | tail -3'
    ```
-   The guard logs `slot A is marked good: plain feeder` (prefixed `SIGUSR1:`, or `re-read:` if its 30 s re-read came first), which is the proof of the mode now, `slot_a_status=good`, `manual_good=1`, `tries=0`. If any condition does not hold by 9:00, do not mark good: the trial fails by itself, and the [way back](#way-back-from-todays-golden) follows.
+   The guard logs `slot A is marked good: plain feeder` (prefixed `SIGUSR1:`, or `re-read:` if its 30 s re-read came first), which is the proof of the mode now, `slot_a_status=good`, `manual_good=1`, `tries=0`. If any condition does not hold by 9:00, do not mark good: the trial fails by itself, so [stop in golden](#way-back-from-todays-golden).
 8. The good path: one more reboot as in command 5 (tag `m4-good`). In slot A again, `panel 'dmesg | grep -E "wallview-init: guard mode:|wallview-guard: .*plain feeder"'` shows `wallview-init: guard mode: feeder` and `slot A is good: plain feeder`; `slot_a_status=good`, and the counter, 1 at first, reads 0 once userspace is up (`wallview-state userspace-up` of the health service).
    Here the wait loop is cut to about 5 minutes (20 tries). If slot A does not answer SSH within that, it is [a good A without a remote path](#a-good-a-without-ssh).
 9. Save A's boot copy:
@@ -104,32 +106,16 @@ Then release the lock.
   3. `panel 'wallview-state --admin tries 0'`; `status` is as in `status-before.txt` with `manual_good=1`.
 
   Report in #54 with the tool's output; M4 is not retried before that is understood.
-- If the panel loses power or SSH in the middle: the boot copy is then either the legacy one, A's complete one (sector 0 is written last), or one without magic, which the loader skips for today's golden. All three are covered: the legacy system, a trial of A (continue at command 6), or the way back below. In the legacy system the record may already read `primary=A`, `slot_a_status=trial`, `copy_pending=1`: stop and report; the record is restored as in step 2 of the exit 3 case above.
+- If the panel loses power or SSH in the middle: the boot copy is then either the legacy one, A's complete one (sector 0 is written last), or one without magic, which the loader skips for today's golden. If golden starts, [stop there](#way-back-from-todays-golden). In the legacy system the record may already read `primary=A`, `slot_a_status=trial`, `copy_pending=1`: stop and report; the record is restored as in step 2 of the exit 3 case above.
 
 ## Way back from today's golden
 
-Today's golden is reached when A fails twice: `panel 'cat /proc/cmdline'` shows `wallview.slot=golden`. Golden never resets the counter; the commands below set it to 0 last, after the boot copy is verified, so a failure in between leaves the panel in golden. Under the lock:
-1. `golden_hold` prints `golden-hold` (stop otherwise).
-2. The image is the one M2 saved: `[ -s "$STORE/m2/legacy-boot.img" ] && [ "$(wc -c < "$STORE/m2/legacy-boot.img" | tr -d ' ')" = "$(bootlen "$STORE/m2/legacy-boot.img")" ] && grep -q "$(shasum -a 256 < "$STORE/m2/legacy-boot.img" | cut -d' ' -f1)  legacy-boot.img" "$STORE/m2/SHA256SUMS" && echo legacy-image-ok` (stop otherwise). Then `IMAGE=$STORE/m2/legacy-boot.img "$REPO"/tools/install-panel.sh $PANEL primary` (from golden it writes and reads back without rebooting).
-3. Each command with a dry run first (`golden_hold` uploaded the state tool):
-   ```sh
-   [ "$(panel '/tmp/wallview-state status' | sed -n 's/^copy_pending=//p')" = 0 ] &&
-   for c in "slot-set A status=bad reason=trial-failed" "slot-set B primary" "tries 0"; do
-   	panel "/tmp/wallview-state --admin --dry-run $c && /tmp/wallview-state --admin $c" || break
-   done
-   panel '/tmp/wallview-state status'
-   ```
-   `primary=B`, `slot_b_status=good`, `slot_a_status=bad`, `slot_a_reason=trial-failed`, `copy_pending=0`, `tries=0`. If `copy_pending=1` (a `set-primary` torn by a power cut), `slot-set` does not clear it, so the loop does not run and the counter stays 3: stop before step 4 and report in #54; the panel stays in golden, with the legacy boot copy already written. The completion, for review in #54 before it runs: `/tmp/wallview-state --admin clear`, M2's command 5 with M2's values (as in step 2 of the exit 3 case above, with `/tmp/wallview-state`), `manual-good on`, then `tries 0`.
-4. `panel 'sh /tmp/wallview-boot reboot --force m4-way-back'`. The legacy system starts; its counter goes from 1 to 0.
-
-Save the failed boots' lines of `/data/wallview/log/boots` and the pstore records, and report in #54. M4 is repeated only with a fixed release: M2's slot A write and `expect` again.
-
-If neither slot A nor golden answers within 25 minutes of the trial's reboot (command 5), it is a hang before the watchdog probe: the agent runs the breaker procedure with the plug ([README](README.md#approvals-power-and-the-screen)). While A is on trial the counter is at least 1, so the start after the second `on` is golden at the latest.
+**Stop here.** The [legacy layout check](../bring-up-guide.md#legacy-layout-check) refuses the saved image even from golden after M2. Leave golden running. Do not write `cache`, change or clear either state record, adjust the counter or reboot. Preserve the images and logs for independent review. USB loader repair cannot restore the boot copy.
 
 ## A good A without SSH
 
-After command 7, A is good: its guard never reboots, and the health service sets the counter to 0 about 60 s after userspace is up, with or without Wi-Fi. Two power cuts then end at counter 2, which is A again. So if A does not answer SSH within about 5 minutes of command 8's reboot, the agent cuts the power three times in a row, each start cut at 30 s after its `on` (off, at least 10 s, on, off at 30 s, at least 10 s, on, off at 30 s, at least 10 s, on). The third start is golden: wait for SSH and require `wallview.slot=golden` on the command line. If golden does not answer within 5 minutes of the third `on`, one more such cycle (off at 30 s, at least 10 s, on) at a time until it does. From golden, the [way back](#way-back-from-todays-golden) follows, and the report names this case.
+If golden starts, stop there. Leave the boot copy, both records and the counter untouched.
 
 ## `Done` in #7
 
-> Done: OTA M4, slot A passed its trial on the real path (manual mark-good) and started good a second time; A is primary, manual mark-good stays on until M6; A's boot copy is saved on the Mac. Way back: from today's golden, the legacy boot copy (`install-panel.sh primary`), A bad, B primary, counter 0; to reach golden from a good A without SSH, three power cuts in a row with the plug, each start cut at 30 s. Lock released.
+The original message promised a restore from golden. That procedure is unavailable.

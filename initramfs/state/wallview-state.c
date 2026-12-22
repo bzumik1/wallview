@@ -29,6 +29,11 @@
 
 #define RECORD_SIZE 512
 #define RECORD_COPIES 2
+#define RECORD_READ_ATTEMPTS 3
+#define RECORD_RETRY_LIMIT_MS 1000
+#define RECORD_REREADS 4
+#define RECORD_REREAD_PAUSE_MS 500
+#define RECORD_REREAD_LIMIT_MS 2000
 #define RECORD_COPY_DISTANCE 4096
 #define RECORD_MAGIC "WVAB"
 #define RECORD_FORMAT 1
@@ -185,6 +190,7 @@ static int dry_run;
 static int test_mode;
 static int deadman;
 static int writes_started;
+static int mirroring;
 static int golden_writable;
 static int booted_slot = NO_SLOT;
 static int slot_argument;
@@ -203,11 +209,13 @@ __attribute__((noreturn, format(printf, 1, 2))) static void fail(const char *for
 {
 	va_list arguments;
 
-	fputs("wallview-state: ", stderr);
+	fputs(mirroring ? "wallview-state: the second record copy was not refreshed: " : "wallview-state: ", stderr);
 	va_start(arguments, format);
 	vfprintf(stderr, format, arguments);
 	va_end(arguments);
 	fputc('\n', stderr);
+	if (mirroring)
+		exit(EXIT_SUCCESS);
 	exit(writes_started ? EXIT_IO : EXIT_REFUSED);
 }
 
@@ -235,7 +243,7 @@ __attribute__((noreturn)) static void usage(void)
 	      "admin commands, with --admin:\n"
 	      "  init | expect --admin <A|B> <version> <image length> <image sha256> | tries <n>\n"
 	      "  slot-set <A|B> [status=<status>] [reason=<reason>] [version=<version>] [primary]\n"
-	      "  slot-adopt <A|B> | golden-adopt | clear\n",
+	      "  slot-adopt <A|B> | golden-adopt | clear | repair-copy <0|1>\n",
 	      stderr);
 	exit(EXIT_USAGE);
 }
@@ -1086,6 +1094,14 @@ static int newer_sequence(uint32_t candidate, uint32_t current)
 	return (int32_t)(candidate - current) > 0;
 }
 
+static int64_t monotonic_ms(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 static int read_state(int fd, struct state *state)
 {
 	static uint8_t buffer[RECORD_SIZE] __attribute__((aligned(ALIGNMENT)));
@@ -1093,13 +1109,20 @@ static int read_state(int fd, struct state *state)
 
 	state->winner = -1;
 	for (int copy = 0; copy < RECORD_COPIES; copy++) {
-		state->read_errors[copy] = 0;
-		if (read_at(fd, METADATA, (uint64_t)copy * RECORD_COPY_DISTANCE, buffer, RECORD_SIZE)) {
+		int64_t started = monotonic_ms();
+
+		for (int attempt = 0; attempt < RECORD_READ_ATTEMPTS; attempt++) {
+			if (attempt && monotonic_ms() - started >= RECORD_RETRY_LIMIT_MS)
+				break;
+			if (!read_at(fd, METADATA, (uint64_t)copy * RECORD_COPY_DISTANCE, buffer, RECORD_SIZE)) {
+				state->read_errors[copy] = 0;
+				readable++;
+				break;
+			}
 			state->read_errors[copy] = errno;
-			memset(buffer, 0, RECORD_SIZE);
-		} else {
-			readable++;
 		}
+		if (state->read_errors[copy])
+			memset(buffer, 0, RECORD_SIZE);
 		memcpy(state->copies[copy], buffer, RECORD_SIZE);
 		state->valid[copy] = record_valid(state->copies[copy]) && get_u16(state->copies[copy] + REC_FORMAT) == RECORD_FORMAT;
 		state->unknown_format[copy] = record_valid(state->copies[copy]) && !state->valid[copy];
@@ -1120,6 +1143,47 @@ static void load_state(struct state *state)
 	for (int copy = 0; copy < RECORD_COPIES; copy++)
 		if (state->read_errors[copy])
 			fprintf(stderr, "wallview-state: record copy %d cannot be read: %s\n", copy, strerror(state->read_errors[copy]));
+}
+
+static void load_known_state(struct state *state)
+{
+	load_state(state);
+	for (int copy = 0; copy < RECORD_COPIES; copy++)
+		if (state->unknown_format[copy])
+			fail("record copy %d has an unknown format, refusing to write", copy);
+}
+
+static void load_writable_state(struct state *state)
+{
+	load_known_state(state);
+	for (int copy = 0; copy < RECORD_COPIES; copy++)
+		if (state->read_errors[copy])
+			fail("refusing to write without reading both record copies");
+}
+
+static int unreadable_copies(const struct state *state)
+{
+	int count = 0;
+
+	for (int copy = 0; copy < RECORD_COPIES; copy++)
+		count += state->read_errors[copy] != 0;
+	return count;
+}
+
+static void load_state_with_rereads(struct state *state)
+{
+	const struct timespec pause = { .tv_nsec = RECORD_REREAD_PAUSE_MS * 1000000L };
+	int64_t started = monotonic_ms();
+
+	load_known_state(state);
+	for (int reread = 0; reread < RECORD_REREADS && unreadable_copies(state) == 1; reread++) {
+		if (monotonic_ms() - started >= RECORD_REREAD_LIMIT_MS)
+			break;
+		nanosleep(&pause, NULL);
+		load_known_state(state);
+	}
+	if (unreadable_copies(state) == RECORD_COPIES)
+		fail("refusing to write without reading a record copy");
 }
 
 static void require_valid(const struct state *state)
@@ -1151,13 +1215,29 @@ static void store_record(struct state *state)
 	state->winner = copy;
 }
 
+static int same_content(const uint8_t *first, const uint8_t *second)
+{
+	return !memcmp(first, second, REC_SEQUENCE) &&
+	       !memcmp(first + REC_PRIMARY, second + REC_PRIMARY, REC_CRC - REC_PRIMARY);
+}
+
 static void store_record_if_changed(struct state *state)
 {
-	const uint8_t *current = state->copies[state->winner];
-
-	if (memcmp(state->record, current, REC_SEQUENCE) ||
-	    memcmp(state->record + REC_PRIMARY, current + REC_PRIMARY, REC_CRC - REC_PRIMARY))
+	if (!same_content(state->record, state->copies[state->winner]))
 		store_record(state);
+}
+
+static void mirror_record(struct state *state)
+{
+	int other = 1 - state->winner;
+
+	if (unreadable_copies(state) || state->unknown_format[0] || state->unknown_format[1])
+		return;
+	if (state->valid[other] && same_content(state->record, state->copies[other]))
+		return;
+	mirroring = 1;
+	store_record(state);
+	mirroring = 0;
 }
 
 static uint8_t *slot_field(struct state *state, int slot)
@@ -1515,6 +1595,15 @@ static int command_status(void)
 	prepare(0, 0);
 	load_state(&state);
 	printf("booted=%s\n", slot_text(booted_slot));
+	for (int copy = 0; copy < RECORD_COPIES; copy++) {
+		const char *status = state.valid[copy] ? "valid" : "invalid";
+
+		if (state.read_errors[copy])
+			status = "read-error";
+		else if (state.unknown_format[copy])
+			status = "unknown-format";
+		printf("record_copy_%d=%s\n", copy, status);
+	}
 	if (state.winner < 0) {
 		printf("record=%s\n", state.unknown_format[0] || state.unknown_format[1] ? "unknown-format" : "invalid");
 	} else {
@@ -1583,6 +1672,23 @@ static int command_is_trial(void)
 	return booted_status(&state) == STATUS_TRIAL ? 0 : 1;
 }
 
+static void verify_golden(struct state *state)
+{
+	struct boot_image golden;
+	uint8_t digest[SHA256_SIZE];
+	const char *problem;
+
+	if (get_u32(state->record + REC_GOLDEN_LENGTH) == 0)
+		fail("golden has no references in the record");
+	problem = load_boot_image(BACKUP, &golden);
+	if (problem)
+		fail("golden: %s", problem);
+	sha256(golden.data, golden.length, digest);
+	if (golden.length != get_u32(state->record + REC_GOLDEN_LENGTH) || memcmp(digest, state->record + REC_GOLDEN_SHA, SHA256_SIZE))
+		fail("golden does not match its references");
+	free(golden.data);
+}
+
 static int command_expect(struct options *options)
 {
 	struct state state;
@@ -1598,7 +1704,7 @@ static int command_expect(struct options *options)
 	    parse_u64(options->arguments[3], &length) || length == 0 || parse_sha256(options->arguments[4], digest))
 		usage();
 	prepare(1, TARGET_BIT(METADATA));
-	load_state(&state);
+	load_writable_state(&state);
 	require_valid(&state);
 	if (!options->admin) {
 		require_booted("expect");
@@ -1608,6 +1714,7 @@ static int command_expect(struct options *options)
 			fail("the primary slot is not the booted slot %c: a finished boot copy awaits its reboot", slot_letters[booted_slot]);
 		if (slot == booted_slot)
 			fail("slot %c is the booted slot", slot_letters[slot]);
+		verify_golden(&state);
 	}
 	if (length > partition_bytes(slot_targets[slot]))
 		fail("the image length %" PRIu64 " exceeds slot %c (%" PRIu64 " bytes)", length, slot_letters[slot], partition_bytes(slot_targets[slot]));
@@ -1654,7 +1761,7 @@ static int mark_good(struct options *options, int requested_slot, const char *co
 	require_booted(command);
 	if (requested_slot != NO_SLOT && requested_slot != booted_slot)
 		fail("%s: only the booted slot %c can be marked good", command, slot_letters[booted_slot]);
-	load_state(&state);
+	load_state_with_rereads(&state);
 	require_valid(&state);
 	if ((state.record[REC_FLAGS] & FLAG_MANUAL_GOOD) && !options->manual)
 		fail("the manual mark-good flag is set: mark good with --manual");
@@ -1662,6 +1769,15 @@ static int mark_good(struct options *options, int requested_slot, const char *co
 	status = field[SLOT_STATUS];
 	if (status != STATUS_TRIAL && status != STATUS_GOOD)
 		fail("the booted slot %c is neither on trial nor good", slot_letters[booted_slot]);
+	if (unreadable_copies(&state)) {
+		if (status == STATUS_GOOD) {
+			write_tries(0);
+			return 0;
+		}
+		if (record_primary(&state) != booted_slot || boot_copy_slot() != booted_slot)
+			fail("refusing to confirm slot %c with an unreadable record copy: it is not both the primary and the boot copy",
+			     slot_letters[booted_slot]);
+	}
 	apply_reconcile(&state);
 	field[SLOT_STATUS] = STATUS_GOOD;
 	field[SLOT_REASON] = REASON_NONE;
@@ -1669,6 +1785,7 @@ static int mark_good(struct options *options, int requested_slot, const char *co
 	state.record[REC_REPAIR] = 0;
 	store_record_if_changed(&state);
 	write_tries(0);
+	mirror_record(&state);
 	return 0;
 }
 
@@ -1693,7 +1810,7 @@ static int command_set_state(struct options *options)
 	if (strcmp(options->arguments[2], "bad") || options->manual)
 		usage();
 	prepare(1, TARGET_BIT(METADATA));
-	load_state(&state);
+	load_writable_state(&state);
 	require_valid(&state);
 	if (slot == booted_slot)
 		fail("slot %c is the booted slot", slot_letters[slot]);
@@ -1766,23 +1883,6 @@ static void verify_slot_references(int slot, const uint8_t *field, struct boot_i
 		fail("slot %c does not match its boot image references", slot_letters[slot]);
 }
 
-static void verify_golden(struct state *state)
-{
-	struct boot_image golden;
-	uint8_t digest[SHA256_SIZE];
-	const char *problem;
-
-	if (get_u32(state->record + REC_GOLDEN_LENGTH) == 0)
-		fail("golden has no references in the record");
-	problem = load_boot_image(BACKUP, &golden);
-	if (problem)
-		fail("golden: %s", problem);
-	sha256(golden.data, golden.length, digest);
-	if (golden.length != get_u32(state->record + REC_GOLDEN_LENGTH) || memcmp(digest, state->record + REC_GOLDEN_SHA, SHA256_SIZE))
-		fail("golden does not match its references");
-	free(golden.data);
-}
-
 static void write_boot_image(enum target target, struct boot_image *copy, int sector_only)
 {
 	static const uint8_t zero[SECTOR_SIZE];
@@ -1847,7 +1947,7 @@ static int command_set_primary(struct options *options)
 		usage();
 	slot = parse_slot(options->arguments[1]);
 	prepare(1, TARGET_BIT(METADATA) | TARGET_BIT(CACHE) | TARGET_BIT(MISC));
-	load_state(&state);
+	load_writable_state(&state);
 	require_valid(&state);
 	if (record_primary(&state) == slot && !(state.record[REC_FLAGS] & FLAG_COPY_PENDING) && boot_copy_slot() == slot) {
 		printf("slot %c is already the primary and the boot copy names it\n", slot_letters[slot]);
@@ -1918,11 +2018,22 @@ static int command_reconcile(void)
 
 	prepare(1, TARGET_BIT(METADATA));
 	require_booted("reconcile");
-	load_state(&state);
+	load_writable_state(&state);
 	require_valid(&state);
 	apply_reconcile(&state);
 	store_record_if_changed(&state);
 	return 0;
+}
+
+static int survivor_confirms_booted(struct state *state)
+{
+	int primary = record_primary(state);
+
+	if (primary == booted_slot)
+		return !(state->record[REC_FLAGS] & FLAG_COPY_PENDING);
+	if (primary == NO_SLOT || boot_copy_slot() != booted_slot)
+		return 0;
+	return slot_field(state, primary)[SLOT_STATUS] != STATUS_GOOD || (state->record[REC_FLAGS] & FLAG_RETRY);
 }
 
 static int command_userspace_up(void)
@@ -1932,15 +2043,43 @@ static int command_userspace_up(void)
 	prepare(1, TARGET_BIT(METADATA) | TARGET_BIT(MISC));
 	require_uptime("userspace-up");
 	require_booted("userspace-up");
-	load_state(&state);
+	load_known_state(&state);
 	require_valid(&state);
 	if (slot_field(&state, booted_slot)[SLOT_STATUS] != STATUS_GOOD)
 		fail("the booted slot %c is not good", slot_letters[booted_slot]);
+	if (unreadable_copies(&state)) {
+		if (!survivor_confirms_booted(&state))
+			fail("cannot confirm the booted slot %c with an unreadable record copy", slot_letters[booted_slot]);
+		write_tries(0);
+		return 0;
+	}
 	apply_reconcile(&state);
 	state.record[REC_FLAGS] &= (uint8_t)~FLAG_RETRY;
 	state.record[REC_REPAIR] = 0;
 	store_record_if_changed(&state);
 	write_tries(0);
+	mirror_record(&state);
+	return 0;
+}
+
+static int command_repair_copy(struct options *options)
+{
+	struct state state;
+	uint64_t offset;
+	int copy;
+
+	if (!options->admin || options->count != 2 ||
+	    (strcmp(options->arguments[1], "0") && strcmp(options->arguments[1], "1")))
+		usage();
+	copy = options->arguments[1][0] - '0';
+	prepare(1, TARGET_BIT(METADATA));
+	load_known_state(&state);
+	require_valid(&state);
+	if (!state.read_errors[copy])
+		fail("record copy %d is readable, refusing to replace it", copy);
+	offset = (uint64_t)copy * RECORD_COPY_DISTANCE;
+	write_partition(METADATA, offset, state.record, RECORD_SIZE);
+	verify_partition(METADATA, offset, state.record, RECORD_SIZE);
 	return 0;
 }
 
@@ -1963,11 +2102,9 @@ static int command_repair_record(struct options *options)
 	prepare(1, TARGET_BIT(METADATA) | TARGET_BIT(MISC));
 	require_uptime("repair-record");
 	require_booted("repair-record");
-	load_state(&state);
+	load_writable_state(&state);
 	if (state.winner >= 0)
 		fail("the state record is valid, nothing to repair");
-	if (state.unknown_format[0] || state.unknown_format[1])
-		fail("a record copy has an unknown format, a newer system wrote it: rescue only, no repair");
 	problem = load_boot_image(CACHE, &copy);
 	if (!problem)
 		problem = unpatch_cmdline(copy.data, booted_slot);
@@ -2001,6 +2138,7 @@ static int command_repair_record(struct options *options)
 
 static int command_tries(struct options *options)
 {
+	struct state state;
 	uint64_t value;
 
 	if (options->count == 1) {
@@ -2014,6 +2152,7 @@ static int command_tries(struct options *options)
 	    (options->arguments[1][0] == '0' && options->arguments[1][1]))
 		usage();
 	prepare(1, TARGET_BIT(MISC));
+	load_known_state(&state);
 	write_tries((int)value);
 	return 0;
 }
@@ -2032,13 +2171,14 @@ static int command_manual_good(struct options *options)
 	else
 		usage();
 	prepare(1, TARGET_BIT(METADATA));
-	load_state(&state);
+	load_writable_state(&state);
 	require_valid(&state);
 	if (on)
 		state.record[REC_FLAGS] |= FLAG_MANUAL_GOOD;
 	else
 		state.record[REC_FLAGS] &= (uint8_t)~FLAG_MANUAL_GOOD;
 	store_record_if_changed(&state);
+	mirror_record(&state);
 	return 0;
 }
 
@@ -2049,7 +2189,7 @@ static int command_init(struct options *options)
 	if (options->count != 1)
 		usage();
 	prepare(1, TARGET_BIT(METADATA));
-	load_state(&state);
+	load_writable_state(&state);
 	fresh_record(&state);
 	store_record(&state);
 	return 0;
@@ -2087,7 +2227,7 @@ static int command_slot_set(struct options *options)
 		}
 	}
 	prepare(1, TARGET_BIT(METADATA));
-	load_state(&state);
+	load_writable_state(&state);
 	require_valid(&state);
 	field = slot_field(&state, slot);
 	if (status >= 0)
@@ -2118,7 +2258,7 @@ static int command_slot_adopt(struct options *options)
 		usage();
 	slot = parse_slot(options->arguments[1]);
 	prepare(1, TARGET_BIT(METADATA));
-	load_state(&state);
+	load_writable_state(&state);
 	require_valid(&state);
 	problem = load_boot_image(slot_targets[slot], &image);
 	if (!problem)
@@ -2144,7 +2284,7 @@ static int command_golden_adopt(struct options *options)
 	if (options->count != 1)
 		usage();
 	prepare(1, TARGET_BIT(METADATA));
-	load_state(&state);
+	load_writable_state(&state);
 	require_valid(&state);
 	problem = load_boot_image(BACKUP, &golden);
 	if (problem)
@@ -2166,7 +2306,7 @@ static int command_clear(struct options *options)
 	if (options->count != 1)
 		usage();
 	prepare(1, TARGET_BIT(METADATA));
-	load_state(&state);
+	load_writable_state(&state);
 	first = state.winner < 0 ? 0 : 1 - state.winner;
 	for (int copy = first, step = 0; step < RECORD_COPIES; copy = 1 - copy, step++) {
 		write_partition(METADATA, (uint64_t)copy * RECORD_COPY_DISTANCE, zero, RECORD_SIZE);
@@ -2250,7 +2390,7 @@ static int command_write_golden(struct options *options)
 		usage();
 	golden_writable = 1;
 	prepare(1, TARGET_BIT(METADATA) | TARGET_BIT(BACKUP));
-	load_state(&state);
+	load_writable_state(&state);
 	require_golden_source(&state, copy_id);
 	load_candidate(options->arguments[1], &image);
 	sha256(image.data, image.length, digest);
@@ -2403,6 +2543,10 @@ static void golden_decide(struct state *state, int tries, struct golden_plan *pl
 	plan->action = GOLDEN_RESCUE_ONLY;
 	if (tries >= RESCUE_TRIES) {
 		plan->decision = "rescue-hold";
+		return;
+	}
+	if (state->read_errors[0] || state->read_errors[1]) {
+		plan->decision = "read-error";
 		return;
 	}
 	if (state->unknown_format[0] || state->unknown_format[1]) {
@@ -3131,6 +3275,8 @@ int main(int argc, char **argv)
 		return finish(command_mark_good(&options), 0);
 	if (!strcmp(command, "userspace-up") && options.count == 1)
 		return finish(command_userspace_up(), 0);
+	if (!strcmp(command, "repair-copy"))
+		return finish(command_repair_copy(&options), 0);
 	if (!strcmp(command, "repair-record"))
 		return finish(command_repair_record(&options), 0);
 	if (!strcmp(command, "tries"))

@@ -1,0 +1,254 @@
+diff --git a/drivers/watchdog/dw_wdt.c b/drivers/watchdog/dw_wdt.c
+--- a/drivers/watchdog/dw_wdt.c
++++ b/drivers/watchdog/dw_wdt.c
+@@ -14,6 +14,7 @@
+ 
+ #include <linux/bitops.h>
+ #include <linux/clk.h>
++#include <linux/cpumask.h>
+ #include <linux/debugfs.h>
+ #include <linux/delay.h>
+ #include <linux/err.h>
+@@ -24,11 +25,22 @@
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
+ #include <linux/of.h>
++#include <linux/percpu.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm.h>
++#include <linux/printk.h>
++#include <linux/ptrace.h>
++#include <linux/ratelimit.h>
++#include <linux/rcupdate.h>
+ #include <linux/reset.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/smp.h>
++#include <linux/uaccess.h>
+ #include <linux/watchdog.h>
+ 
++#include <asm/irq_regs.h>
++
+ #define WDOG_CONTROL_REG_OFFSET		    0x00
+ #define WDOG_CONTROL_REG_WDT_EN_MASK	    0x01
+ #define WDOG_CONTROL_REG_RESP_MODE_MASK	    0x02
+@@ -73,6 +85,11 @@ module_param(start_at_boot, bool, 0444);
+ MODULE_PARM_DESC(start_at_boot, "Start the watchdog at probe if it is not running yet "
+ 		 "(default=0)");
+ 
++static bool pretimeout_dump;
++module_param(pretimeout_dump, bool, 0444);
++MODULE_PARM_DESC(pretimeout_dump, "Log a backtrace of every CPU halfway to the reset "
++		 "(default=0)");
++
+ enum dw_wdt_rmod {
+ 	DW_WDT_RMOD_RESET = 1,
+ 	DW_WDT_RMOD_IRQ = 2
+@@ -90,6 +107,7 @@ struct dw_wdt {
+ 	struct clk		*pclk;
+ 	unsigned long		rate;
+ 	enum dw_wdt_rmod	rmod;
++	bool			dump;
+ 	struct dw_wdt_timeout	timeouts[DW_WDT_NUM_TOPS];
+ 	struct watchdog_device	wdd;
+ 	struct reset_control	*rst;
+@@ -203,6 +221,9 @@ static int dw_wdt_ping(struct watchdog_device *wdd)
+ static int dw_wdt_set_timeout(struct watchdog_device *wdd, unsigned int top_s)
+ {
+ 	struct dw_wdt *dw_wdt = to_dw_wdt(wdd);
++	bool dump = dw_wdt->dump && top_s &&
++		    (watchdog_active(wdd) || dw_wdt->rmod == DW_WDT_RMOD_IRQ);
++	unsigned int rmod = dump ? DW_WDT_RMOD_RESET : dw_wdt->rmod;
+ 	unsigned int timeout;
+ 	u32 top_val;
+ 
+@@ -214,9 +235,11 @@ static int dw_wdt_set_timeout(struct watchdog_device *wdd, unsigned int top_s)
+ 	 * second timeout performs the system reset. So basically the effective
+ 	 * watchdog-caused reset happens after two watchdog TOPs elapsed.
+ 	 */
+-	timeout = dw_wdt_find_best_top(dw_wdt, DIV_ROUND_UP(top_s, dw_wdt->rmod),
++	timeout = dw_wdt_find_best_top(dw_wdt, DIV_ROUND_UP(top_s, rmod),
+ 				       &top_val);
+-	if (dw_wdt->rmod == DW_WDT_RMOD_IRQ)
++	if (dump)
++		wdd->pretimeout = dw_wdt->timeouts[--top_val].sec;
++	else if (rmod == DW_WDT_RMOD_IRQ)
+ 		wdd->pretimeout = timeout;
+ 	else
+ 		wdd->pretimeout = 0;
+@@ -234,13 +257,24 @@ static int dw_wdt_set_timeout(struct watchdog_device *wdd, unsigned int top_s)
+ 	if (watchdog_active(wdd))
+ 		dw_wdt_ping(wdd);
+ 
++	if (dump) {
++		dw_wdt_update_mode(dw_wdt, DW_WDT_RMOD_IRQ);
++		if (!(readl(dw_wdt->regs + WDOG_CONTROL_REG_OFFSET) &
++		      WDOG_CONTROL_REG_RESP_MODE_MASK)) {
++			dev_warn(wdd->parent, "no interrupt mode, pretimeout dump off\n");
++			dw_wdt->dump = false;
++			dw_wdt->rmod = DW_WDT_RMOD_RESET;
++			return dw_wdt_set_timeout(wdd, top_s);
++		}
++	}
++
+ 	/*
+ 	 * In case users set bigger timeout value than HW can support,
+ 	 * kernel(watchdog_dev.c) helps to feed watchdog before
+ 	 * wdd->max_hw_heartbeat_ms
+ 	 */
+ 	if (top_s * 1000 <= wdd->max_hw_heartbeat_ms)
+-		wdd->timeout = timeout * dw_wdt->rmod;
++		wdd->timeout = timeout * rmod;
+ 	else
+ 		wdd->timeout = top_s;
+ 
+@@ -258,6 +292,8 @@ static int dw_wdt_set_pretimeout(struct watchdog_device *wdd, unsigned int req)
+ 	 */
+ 	dw_wdt_update_mode(dw_wdt, req ? DW_WDT_RMOD_IRQ : DW_WDT_RMOD_RESET);
+ 	dw_wdt_set_timeout(wdd, wdd->timeout);
++	if (dw_wdt->dump)
++		dw_wdt_ping(wdd);
+ 
+ 	return 0;
+ }
+@@ -362,6 +398,72 @@ static const struct watchdog_ops dw_wdt_ops = {
+ 	.restart	= dw_wdt_restart,
+ };
+ 
++static void dw_wdt_dump_cpu(void *unused)
++{
++	dump_stack();
++}
++
++static DEFINE_PER_CPU(call_single_data_t, dw_wdt_dump_csd) =
++	CSD_INIT(dw_wdt_dump_cpu, NULL);
++static DEFINE_RATELIMIT_STATE(dw_wdt_dump_limit, 3600 * HZ, 3);
++static struct cpumask dw_wdt_dump_irq_cpus;
++
++static struct task_struct *dw_wdt_running_task(unsigned int cpu)
++{
++	struct task_struct *g, *p = idle_task(cpu);
++
++	if (task_curr(p))
++		return p;
++
++	for_each_process_thread(g, p) {
++		if (task_cpu(p) == cpu && task_curr(p))
++			return p;
++	}
++
++	return NULL;
++}
++
++static void dw_wdt_show_cpu(struct device *dev, unsigned int cpu)
++{
++	struct pt_regs *irq_regs, regs;
++	struct task_struct *p;
++	const char *name;
++	pid_t pid;
++
++	rcu_read_lock();
++	p = dw_wdt_running_task(cpu);
++	name = !p ? "unknown task" : is_idle_task(p) ? "idle" : p->comm;
++	pid = p ? task_pid_nr(p) : -1;
++	irq_regs = READ_ONCE(per_cpu(__irq_regs, cpu));
++	if (irq_regs && !copy_from_kernel_nofault(&regs, irq_regs, sizeof(regs)))
++		dev_warn(dev, "CPU%u: %s, pid %d, in an interrupt that stopped %pS\n",
++			 cpu, name, pid, (void *)instruction_pointer(&regs));
++	else
++		dev_warn(dev, "CPU%u: %s, pid %d\n", cpu, name, pid);
++	rcu_read_unlock();
++}
++
++static void dw_wdt_dump_cpus(struct dw_wdt *dw_wdt)
++{
++	struct device *dev = dw_wdt->wdd.parent;
++	unsigned int this_cpu = smp_processor_id();
++	unsigned int cpu;
++
++	dev_warn(dev, "not fed for %u s, asking CPUs %*pbl for a backtrace\n",
++		 dw_wdt->wdd.pretimeout, cpumask_pr_args(cpu_online_mask));
++
++	for_each_online_cpu(cpu)
++		dw_wdt_show_cpu(dev, cpu);
++
++	for_each_online_cpu(cpu) {
++		if (cpu != this_cpu &&
++		    smp_call_function_single_async(cpu, &per_cpu(dw_wdt_dump_csd, cpu)))
++			dev_warn(dev, "CPU%u has not answered the last request\n", cpu);
++	}
++
++	dw_wdt_dump_cpu(NULL);
++}
++
+ static irqreturn_t dw_wdt_irq(int irq, void *devid)
+ {
+ 	struct dw_wdt *dw_wdt = devid;
+@@ -377,6 +479,9 @@ static irqreturn_t dw_wdt_irq(int irq, void *devid)
+ 
+ 	watchdog_notify_pretimeout(&dw_wdt->wdd);
+ 
++	if (dw_wdt->dump && __ratelimit(&dw_wdt_dump_limit))
++		dw_wdt_dump_cpus(dw_wdt);
++
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -489,6 +594,8 @@ static int dw_wdt_init_timeouts(struct dw_wdt *dw_wdt, struct device *dev)
+ 
+ 	/* Convert the specified TOPs into an array of watchdog timeouts. */
+ 	dw_wdt_handle_tops(dw_wdt, tops);
++	if (tops != dw_wdt_fix_tops || dw_wdt->timeouts[0].sec)
++		dw_wdt->dump = false;
+ 	if (!dw_wdt->timeouts[DW_WDT_NUM_TOPS - 1].sec) {
+ 		dev_err(dev, "No any valid TOP detected\n");
+ 		return -EINVAL;
+@@ -555,7 +662,8 @@ static int dw_wdt_drv_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	struct watchdog_device *wdd;
+ 	struct dw_wdt *dw_wdt;
+-	int ret;
++	int irq, ret;
++	u32 top;
+ 
+ 	dw_wdt = devm_kzalloc(dev, sizeof(*dw_wdt), GFP_KERNEL);
+ 	if (!dw_wdt)
+@@ -597,6 +705,17 @@ static int dw_wdt_drv_probe(struct platform_device *pdev)
+ 	if (IS_ERR(dw_wdt->rst))
+ 		return PTR_ERR(dw_wdt->rst);
+ 
++	if (dw_wdt_is_enabled(dw_wdt) &&
++	    (readl(dw_wdt->regs + WDOG_CONTROL_REG_OFFSET) &
++	     WDOG_CONTROL_REG_RESP_MODE_MASK)) {
++		top = readl(dw_wdt->regs + WDOG_TIMEOUT_RANGE_REG_OFFSET) & 0xF;
++		if (top < DW_WDT_NUM_TOPS - 1)
++			top++;
++		writel(top | top << WDOG_TIMEOUT_RANGE_TOPINIT_SHIFT,
++		       dw_wdt->regs + WDOG_TIMEOUT_RANGE_REG_OFFSET);
++		dw_wdt_ping(&dw_wdt->wdd);
++	}
++
+ 	/* Enable normal reset without pre-timeout by default. */
+ 	dw_wdt_update_mode(dw_wdt, DW_WDT_RMOD_RESET);
+ 
+@@ -608,13 +727,19 @@ static int dw_wdt_drv_probe(struct platform_device *pdev)
+ 	 */
+ 	ret = platform_get_irq_optional(pdev, 0);
+ 	if (ret > 0) {
+-		ret = devm_request_irq(dev, ret, dw_wdt_irq,
++		irq = ret;
++		ret = devm_request_irq(dev, irq, dw_wdt_irq,
+ 				       IRQF_SHARED | IRQF_TRIGGER_RISING,
+ 				       pdev->name, dw_wdt);
+ 		if (ret)
+ 			return ret;
+ 
+ 		dw_wdt->wdd.info = &dw_wdt_pt_ident;
++
++		dw_wdt->dump = pretimeout_dump;
++		cpumask_andnot(&dw_wdt_dump_irq_cpus, cpu_possible_mask, cpumask_of(0));
++		if (dw_wdt->dump && irq_set_affinity(irq, &dw_wdt_dump_irq_cpus))
++			dev_warn(dev, "the pretimeout interrupt stays on the boot CPU\n");
+ 	} else {
+ 		if (ret == -EPROBE_DEFER)
+ 			return ret;

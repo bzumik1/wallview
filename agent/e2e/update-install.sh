@@ -11,6 +11,27 @@ PYTHON=$2
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+cat > "$WORK/fault.c" <<'EOF'
+#include <errno.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+int fsync(int fd) {
+    const char *pending = "/data/wallview/update-pending";
+    struct stat dir;
+    if (fstat(fd, &dir) == 0 && S_ISDIR(dir.st_mode) && access(pending, F_OK) == 0
+        && unlink("/run/wallview/fail-pending") == 0
+        && rename(pending, "/data/wallview/hidden-pending") == 0 && mkdir(pending, 0700) == 0) {
+        errno = EIO;
+        return -1;
+    }
+    return syscall(SYS_fsync, fd);
+}
+EOF
+cc -shared -fPIC -o "$WORK/fault.so" "$WORK/fault.c"
+
 dd if=/dev/zero of="$WORK/data.img" bs=1M count=16 status=none
 mkfs.ext4 -q -F "$WORK/data.img"
 mkdir -p "$WORK/data" "$WORK/www/channels" "$WORK/state" "$WORK/bin" "$WORK/lib-upper/wallview" "$WORK/lib-work"
@@ -23,6 +44,7 @@ EOF
 for tool in wallview-boot wallview-log reboot; do
 	printf '#!/bin/sh\necho "%s $*" >> %s\n' "$tool" "$WORK/state/calls.log" > "$WORK/bin/$tool"
 done
+printf '[ ! -e %s ]\n' "$WORK/state/reboot-fails" >> "$WORK/bin/reboot"
 printf '#!/bin/sh\necho "wallview-ab $*" >> %s\n[ ! -e %s ]\n' "$WORK/state/calls.log" "$WORK/state/ab-fails" > "$WORK/lib-upper/wallview/wallview-ab"
 chmod +x "$WORK/bin/"* "$WORK/lib-upper/wallview/wallview-ab"
 cat > "$WORK/bus.conf" <<EOF
@@ -51,6 +73,8 @@ mount -o loop '$WORK/data.img' '$WORK/data'
 mount --bind '$WORK/data' /data
 mount -t tmpfs tmpfs /run
 mount --bind '$WORK/os-release' /etc/os-release
+cat /proc/sys/kernel/random/boot_id > '$WORK/boot-id'
+mount --bind '$WORK/boot-id' /proc/sys/kernel/random/boot_id
 mount -t overlay overlay -o 'lowerdir=/usr/lib,upperdir=$WORK/lib-upper,workdir=$WORK/lib-work' /usr/lib
 mkdir -p /data/wallview /run/wallview
 touch /run/wallview/storage-ready

@@ -157,7 +157,7 @@ impl KeyStore {
         let encoded = base64::engine::general_purpose::STANDARD.encode(key);
         let mut current = self.key.lock().unwrap();
         self.check(session)?;
-        crate::storage::write_private_durably(&self.path, format!("{encoded}\n").as_bytes())?;
+        crate::storage::change_key(self.path.as_ref(), Some(format!("{encoded}\n").as_bytes()))?;
         *current = Some(key);
         self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -166,7 +166,7 @@ impl KeyStore {
     fn clear(&self, session: KeySession) -> io::Result<()> {
         let mut current = self.key.lock().unwrap();
         self.check(session)?;
-        crate::storage::remove_durably(&self.path)?;
+        crate::storage::change_key(self.path.as_ref(), None)?;
         *current = None;
         self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -1114,6 +1114,50 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(KeyStore::load(path.to_str().unwrap()).current(), Some([9u8; 32]));
         assert_eq!(mode(), 0o600);
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn key_changes_agree_with_the_reply_even_after_restart() {
+        let directory = std::env::temp_dir().join(format!("wallview-key-sync-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("api.key");
+        let load = || KeyStore::load(path.to_str().unwrap());
+        for old in [None, Some([5; 32])] {
+            for new in [Some([6; 32]), None] {
+                let failures: &[&[&str]] = if new.is_some() {
+                    &[&["create"], &["data"], &["rename"]]
+                } else {
+                    &[&["unlink"]]
+                };
+                let sync_failures: &[&[&str]] = &[
+                    &["directory"],
+                    &["directory", "directory"],
+                    &["directory", "directory", "directory"],
+                    &["directory", "directory", "restore"],
+                ];
+                for steps in failures.iter().chain(sync_failures) {
+                    let keys = load();
+                    match old {
+                        Some(key) => keys.store(keys.snapshot(), key).unwrap(),
+                        None => keys.clear(keys.snapshot()).unwrap(),
+                    }
+                    let session = keys.snapshot();
+                    crate::storage::fail_next(steps);
+                    let reply = match new {
+                        Some(key) => keys.store(session, key),
+                        None => keys.clear(session),
+                    };
+                    crate::storage::fail_next(&[]);
+                    let success = *steps == ["directory"] || steps.last() == Some(&"restore");
+                    let expected = if success { new } else { old };
+                    assert_eq!(reply.is_ok(), success, "{steps:?}");
+                    assert_eq!(keys.generation() != session.generation, success, "{steps:?}");
+                    assert_eq!(keys.current(), expected, "{steps:?}");
+                    assert_eq!(load().current(), expected, "{steps:?}");
+                }
+            }
+        }
         fs::remove_dir_all(&directory).unwrap();
     }
 

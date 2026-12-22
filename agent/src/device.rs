@@ -319,13 +319,19 @@ impl Device {
     }
 
     pub fn reboot(&self) {
-        if !crate::radio::begin_restart() {
-            crate::log_warning!("Restart button ignored: the radio is being flashed");
-            return;
-        }
-        command::run("wallview-log", &["shutdown", "--by", "home-assistant", "Restart button"], SHUTDOWN_LIMIT);
+        self.manual_restart("home-assistant", || {});
+    }
+
+    pub fn manual_restart(&self, source: &str, before: impl FnOnce()) {
+        let Ok(reservation) = self.update.operations.reserve(crate::operation::Kind::Restart) else { return };
+        before();
+        command::run("wallview-log", &["shutdown", "--by", source, "Restart button"], SHUTDOWN_LIMIT);
         let restarted = Command::new("reboot").status().is_ok_and(|status| status.success());
-        crate::radio::restart_issued(restarted);
+        if restarted {
+            reservation.restarting();
+        } else {
+            self.update.operations.refuse("The restart command failed.");
+        }
     }
 
     pub fn max_brightness(&self) -> u32 {

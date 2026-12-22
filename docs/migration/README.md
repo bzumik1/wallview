@@ -1,6 +1,8 @@
 # Migration of the development panel: runbook
 
-The procedure files for migration steps M0–M6 of [`docs/ota.md`](../ota.md#migration-of-the-development-panel). The design and its reasons are there; these files are what an agent runs. One file per step, run in this order:
+**Compatibility warning.** The current [legacy layout check](../bring-up-guide.md#legacy-layout-check) refuses the historical `install-panel.sh` recovery steps once A/B migration starts, even in golden. This affects the M4 and M5 repair instructions and the full return to legacy below. Before using this runbook again, replace those steps with a reviewed recovery path. Leave both records and the running rescue system intact on refusal.
+
+These files record the original [M0–M6 migration](../ota.md#migration-of-the-development-panel). Do not repeat it until the missing recovery paths have been independently reviewed.
 
 | Step | File | Writes | Review before it runs | Jakub |
 |---|---|---|---|---|
@@ -13,11 +15,11 @@ The procedure files for migration steps M0–M6 of [`docs/ota.md`](../ota.md#mig
 | M5 | [m5-update-into-b.md](m5-update-into-b.md) | `system`, `cache` 0–64 MiB, `metadata`, counter | `risk-reviewer` | one confirmation for M3–M6 |
 | M6 | [m6-new-golden.md](m6-new-golden.md) | `backup` | `risk-reviewer` | one confirmation for M3–M6 |
 
-These files were reviewed as a set in their pull request. A step runs as written. Any change to a command at run time, and any precondition that turns out different, goes back to the reviewer named above before the command runs (`CLAUDE.md`, "The panel").
+The original reviews and approvals below apply only to the historical procedure.
 
 ## No USB
 
-No step needs USB or Loader mode. Every failure of a step ends either in the current primary or in today's golden, which brings up Wi-Fi and SSH with its built-in credentials; from there, `install-panel.sh` and the saved images repair the panel over SSH. Two states would need Loader mode, and the procedures treat them as stop conditions, not as steps:
+The migration assumed that SSH into golden was sufficient for recovery. After M2 the installer refuses that layout. Stop on reaching golden and preserve the running system. Two states would need Loader mode, and the procedures treat them as stop conditions, not as steps:
 - golden and the boot copy both unloadable (`docs/ota.md`, failure table): prevented by verifying golden before every write to `cache` 0–64 MiB, and by never zeroing `cache` sector 0 by hand;
 - after M6, a hang in the new golden before its SSH starts: the residual risk Jakub accepted on 2026-12-01, bounded by M6's gates.
 
@@ -73,12 +75,6 @@ print(p * (1 + n(k) + n(r) + n(s)))' "$1"
 state() {
 	panel "wallview-state --dry-run $*" && panel "wallview-state $*"
 }
-golden_hold() {
-	[ "$(panel 'grep -c wallview.slot=golden /proc/cmdline')" = 1 ] || { echo "not in golden" >&2; return 1; }
-	panel 'cat > /tmp/wallview-state && chmod 755 /tmp/wallview-state' < "$STORE/m2/wallview-state" || return 1
-	panel '/tmp/wallview-state --admin --dry-run tries 3 && /tmp/wallview-state --admin tries 3' || return 1
-	[ "$(panel '/tmp/wallview-state tries')" = 3 ] && echo golden-hold
-}
 bootsum() {
 	head -c "$(bootlen "$1")" "$1" | shasum -a 256 | cut -d' ' -f1
 }
@@ -104,8 +100,6 @@ write_boot_copy() {
 
 `tools/install-panel.sh` and `tools/kexec-panel.sh` set their own SSH options, without `IPQoS=none`. If SSH to the panel hangs from the Mac, put `IPQoS none` under a `Host` entry for the panel's address in `~/.ssh/config` before M2; it applies to both scripts and to `panel`.
 
-`golden_hold` runs before any write from today's golden. It checks that golden is running and sets the counter to 3, so that until the repair sets it to 0 the loader starts golden first. Golden may have been reached at a counter of 1 or 2 (a boot copy without magic), and `install-panel.sh primary` writes from offset 0 with a plain `dd`: a power cut in the middle would otherwise leave a boot copy with magic and a torn body, which the loader would start with no watchdog.
-
 `$STORE` is under `local/`, which git ignores; nothing in it is ever committed. The VM sees `~/WallView` at the same path.
 
 Partition table (`docs/phase0-findings.md`), in 512-byte sectors:
@@ -121,7 +115,7 @@ Partition table (`docs/phase0-findings.md`), in 512-byte sectors:
 | `vendor` | 4538368 | 786432 | Bluetooth firmware; never written |
 | `stback` | 5883904 | 2097152 | slot A |
 
-`write_boot_copy <file>` writes a saved boot copy (a file that is exactly one boot image, such as `m2/legacy-boot.img` or `m4/slot-a-boot-copy.img`) into `cache` 0–64 MiB from a running legacy or A/B system, in the order `set-primary` uses: sector 0 zeroed, the body written and read back, then sector 0, then the whole image read back. A cut at any point leaves either a complete boot copy or one without magic, which the loader skips for today's golden. `install-panel.sh <panel> primary` does the same job from today's golden, where nothing runs from `cache`.
+`write_boot_copy <file>` writes a saved boot copy (a file that is exactly one boot image, such as `m2/legacy-boot.img` or `m4/slot-a-boot-copy.img`) into `cache` 0–64 MiB from a running legacy or A/B system, in the order `set-primary` uses: sector 0 zeroed, the body written and read back, then sector 0, then the whole image read back. A cut at any point leaves either a complete boot copy or one without magic, which the loader skips for today's golden. Never use this helper from golden.
 
 `bootlen <file>` prints the length of the Android boot image at the start of a file (header and page-aligned kernel, ramdisk and second, as `wallview-state` computes it), `bootsum <file>` its SHA-256. `check_part <name> <start> <size>` prints the device name (`mmcblk…p…`) only when the name exists once with that start and size. Every write by `dd` in these files goes to a device that `check_part` returned in the same shell, never to a typed device name.
 
@@ -131,7 +125,7 @@ Partition table (`docs/phase0-findings.md`), in 512-byte sectors:
 |---|---|---|
 | `m0/<partition>.img`, `m0/SHA256SUMS`, `m0/data.tar` | M0 | the way back of every write; the only full backup that is known to come from this unit |
 | `m2/legacy-boot.img` | M2 | slot B, and the boot copy restored from today's golden |
-| `m2/legacy-cache-320.img` | M2 | `cache` 0–320 MiB as it was before M2, for the way back from any state before M6 |
+| `m2/legacy-cache-320.img` | M2 | `cache` 0–320 MiB as it was before M2, for the withdrawn pre-M6 restore |
 | `m2/wallview-state` | M2 | the state tool uploaded into today's golden for repairs |
 | `m2/bundle/`, `m2/boot/` | M2 | the first A/B release and its CI boot image artifact (`Image`, initramfs, DTB) for M3 |
 | `m4/slot-a-boot-copy.img` | M4 | A's boot copy, restored from today's golden when the update into B fails |
@@ -140,17 +134,11 @@ Partition table (`docs/phase0-findings.md`), in 512-byte sectors:
 
 ## Freeze from M2 to M6
 
-From the start of M2 until M6 is done, nothing writes `cache` 0–320 MiB except these procedures: no `install-panel.sh <panel> primary` and no shared install of `main` into the legacy layout. Such an install would replace the legacy boot image or rootfs that slot B was adopted from (M2–M4), or A's boot copy (M4 on). The coordinator is told at the `Start` of M2. The ways back below are the only exception. From M5 on, updates come through the update entity on the Dev channel, with manual mark-good.
+From the start of M2 until M6 is done, nothing writes `cache` 0–320 MiB except these procedures: no `install-panel.sh <panel> primary` and no shared install of `main` into the legacy layout. Such an install would replace the legacy boot image or rootfs that slot B was adopted from (M2–M4), or A's boot copy (M4 on). The coordinator is told at the `Start` of M2. The former restore from golden is unavailable. From M5 on, updates come through the update entity on the Dev channel, with manual mark-good.
 
 ## Way back from any state before M6
 
-From today's golden (reached by two power cuts, or by two failed starts), under the lock:
-1. `golden_hold` prints `golden-hold` (stop otherwise).
-2. `IMAGE=$STORE/m2/legacy-cache-320.img "$REPO"/tools/install-panel.sh $PANEL primary`; it checks the SHA-256 and `ANDROID!`, writes `cache` 0–320 MiB and reads it back. The legacy rootfs at 64 MiB was never written after M2, so this restores the exact pre-M2 legacy system. The counter of 3 from step 1 keeps the loader on golden until step 3 sets it to 0, after the readback.
-3. Clear the record and set the counter to 0 (`golden_hold` uploaded the state tool): `panel '/tmp/wallview-state --admin --dry-run clear && /tmp/wallview-state --admin clear && /tmp/wallview-state --admin tries 0'`.
-4. `panel 'sh /tmp/wallview-boot reboot --force migration-way-back'` (`install-panel.sh` uploaded `/tmp/wallview-boot`). The panel starts the legacy system.
-
-To restore `system` and `stback` as they were at M0 as well, from the legacy system: `system` from `$STORE/m0/system.img` with the `dd` and read back of [M2](m2-write-slots.md#way-back), then `stback` from `$STORE/m0/stback.img` the same way.
+**Stop here.** The [legacy layout check](../bring-up-guide.md#legacy-layout-check) refuses the saved image even from golden after M2. Leave golden running. Do not write `cache`, change or clear either state record, adjust the counter or reboot. Preserve the images and logs for independent review. USB loader repair cannot restore the boot copy. The saved legacy image covered the first 320 MiB of `cache`. Clearing metadata without a verified restore would discard the slot history while leaving the current boot copy in place.
 
 ## State after each step
 

@@ -113,7 +113,7 @@ impl Bluetooth {
         if self.proxy_enabled() == enabled {
             return;
         }
-        let stored = storage::write_durably(PROXY_FILE, if enabled { b"on\n" } else { b"off\n" });
+        let stored = storage::write_setting(PROXY_FILE, if enabled { b"on\n" } else { b"off\n" });
         match stored {
             Ok(()) => self.shared.state.lock().unwrap().proxy = enabled,
             Err(error) => crate::log_warning!("bluetooth: cannot store the proxy setting: {error}"),

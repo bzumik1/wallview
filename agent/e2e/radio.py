@@ -14,7 +14,7 @@ import time
 import tty
 import zlib
 
-from aioesphomeapi import APIClient, EntityCategory
+from aioesphomeapi import APIClient, EntityCategory, UpdateCommand
 
 PINS_ONLY = sys.argv[1:] == ["--pins"]
 if not PINS_ONLY and len(sys.argv) != 4:
@@ -31,6 +31,7 @@ ROUTER_IMAGES = os.path.join(WORK, "radio-with-router")
 TOOLS = os.path.join(WORK, "bin")
 BOOT_LOG = os.path.join(WORK, "wallview-boot.log")
 REBOOT_LOG = os.path.join(WORK, "reboot.log")
+REBOOT_FAILS = os.path.join(WORK, "reboot-fails")
 NO_REBOOT = "/run/wallview/no-reboot"
 DO_NOT_POWER_OFF = "Do not restart or power off the panel."
 MODE_FILE = "/data/wallview/radio-mode"
@@ -173,6 +174,7 @@ class Chip:
         self.rcp_image = rcp_image
         self.router_image = router_image
         self.network = "none"
+        self.refuse_leave = False
         self.steering_due = None
         self.commands = []
         self.events = []
@@ -188,6 +190,7 @@ class Chip:
         self.last_byte = time.monotonic()
         self.ash = Decoder(ash_valid)
         self.hdlc = Decoder(hdlc_valid)
+        self.resets = 0
         self.ncp_frame = 0
         self.flow_control = 0x01
         threading.Thread(target=self.serve, daemon=True).start()
@@ -287,6 +290,8 @@ class Chip:
                 self.network = "joining"
                 self.steering_due = time.monotonic() + STEERING_DELAY
                 self.emit(b"\r\n" + ROUTER_PROMPT)
+            elif command == "network leave" and self.refuse_leave:
+                self.emit(b"leave 0x70\r\n" + ROUTER_PROMPT)
             elif command == "network leave":
                 self.network = "none"
                 self.events.append("leave")
@@ -362,6 +367,7 @@ class Chip:
     def ncp(self, frame):
         control = frame[0]
         if control == 0xC0:
+            self.resets += 1
             self.ncp_frame = 0
             self.emit(ash_frame(bytes([0xC1, 0x02, 0x0B])))
             return
@@ -500,7 +506,7 @@ hold) mkdir -p /run/wallview; echo $(($(cut -d. -f1 /proc/uptime) + $2)) > {NO_R
 release) rm -f {NO_REBOOT} ;;
 esac
 """)
-    write_tool("reboot", f'echo "$*" >> {REBOOT_LOG}\n')
+    write_tool("reboot", f'echo "$*" >> {REBOOT_LOG}\n[ ! -e {REBOOT_FAILS} ]\n')
     write_tool("wallview-log", "exit 0\n")
     os.makedirs(EMPTY_IMAGES)
     image = ncp_image(NCP_VERSION)
@@ -532,11 +538,54 @@ async def bridge_answers():
         raise
 
 
-async def run(chip, image):
+async def connect_radio():
     api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
     await api.connect(login=True)
     entities, _ = await api.list_entities_services()
-    home_assistant = HomeAssistant(api, entities)
+    return api, HomeAssistant(api, entities)
+
+
+async def failed_restart(api, home_assistant, name):
+    count = len(lines(REBOOT_LOG))
+    open(REBOOT_FAILS, "w").close()
+    api.button_command(home_assistant.keys["restart"])
+    await home_assistant.until(name, lambda: len(lines(REBOOT_LOG)) == count + 1 and home_assistant.value("operation_refusal") == "The restart command failed.")
+    os.remove(REBOOT_FAILS)
+
+
+async def repair_record(chip, label):
+    api, home_assistant = await connect_radio()
+    restart = home_assistant.keys["restart"]
+    apply = home_assistant.keys["apply_radio_mode"]
+    if label == "late":
+        await home_assistant.until("the coordinator starts without a marker", lambda: home_assistant.value("radio_status") == "Ready", 20)
+        with open(FLASH_FILE, "w") as file:
+            file.write("zigbee_ncp")
+    await failed_restart(api, home_assistant, f"the {label} record does not block a restart")
+    await home_assistant.until(f"Radio status explains the {label} record with healthy firmware",
+                               lambda: "invalid or unreadable" in (home_assistant.value("radio_status") or "")
+                               and "Apply radio mode" in home_assistant.value("radio_status")
+                               and NCP_VERSION in (home_assistant.value("radio_running_firmware") or ""), 20)
+    resets = chip.resets
+    if label == "unreadable":
+        api.button_command(apply)
+        await home_assistant.until("failed removal keeps repair available", lambda: "cannot remove" in (home_assistant.value("radio_last_error") or ""), 20)
+        os.rmdir(FLASH_FILE)
+        await failed_restart(api, home_assistant, "a restart is possible after the failed removal")
+        check("a missing file alone does not end the repair", "invalid or unreadable" in (home_assistant.value("radio_status") or ""), home_assistant.summary())
+        resets = chip.resets
+    restarts = len(lines(REBOOT_LOG))
+    api.button_command(apply)
+    await home_assistant.until(f"Apply verifies the radio after the {label} record", lambda: home_assistant.value("radio_status") == "Ready", 20)
+    check(f"repair of the {label} record probes without flashing or restarting",
+          chip.resets > resets and chip.uploads == 0 and not os.path.exists(FLASH_FILE) and len(lines(REBOOT_LOG)) == restarts)
+    api.button_command(restart)
+    await home_assistant.until(f"a fresh restart succeeds after {label} record recovery", lambda: len(lines(REBOOT_LOG)) == restarts + 1)
+    await api.disconnect()
+
+
+async def run(chip, image):
+    api, home_assistant = await connect_radio()
     wanted = ["radio_mode", "apply_radio_mode", "radio_firmware", "radio_status", "radio_flash_progress", "radio_last_error", "radio_running_firmware", "zigbee_network", "join_zigbee_network", "leave_zigbee_network"]
     missing = [name for name in wanted if name not in home_assistant.keys]
     check("the radio entities exist", not missing, missing)
@@ -563,7 +612,11 @@ async def run(chip, image):
     api.button_command(home_assistant.keys["apply_radio_mode"])
     await home_assistant.until("the upload reports progress", lambda: any(0 < value < 100 for value in home_assistant.progress), 60)
     check("restarts are held while the radio is written", os.path.exists(NO_REBOOT) and lines(BOOT_LOG) == ["hold 600"], (os.path.exists(NO_REBOOT), lines(BOOT_LOG)))
+    flash_refusals = log_since(0).count("operation refused: The radio is being flashed.")
     api.button_command(home_assistant.keys["restart"])
+    api.update_command(key=home_assistant.keys["wallview_os"], command=UpdateCommand.INSTALL)
+    await home_assistant.until("a running flash refuses Restart and Install", lambda: log_since(0).count("operation refused: The radio is being flashed.") == flash_refusals + 2 and home_assistant.value("operation_refusal") == "The radio is being flashed.")
+    check("both were refused while the flash still ran", os.path.exists(FLASH_FILE) and read(MODE_FILE) is None, (os.path.exists(FLASH_FILE), read(MODE_FILE)))
     await home_assistant.until("Apply installs the coordinator firmware and stores the mode", lambda: read(MODE_FILE) == "zigbee-coordinator", 120)
     check("the Restart button is ignored during the flash", lines(REBOOT_LOG) == [], lines(REBOOT_LOG))
     check("the status warns against a restart or power cut during the flash", any(DO_NOT_POWER_OFF in (status or "") for status in home_assistant.statuses), home_assistant.statuses)
@@ -689,12 +742,15 @@ async def resume_off_marker(chip, log_start):
     while "waiting for Apply radio mode" not in log_since(log_start) and time.monotonic() < deadline:
         await asyncio.sleep(0.5)
     check("the agent leaves the silent radio alone and waits for Apply", "waiting for Apply radio mode" in log_since(log_start))
+    api, home_assistant = await connect_radio()
+    api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until("Apply cannot reach the silent radio", lambda: "does not answer" in (home_assistant.value("radio_last_error") or ""), 60)
     check("nothing was uploaded while the radio was silent", chip.uploads == 0, chip.uploads)
+    check("the silent radio keeps its flash record", read(FLASH_FILE) == "openthread_rcp off", read(FLASH_FILE))
+    api.update_command(key=home_assistant.keys["wallview_os"], command=UpdateCommand.INSTALL)
+    await home_assistant.until("a silent radio does not block Install", lambda: "no update is offered" in (home_assistant.value("last_update_detail") or ""))
+    await failed_restart(api, home_assistant, "a silent radio does not block Restart")
     chip.state = "bootloader"
-    api = APIClient("127.0.0.1", 6053, None, noise_psk=ZERO)
-    await api.connect(login=True)
-    entities, _ = await api.list_entities_services()
-    home_assistant = HomeAssistant(api, entities)
     api.button_command(home_assistant.keys["apply_radio_mode"])
     await home_assistant.until("Apply installs the firmware the marker names", lambda: RCP_VERSION in (home_assistant.value("radio_running_firmware") or "") and home_assistant.value("radio_status") == "Ready", 120)
     check("the marked image was uploaded once", chip.uploads == 1, chip.uploads)
@@ -703,6 +759,18 @@ async def resume_off_marker(chip, log_start):
     check("the flash marker is removed", not os.path.exists(FLASH_FILE))
     check("the last error is empty", (home_assistant.value("radio_last_error") or "") == "", home_assistant.value("radio_last_error"))
     check("no partial image was started", not chip.partial_started)
+    await api.disconnect()
+
+
+async def refused_resume(chip):
+    api, home_assistant = await connect_radio()
+    await home_assistant.until("a refused resume shows its reason", lambda: "held for maintenance" in (home_assistant.value("radio_last_error") or ""), 20)
+    await home_assistant.until("Radio status offers Apply after a refused resume", lambda: "press Apply radio mode" in (home_assistant.value("radio_status") or ""))
+    check("a refused resume uploads nothing and keeps its record", chip.uploads == 0 and read(FLASH_FILE) == "zigbee_ncp zigbee-coordinator", (chip.uploads, read(FLASH_FILE)))
+    os.remove(NO_REBOOT)
+    api.button_command(home_assistant.keys["apply_radio_mode"])
+    await home_assistant.until("Apply finishes the refused resume", lambda: home_assistant.value("radio_status") == "Ready" and NCP_VERSION in (home_assistant.value("radio_running_firmware") or ""), 120)
+    check("the resumed image was uploaded once and the error is gone", chip.uploads == 1 and not os.path.exists(FLASH_FILE) and home_assistant.value("radio_last_error") == "", (chip.uploads, home_assistant.summary()))
     await api.disconnect()
 
 
@@ -828,6 +896,20 @@ async def router_mode(chip):
     await home_assistant.until("selecting the router again needs no flash", lambda: read(MODE_FILE) == "zigbee-router" and home_assistant.value("radio_status") == not_joined, 30)
     api.button_command(home_assistant.keys["join_zigbee_network"])
     await home_assistant.until("the router joins a third time", lambda: (home_assistant.value("zigbee_network") or "").startswith("Joined: channel 25"), 30)
+    for failure in ("cannot record the flash", "did not leave its network"):
+        chip.refuse_leave = failure == "did not leave its network"
+        if not chip.refuse_leave:
+            os.mkdir(FLASH_FILE + ".new")
+        before = chip.commands.count("network leave")
+        api.select_command(home_assistant.keys["radio_mode"], "Zigbee coordinator")
+        await home_assistant.until("the switch is pending before " + failure, lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
+        api.button_command(home_assistant.keys["apply_radio_mode"])
+        await home_assistant.until(failure, lambda: failure in (home_assistant.value("radio_last_error") or ""), 30)
+        check("only a recorded change can ask the router to leave", chip.commands.count("network leave") == before + int(chip.refuse_leave))
+        check("the router stays joined and the flash is cancelled", chip.network == "joined" and chip.uploads == 1 and not os.path.exists(FLASH_FILE))
+        if not chip.refuse_leave:
+            os.rmdir(FLASH_FILE + ".new")
+    chip.refuse_leave = False
     api.select_command(home_assistant.keys["radio_mode"], "Zigbee coordinator")
     await home_assistant.until("the coordinator is pending", lambda: (home_assistant.value("radio_status") or "").startswith("Press Apply radio mode"))
     api.button_command(home_assistant.keys["apply_radio_mode"])
@@ -1006,6 +1088,37 @@ def main():
     finally:
         stop_agent(agent)
     os.remove(ROUTER_PREVIEW_FILE)
+    chip.state = "bootloader"
+    chip.application = None
+    chip.rejects = None
+    chip.uploads = 0
+    with open(MODE_FILE, "w") as file:
+        file.write("off\n")
+    with open(FLASH_FILE, "w") as file:
+        file.write("zigbee_ncp zigbee-coordinator\n")
+    with open(NO_REBOOT, "w") as file:
+        file.write(f"{int(float(read('/proc/uptime').split()[0])) + 600}\n")
+    agent = start_agent(IMAGES)
+    try:
+        asyncio.run(refused_resume(chip))
+    finally:
+        stop_agent(agent)
+    for label in ("truncated", "unreadable", "late"):
+        chip.state = chip.application = "ncp"
+        chip.uploads = 0
+        with open(MODE_FILE, "w") as file:
+            file.write("zigbee-coordinator\n")
+        open(REBOOT_LOG, "w").close()
+        if label == "unreadable":
+            os.mkdir(FLASH_FILE)
+        elif label == "truncated":
+            with open(FLASH_FILE, "w") as file:
+                file.write("zigbee_ncp")
+        agent = start_agent(IMAGES)
+        try:
+            asyncio.run(repair_record(chip, label))
+        finally:
+            stop_agent(agent)
     sys.exit(0 if results and all(results) else 1)
 
 

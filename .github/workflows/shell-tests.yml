@@ -13,6 +13,7 @@ on:
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S10wallview-bluetooth-firmware"
       - "buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf"
       - "initramfs/wallview-boot"
+      - "tools/mkbootimg.py"
       - "buildroot/board/wallview/inittab-arm.sh"
       - "tests/health/**"
       - "tests/shutdown/**"
@@ -31,6 +32,7 @@ on:
       - "buildroot/board/wallview/rootfs-overlay/etc/init.d/S10wallview-bluetooth-firmware"
       - "buildroot/board/wallview/rootfs-overlay/etc/e2fsck.conf"
       - "initramfs/wallview-boot"
+      - "tools/mkbootimg.py"
       - "buildroot/board/wallview/inittab-arm.sh"
       - "tests/health/**"
       - "tests/shutdown/**"
@@ -64,3 +66,5 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends busybox
           sudo TEST_SHELL="busybox sh" TEST_BUSYBOX=1 sh tests/bluetooth/test-bluetooth-firmware.sh
+      - name: Boot tool with BusyBox ash and applets
+        run: TEST_BUSYBOX=1 sh tests/health/test-boot.sh

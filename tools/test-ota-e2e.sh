@@ -107,11 +107,32 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$CACHE/agent-target}
 AGENT=$CARGO_TARGET_DIR/debug/wallview-agent
 mkdir "$work/bin" "$work/busybox" "$work/slots" "$work/data" "$work/www" "$work/www/channels" "$work/lib-upper" "$work/lib-upper/wallview" "$work/lib-work"
 cc -O2 -s -static -Wall -Wextra -Werror -o "$work/wallview-state" "$WALLVIEW/initramfs/state/wallview-state.c"
+cat > "$work/unreadable-copy.c" <<EOF
+#include "$WALLVIEW/initramfs/state/wallview-state.c"
+
+ssize_t __real_pread(int fd, void *buffer, size_t count, off_t offset);
+
+ssize_t __wrap_pread(int fd, void *buffer, size_t count, off_t offset)
+{
+	const char *copy = getenv("UNREADABLE_RECORD_COPY");
+
+	if (copy && fd == partitions[METADATA].read_fd && offset == (off_t)atoi(copy) * RECORD_COPY_DISTANCE) {
+		errno = EIO;
+		return -1;
+	}
+	return __real_pread(fd, buffer, count, offset);
+}
+EOF
+cc -O2 -static -Wall -Wextra -Werror -Wl,--wrap=pread -o "$work/wallview-state-unreadable" "$work/unreadable-copy.c"
 ln -s "$SERVICE/build/rauc" "$work/rauc"
 ln -s "$AGENT" "$work/bin/wallview-agent"
 cat > "$work/bin/wallview-state" <<EOF
 #!$BUSYBOX sh
 echo "\$*" >> "$work/calls"
+if [ -s "$work/unreadable-copy" ]; then
+	export UNREADABLE_RECORD_COPY="\$(cat "$work/unreadable-copy")"
+	exec "$work/wallview-state-unreadable" "\$@"
+fi
 exec "$work/wallview-state" "\$@"
 EOF
 cat > "$work/bin/wallview-boot" <<EOF
