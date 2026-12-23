@@ -113,6 +113,7 @@ pub const VOICE_FILLERS_COMMIT: u32 = 82;
 pub const LANGUAGE: u32 = 83;
 pub const HOME_ASSISTANT_LANGUAGE: u32 = 84;
 pub const CLOCK_STYLE: u32 = 85;
+pub const OPERATION_REFUSAL: u32 = 86;
 
 const MEDIA_PAUSE: u32 = 1;
 const MEDIA_VOLUME_SET: u32 = 4;
@@ -583,6 +584,17 @@ fn update_entities(device: &Device) -> Vec<Encoded> {
             },
         ),
         encode(
+            message_type::LIST_ENTITIES_TEXT_SENSOR,
+            ListEntitiesTextSensorResponse {
+                object_id: "operation_refusal".into(),
+                key: OPERATION_REFUSAL,
+                name: "Operation refusal".into(),
+                icon: "mdi:text-box-outline".into(),
+                entity_category: EntityCategory::Diagnostic as i32,
+                ..Default::default()
+            },
+        ),
+        encode(
             message_type::LIST_ENTITIES_BUTTON,
             ListEntitiesButtonResponse {
                 object_id: "previous_version".into(),
@@ -663,6 +675,7 @@ pub fn update_states(device: &Device) -> Vec<Encoded> {
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: AUTOMATIC_UPDATE_CHECK, state: settings.automatic, ..Default::default() }),
         text_sensor_state(LAST_UPDATE, Some(last_update.phase.text().into())),
         text_sensor_state(LAST_UPDATE_DETAIL, Some(last_update.detail)),
+        text_sensor_state(OPERATION_REFUSAL, device.update.operations.refusal().map(String::from)),
     ]
 }
 

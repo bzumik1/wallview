@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-PANEL=${1:?usage: [SLOT=primary EXTRA_CMDLINE=wallview.test=1] kexec-panel.sh <panel-ip>}
+PANEL=${1:?usage: OUT=<build directory> [SLOT=primary EXTRA_CMDLINE=wallview.test=1] kexec-panel.sh <panel-ip>}
 WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
-OUT=${OUT:-$WALLVIEW/out}
+OUT=${OUT:?set OUT to the directory of the build to start}
 DTB=${DTB:-$OUT/px30-itead-nspanel-pro.dtb}
 CMDLINE=$(dd if="$OUT/recovery-wallview.img" bs=1 skip=64 count=512 2>/dev/null | tr -d '\0')
 [ -n "${SLOT:-}" ] && CMDLINE="$CMDLINE wallview.slot=$SLOT"

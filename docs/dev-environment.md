@@ -59,7 +59,7 @@ Kernel patches in `kernel/patches/` are applied to the kernel tree by the build 
 
 Kernel configuration: `defconfig` plus the fragment `kernel/config/wallview.config`, merged by the build script. Notable: `RESET_GPIO=y` (needed by `mmc-pwrseq-simple` for the Wi-Fi reset), `RTW88_8723DS=y`, `CFG80211`/`MAC80211` built in, so no modules are needed in the initramfs. `ROCKCHIP_SARADC=y` lets Linux read the BOOT key (SARADC channel 2, `/sys/bus/iio/devices/*/in_voltage2_raw`) for the open boot chain work (#133); `KEYBOARD_ADC` is off, so `adc-keys` has no driver and the key sends no input events. `IPV6=y` with `IPV6_ROUTER_PREF`, `IPV6_ROUTE_INFO` and `IPV6_MROUTE` for the Thread border router (`defconfig` has IPv6 as a module, and the rootfs carries no modules); IPv6 stays disabled at boot by `/etc/sysctl.d/wallview-ipv6.conf` until Radio mode Thread runs ([radio modes](radio-modes.md#thread-border-router)).
 
-How to boot and iterate on the panel is described in the [bring-up guide](bring-up-guide.md). In short: write `recovery` once, boot it with BOOT + phone charger, then use `tools/kexec-panel.sh <panel-ip>` for every new build.
+How to boot and iterate on the panel is described in the [bring-up guide](bring-up-guide.md). In short: write `recovery` once, boot it with BOOT + phone charger, then use `OUT=$PWD/out tools/kexec-panel.sh <panel-ip>` for every new build.
 
 **Never** boot a mainline DTB through the vendor U-Boot's own DTB selection (BCB `boot-recovery` in `misc`); the vendor U-Boot hangs on it. See the [incident report](incident-2026-11-11-recovery-boot.md).
 

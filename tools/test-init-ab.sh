@@ -120,6 +120,21 @@ exit "\${GOLDEN_EXIT:-0}"
 EOF
 chmod 0755 "$work/state-golden"
 
+cat > "$work/state-record" <<EOF
+#!$BUSYBOX sh
+echo "\$(cut -d. -f1 "\$CASE/uptime") \$*" >> "\$CASE/calls"
+plan=\$(sed -n "\$(wc -l < "\$CASE/calls")p" "\$CASE/plan")
+[ -n "\$plan" ] || plan=\$(tail -n 1 "\$CASE/plan")
+[ "\$2" != --unreadable-copy ] || plan=\$GOLDEN_RETURN
+case \$plan in
+	hang) exec sleep 10 ;;
+	none) exit 3 ;;
+esac
+cat "\$WORK/golden-\${plan% *}.out"
+exit "\${plan#* }"
+EOF
+chmod 0755 "$work/state-record"
+
 cat > "$work/prelude.sh" <<'EOF'
 . "$WALLVIEW/initramfs/ab.sh"
 . "$WORK/init-functions.sh"
@@ -806,6 +821,77 @@ expect "SSH started: no wait" not_logged "SSH did not start"
 run_case golden-no-log - "$CMDLINE_GOLDEN" < <(golden_no_log=yes golden_case copy 0)
 expect "the 60 s log not saved yet: golden waits, logs it and reboots anyway" \
 	all 'logged "the 60 s log was not saved within 1 s"' golden_rebooted
+golden_output unread decision=read-error action=rescue-only boot_copy=none source=none switched=0
+golden_output return decision=read-error action=copy boot_copy=B source=A switched=1
+golden_output none decision=read-error action=rescue boot_copy=B source=none switched=0 \
+	"message=one record copy cannot be read and no slot is started: slot A is bad, slot B is trial"
+golden_output hold decision=rescue-hold action=rescue-only boot_copy=none source=none switched=0
+golden_output retry decision=retry action=retry boot_copy=A source=none switched=0
+wait_case() {
+	cat <<EOF
+AB_STATE=\$WORK/state-record
+AB_SSH_WAIT=0
+AB_LOG_WAIT=0
+AB_GOLDEN_TIMEOUT=${golden_timeout:-20}
+AB_UPTIME=\$CASE/uptime
+GOLDEN_RETURN="$1"
+export CASE GOLDEN_RETURN
+cat > "\$CASE/plan" <<PLAN
+$(printf '%s\n' "${@:2}")
+PLAN
+echo "40.50 0.00" > "\$AB_UPTIME"
+sleep() {
+	if [ "\$1" = "\$AB_GOLDEN_TIMEOUT" ]; then
+		"$BUSYBOX" sleep "\$1" > /dev/null 2>&1
+		return
+	fi
+	echo "\$((\$(cut -d. -f1 "\$AB_UPTIME") + \$1)).50 0.00" > "\$AB_UPTIME"
+}
+ab_confirm_chain() {
+	echo "confirm chain" >> "\$EVENTS"
+}
+: > "\$AB_RUN/wallview-ssh"
+: > "\$AB_RUN/wallview-log3"
+ab_read_cmdline
+ab_golden
+echo "stays in the rescue system" >> "\$EVENTS"
+EOF
+}
+calls() { [ "$(cat "$case_dir/calls")" = "$(printf '%s\n' "$@")" ]; }
+reads_until() { local at; for ((at = 40; at <= $1; at += 30)); do echo "$at golden-repair"; done; }
+chain_confirmed() {
+	[ "$(grep -xE "confirm chain|save_log basic golden-repair 3|reboot -f" "$case_dir/events" | tr '\n' ' ')" = "confirm chain save_log basic golden-repair 3 reboot -f " ]
+}
+run_case golden-return - "$CMDLINE_GOLDEN" < <(wait_case "return 0" "unread 1")
+expect "a record copy stays unreadable: a read every 30 s, after 300 s the other copy decides, the chain is confirmed" \
+	all 'calls "$(reads_until 340)" "340 golden-repair --unreadable-copy"' golden_rebooted chain_confirmed \
+	'on_screen "In about 5 minutes the panel starts a slot"' 'on_screen "wallview-state --admin tries 99"' \
+	'logged "golden decision read-error, action copy, source A, exit 0"'
+run_case golden-return-none - "$CMDLINE_GOLDEN" < <(wait_case "none 1" "unread 1")
+expect "a record copy stays unreadable and no slot may start: rescue with the message, no further read" \
+	all 'calls "$(reads_until 340)" "340 golden-repair --unreadable-copy"' 'on_screen "no slot is started: slot A is bad"' \
+	'on_screen "The panel stays in the rescue system."' stays
+run_case golden-read-again - "$CMDLINE_GOLDEN" < <(wait_case "return 0" "unread 1" "unread 1" "retry 0")
+expect "the record copy reads again after 60 s: the normal repair at once" \
+	all 'calls "$(reads_until 100)"' 'logged "golden decision retry, action retry"' golden_rebooted chain_confirmed
+run_case golden-read-first - "$CMDLINE_GOLDEN" < <(wait_case "return 0" "retry 0")
+expect "both record copies read: no wait" all 'calls "40 golden-repair"' golden_rebooted '[ ! -e "$case_dir/tty" ]'
+run_case golden-wait-hold - "$CMDLINE_GOLDEN" < <(wait_case "return 0" "unread 1" "unread 1" "hold 1")
+expect "tries 99 during the wait: the panel stays in the rescue system and the screen says so" \
+	all 'calls "$(reads_until 100)"' 'on_screen "No slot is started: rescue-hold."' stays
+run_case golden-last-hold - "$CMDLINE_GOLDEN" < <(wait_case "hold 1" "unread 1")
+expect "tries 99 right before the last decision: the panel stays in the rescue system" \
+	all 'calls "$(reads_until 340)" "340 golden-repair --unreadable-copy"' 'on_screen "No slot is started: rescue-hold."' stays
+run_case golden-wait-test - "$CMDLINE_GOLDEN wallview.test=1" < <(wait_case "return 0" "unread 1")
+expect "wallview.test=1: one decision, no wait, no return" all 'calls "40 golden-repair"' stays '[ ! -e "$case_dir/tty" ]'
+run_case golden-wait-crash - "$CMDLINE_GOLDEN" < <(wait_case "return 0" "unread 1" none "unread 1")
+expect "a run without a decision during the wait: golden goes on waiting" \
+	all 'calls "$(reads_until 340)" "340 golden-repair --unreadable-copy"' golden_rebooted
+run_case golden-wait-hang - "$CMDLINE_GOLDEN" < <(golden_timeout=1 wait_case "return 0" "unread 1" hang "retry 0")
+expect "a run that hangs during the wait is killed by its own timer, the wait goes on" \
+	all 'calls "$(reads_until 100)"' 'logged "golden decision none, action none, source , exit 137"' golden_rebooted
+check "the waits for SSH and for the record take 360 s, below the 600 s after which init restarts a rescue system without an address" \
+	[ "$(sed -n 's/^AB_SSH_WAIT=//p; s/^AB_RECORD_WAIT=//p' "$WALLVIEW/initramfs/ab.sh" | tr '\n' ' ')" = "60 300 " ]
 check "init marks log slot 3 as written after the t20 and t60 logs" \
 	[ "$(grep -c 'save_log full t[26]0 3; \(ab_confirm_chain; \)\{0,1\}: > /run/wallview-log3) &$' "$INIT")" = 2 ]
 check "init runs the golden repair in the background in golden only" grep -qx '\[ "$slot" = golden \] && ab_golden &' "$INIT"
@@ -983,7 +1069,8 @@ check "ab_golden_access is called nowhere else" [ "$(grep -c 'ab_golden_access' 
 
 section "no counter write on the A/B path"
 check "the counter sector is unchanged by every A/B case" [ "$(counter_sector)" = "$counter_before" ]
-check "ab.sh never touches the counter" bash -c '! grep -qiE "tries" "$1"' sh "$AB"
+check "ab.sh never touches the counter, it only tells the operator the command" bash -c \
+	'! sed "/^[[:space:]]*\"To stay in the rescue system: wallview-state --admin tries 99\"$/d" "$1" | grep -qiE "tries"' sh "$AB"
 calls=$(grep -n 'write_tries' "$INIT" | grep -v 'write_tries() {' | sed 's/^[0-9]*:[[:space:]]*//')
 expected_calls='[ "$slot" = primary ] && [ -z "$ab_present" ] && (sleep 60 && write_tries 0) &
 write_tries "$tries"'

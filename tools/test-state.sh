@@ -3,6 +3,7 @@ set -euo pipefail
 
 WALLVIEW=$(cd "$(dirname "$0")/.." && pwd)
 SOURCE=$WALLVIEW/initramfs/state/wallview-state.c
+READER_COMMIT=b51cd8b89e02107e987a9ea6df2ae8fb8b337a13
 LOADER_COMMIT=402160a2c3bcef488cae00e50ee26ca9b9680865
 BUSYBOX=$(command -v busybox)
 MIB=1048576
@@ -85,6 +86,58 @@ done
 
 section "build"
 cc -O2 -s -static -Wall -Wextra -Werror -o "$work/wallview-state" "$SOURCE"
+git -C "$WALLVIEW" show "$READER_COMMIT:initramfs/state/wallview-state.c" > "$work/previous.c"
+cc -O2 -static -Wall -Wextra -Werror -o "$work/previous" "$work/previous.c"
+sed "s|@SOURCE@|$SOURCE|" > "$work/io-fault.c" <<'EOF'
+#include "@SOURCE@"
+
+ssize_t __real_pwrite(int fd, const void *buffer, size_t count, off_t offset);
+
+ssize_t __wrap_pwrite(int fd, const void *buffer, size_t count, off_t offset)
+{
+	static long record_writes;
+
+	if (fd == partitions[METADATA].write_fd && getenv("DROP_RECORD_WRITE"))
+		return count;
+	if (fd == partitions[METADATA].write_fd && ++record_writes == environment_number("FAIL_RECORD_WRITE")) {
+		errno = EIO;
+		return -1;
+	}
+	return __real_pwrite(fd, buffer, count, offset);
+}
+
+ssize_t __real_pread(int fd, void *buffer, size_t count, off_t offset);
+
+ssize_t __wrap_pread(int fd, void *buffer, size_t count, off_t offset)
+{
+	static int attempts[RECORD_COPIES];
+	static long failures[RECORD_COPIES];
+	unsigned int bit = offset == 0 ? 1 : 2;
+
+	if (fd == partitions[METADATA].read_fd && getenv("SHORT_RECORD_READ")) {
+		if (count == RECORD_SIZE && __real_pread(fd, buffer, count, offset) == RECORD_SIZE)
+			return RECORD_SIZE / 2;
+		errno = EIO;
+		return -1;
+	}
+	if (fd == partitions[METADATA].read_fd && count == RECORD_SIZE &&
+	    (((environment_number("FAIL_RECORD_READ") & bit) && (!write_count || !getenv("HEAL_ON_WRITE")) &&
+	      (!getenv("FAIL_FIRST_RECORD_READS") || ++failures[bit - 1] <= environment_number("FAIL_FIRST_RECORD_READS"))) ||
+	     ((environment_number("RETRY_RECORD_READ") & bit) && ++attempts[bit - 1] < RECORD_READ_ATTEMPTS))) {
+		if (getenv("SLOW_RECORD_READ_MS")) {
+			long delay = environment_number("SLOW_RECORD_READ_MS");
+			struct timespec pause = { .tv_sec = delay / 1000, .tv_nsec = delay % 1000 * 1000000L };
+
+			nanosleep(&pause, NULL);
+			fprintf(stderr, "slow failed read of copy %u\n", bit - 1);
+		}
+		errno = EIO;
+		return -1;
+	}
+	return __real_pread(fd, buffer, count, offset);
+}
+EOF
+cc -O2 -static -Wall -Wextra -Werror -Wl,--wrap=pread,--wrap=pwrite -o "$work/io-fault" "$work/io-fault.c"
 sed "s|@SOURCE@|$SOURCE|" > "$work/digest.c" <<'EOF'
 #define main wallview_state_main
 #include "@SOURCE@"
@@ -194,6 +247,7 @@ import sys
 import zlib
 
 RESERVED = [15, 18, 19, 122, 123] + list(range(260, 508))
+FIELDS = {"primary": 12, "flags": 13, "repair": 14, "slot_a": 16, "slot_b": 120}
 
 
 def load(path):
@@ -228,6 +282,10 @@ def winner(copies):
 
 def seal(record):
     struct.pack_into("<I", record, 508, zlib.crc32(bytes(record[0:508])))
+
+
+def content(record):
+    return bytes(record[0:8]) + bytes(record[12:508])
 
 
 def write(record, index, path):
@@ -276,6 +334,24 @@ def main():
             records.append(record)
         with open(sys.argv[3], "wb") as out:
             out.write(bytes(records[0]) + bytes(4096 - 512) + bytes(records[1]))
+    elif command == "mirrored":
+        same = all(valid(record) for record in copies) and content(copies[0]) == content(copies[1])
+        sys.exit(0 if same and sequence(copies[best]) == (sequence(copies[1 - best]) + 1) & 0xFFFFFFFF else 1)
+    elif command == "edit":
+        copies = [bytearray(copies[best]), bytearray(copies[best])]
+        for argument in ["newest=0"] + sys.argv[4:]:
+            name, value = argument.split("=")
+            targets, name = ([int(name[0])], name[2:]) if name[1] == ":" else ([0, 1], name)
+            if name == "newest":
+                for index in targets:
+                    struct.pack_into("<I", copies[index], 8, 101 if index == int(value) else 100)
+                continue
+            for index in targets:
+                copies[index][FIELDS[name]] = int(value)
+        for record in copies:
+            seal(record)
+        with open(sys.argv[3], "wb") as out:
+            out.write(bytes(copies[0]) + bytes(4096 - 512) + bytes(copies[1]))
     elif command == "repair-flags":
         record = bytearray(copies[best])
         record[13] |= 0x02
@@ -410,7 +486,7 @@ cmdline_file() {
 state() {
 	local file
 	file=$(cmdline_file)
-	sudo env "${fault_env[@]}" python3 -I "$work/ns.py" "$boottime" "$file" "$work/wallview-state" "$@"
+	sudo env "${fault_env[@]}" python3 -I "$work/ns.py" "$boottime" "$file" "$work/${state_tool:-wallview-state}" "$@"
 }
 run() {
 	local expected=$1 label=$2 status=0
@@ -950,15 +1026,31 @@ run 0 "set-primary A" set-primary A
 expect_loader "frozen loader boots A with B's boot image and rauc.slot=A" b "rauc.slot=A $CMD_b"
 expect_values "A's references are B's boot image" slot_a_boot_length="$(length_of b.img)" slot_a_boot_sha256="$(sha_of b.img)" slot_a_status=trial
 
+compare_readers() {
+	if state_tool=previous state status > "$work/previous.status" &&
+		state status | grep -v '^record_copy_[01]=' > "$work/current.status" && cmp -s "$work/previous.status" "$work/current.status"; then
+		ok "previous and current readers agree on $1"
+	else
+		not_ok "previous and current readers agree on $1"
+	fi
+}
+
 section "record copies"
 cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
+snapshot confirm-trial
 run 0 "A: mark-good" mark-good
 snapshot copies
+state_tool=previous run 0 "write a record with the previous tool" --admin slot-set B version=previous
+compare_readers "a record from the previous tool"
+run 0 "update the previous tool's record" --admin slot-set B version=current
+compare_readers "a record from the current tool"
+restore copies
 record_copies copies.before
 read -r seq0 seq1 _ win < <(python3 -I "$work/record.py" show "$work/copies.before")
 older=$((win == 0 ? seq1 : seq0))
 flip_byte "$P_METADATA" $((win * 4096 + 100))
-expect_values "corrupted winner: the older copy wins" record=valid record_sequence="$older"
+expect_values "corrupted winner: the older copy wins" record=valid record_sequence="$older" record_copy_"$win"=invalid
+compare_readers "a torn copy"
 run 0 "write after a corrupted copy" --admin slot-set B version=torn
 record_copies copies.after
 if [ "$win" = 0 ]; then expected_copies="$((older + 1)) $older winner 0"; else expected_copies="$older $((older + 1)) winner 1"; fi
@@ -981,13 +1073,92 @@ record_copies copies.format
 python3 -I "$work/record.py" format "$work/copies.format" 2 "$work/copies.format2"
 sudo dd if="$work/copies.format2" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
 expect_values "format 2 in both copies: unknown format" record=unknown-format
-run_says 1 "userspace-up refused with an unknown format" "no valid state record" userspace-up
+run_says 1 "userspace-up refused with an unknown format" "unknown format" userspace-up
+restore copies
+sudo dd if="$work/copies.format2" of="$P_METADATA" bs=4096 skip="$win" seek="$win" count=1 conv=notrunc,fsync status=none
+expect_values "newer format in the winning copy: report the older record" record=valid record_sequence="$older" record_copy_"$win"=unknown-format
+before=$(fingerprint)
+compare_readers "one copy with a future format"
+fault_env=(FAIL_RECORD_READ=$((1 << (1 - win))))
+state_tool=io-fault run_says 1 "unknown survivor blocks admin repair" "unknown format" --admin repair-copy "$((1 - win))"
+state_tool=io-fault run_says 1 "unknown survivor blocks counter reset" "unknown format" --admin tries 0
+fault_env=()
+run_says 1 "a newer format blocks a counter change" "unknown format" --admin tries 5
+run_says 1 "expect preserves a newer format" "unknown format" expect B 2026.12.3 "$(length_of b.slot)" "$(sha_of b.slot)"
+run_says 1 "admin slot-set preserves a newer format" "unknown format" --admin slot-set B version=keep
+run_says 1 "init preserves a newer format" "unknown format" --admin init
+run_says 1 "clear preserves a newer format" "unknown format" --admin clear
+check "newer format: both records, counter and images unchanged" [ "$(fingerprint)" = "$before" ]
+restore copies
+state_tool=io-fault
+fault_env=(RETRY_RECORD_READ=3)
+expect_values "both copies recover on the final read" record_copy_0=valid record_copy_1=valid
+run 1 "readable copies cannot be replaced" --admin repair-copy "$win"
+run 2 "repair needs admin" repair-copy "$win"
+run 2 "repair needs an exact copy index" --admin repair-copy 2
+fault_env=()
+restore confirm-trial
+run 0 "simulate loader during trial" --admin tries 2
+fault_env=(FAIL_RECORD_READ=1)
+expect_values "one copy of a trial unreadable: still a trial" slot_a_status=trial record_copy_0=read-error record_copy_1=valid
+before=$(fingerprint)
+run 1 "a trial survivor cannot reset tries" userspace-up
+run 1 "repair refuses the surviving copy" --admin repair-copy 1
+run 0 "preview repair" --dry-run --admin repair-copy 0
+check "trial and preview leave media untouched" [ "$(fingerprint)" = "$before" ]
+fault_env+=(HEAL_ON_WRITE=1 DROP_RECORD_WRITE=1)
+run 3 "repair detects dropped write" --admin repair-copy 0
+check "dropped repair preserves media" [ "$(fingerprint)" = "$before" ]
+fault_env=(FAIL_RECORD_READ=1 HEAL_ON_WRITE=1)
+run 0 "repair a copy of a trial" --admin repair-copy 0
+fault_env=()
+expect_values "repair preserves trial" slot_a_status=trial tries=2
+run 0 "normal confirmation works after recovery" mark-good
+expect_values "the recovered trial is confirmed" slot_a_status=good tries=0
+restore copies
+for copy in 0 1; do
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	before=$(fingerprint)
+	expect_values "copy $copy unreadable: report the readable record" record=valid record_copy_"$copy"=read-error record_copy_"$((1 - copy))"=valid
+	run_says 1 "copy $copy unreadable: refuse a state change" "cannot be read" --admin slot-set B version=keep
+	run_says 1 "copy $copy unreadable: refuse a boot copy change" "cannot be read" --admin set-primary B
+	check "copy $copy unreadable: both records, counter and images unchanged" [ "$(fingerprint)" = "$before" ]
+	run 3 "copy $copy: persistent error fails repair readback" --admin repair-copy "$copy"
+	restore copies
+	fault_env+=(HEAL_ON_WRITE=1)
+	run 0 "copy $copy: remapped sector verifies" --admin repair-copy "$copy"
+	record_copies copies.repaired
+	cp "$work/copies.before" "$work/copies.expected"
+	dd if="$work/copies.before" of="$work/copies.expected" bs=512 skip=$(((1 - copy) * 8)) seek=$((copy * 8)) count=1 conv=notrunc status=none
+	check "copy $copy: only failed sector replaced from survivor" cmp "$work/copies.expected" "$work/copies.repaired"
+	fault_env=()
+	expect_values "copy $copy: both readable after repair" record_copy_0=valid record_copy_1=valid tries=0
+	restore copies
+done
+fault_env=(FAIL_RECORD_READ=3)
+before=$(fingerprint)
+run 1 "no survivor for admin repair" --admin repair-copy 0
+run 0 "admin rescue hold without a readable copy" --admin tries 99
+output_is "rescue hold readback" 99 tries
+run 0 "admin counter reset without a readable copy" --admin tries 0
+run_says 1 "two read errors never authorise repair" "cannot be read" repair-record
+check "read errors during repair leave both records, counter and images unchanged" [ "$(fingerprint)" = "$before" ]
+restore copies
+fault_env=(SHORT_RECORD_READ=1)
+run_says 1 "a partial read followed by EIO never authorises repair" "cannot be read" repair-record
+check "partial reads preserve storage" [ "$(fingerprint)" = "$before" ]
+fault_env=(DROP_RECORD_WRITE=1)
+run_says 3 "a lost record write fails readback" "differs from what was written" --admin slot-set B version=dropped
+check "a lost write leaves the previous record in place" [ "$(fingerprint)" = "$before" ]
+fault_env=()
+unset state_tool
 restore copies
 record_copies copies.minor
 python3 -I "$work/record.py" newer "$work/copies.minor" "$work/newer.record" > "$work/newer.offset"
 sudo dd if="$work/newer.record" of="$P_METADATA" bs=1 seek="$(cat "$work/newer.offset")" conv=notrunc,fsync status=none
 record_copies copies.minor.crafted
 expect_values "minor version 7 with reserved bytes and unknown flags is valid" record=valid record_minor=7 slot_a_status=good
+compare_readers "a newer minor version"
 run 0 "write over a newer minor version" --admin slot-set B version=keep
 record_copies copies.minor.after
 check "minor version, reserved bytes and unknown flag bits kept" python3 -I "$work/record.py" preserved "$work/copies.minor.after" "$work/copies.minor.crafted"
@@ -997,10 +1168,362 @@ record_copies wrap.copies
 python3 -I "$work/record.py" wrap "$work/wrap.copies" "$work/wrap.record"
 sudo dd if="$work/wrap.record" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
 expect_values "sequence 0 is newer than 0xFFFFFFFF" record=valid record_sequence=0 slot_b_version=new
+compare_readers "sequence wrap"
 run 0 "write after the wrap" --admin slot-set A version=wrapped
 record_copies wrap.after
 check "it went over the copy with 0xFFFFFFFF, with sequence 1" [ "$(python3 -I "$work/record.py" show "$work/wrap.after")" = "1 0 winner 0" ]
 expect_values "the record after the wrap" record_sequence=1 slot_a_version=wrapped slot_b_version=new
+restore copies
+
+section "mirrored record copies"
+max_tries=$(sed -n 's/^MAX_PRIMARY_TRIES=//p' "$work/loader-init")
+check "the frozen loader allows 2 starts without a reset" [ "$max_tries" = 2 ]
+craft() {
+	record_copies craft.copies
+	python3 -I "$work/record.py" edit "$work/craft.copies" "$work/craft.edited" "$@"
+	sudo dd if="$work/craft.edited" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
+}
+shown() {
+	record_copies shown.copies
+	python3 -I "$work/record.py" show "$work/shown.copies"
+}
+mirrored() {
+	record_copies mirrored.copies
+	python3 -I "$work/record.py" mirrored "$work/mirrored.copies"
+}
+copy_hash() { sudo dd if="$P_METADATA" bs=512 skip=$(($1 * 8)) count=1 status=none | sha256sum | cut -d' ' -f1; }
+records_hash() { echo "$(copy_hash 0) $(copy_hash 1)"; }
+sequences() { if [ "$1" = 0 ]; then echo "$2 $3 winner $4"; else echo "$3 $2 winner $4"; fi; }
+loader_start() {
+	local tries
+	tries=$(loader 'tries=$(($(read_tries) + 1)); write_tries "$tries" > /dev/null 2>&1; echo "$tries"')
+	[ "$tries" -le "$max_tries" ]
+}
+health() {
+	if state is-trial 2> /dev/null; then
+		state mark-good
+	else
+		state userspace-up
+	fi > "$work/out" 2> "$work/err"
+}
+stays_in_service() {
+	local label=$1 problems="" start status
+	for start in 1 2 3 4; do
+		if ! loader_start; then
+			problems="$problems start $start: the loader starts golden;"
+			break
+		fi
+		status=0
+		health || status=$?
+		[ "$status $(loader_tries)" = "0 0" ] || problems="$problems start $start: exit $status, tries $(loader_tries), $(head -c 200 "$work/err");"
+	done
+	if [ -z "$problems" ]; then ok "$label: 4 starts in service, each resets the counter"; else not_ok "$label: 4 starts in service, each resets the counter" "$problems"; fi
+}
+
+for newest in 0 1; do
+	stale=$((1 - newest))
+	where="newest trial record in copy $newest"
+	restore confirm-trial
+	craft newest=$newest slot_a=2 $stale:flags=4 $newest:flags=0
+	expect_values "$where: as set-primary leaves it" slot_a_status=trial primary=A copy_pending=0 record_sequence=101
+	snapshot updated
+	run 0 "$where: the loader counted a start" --admin tries 1
+	state --dry-run mark-good > "$work/dry" 2>&1 || true
+	check "$where: a dry run of mark-good plans record, counter, mirror" \
+		[ "$(sed -n 's/^dry-run: write \([a-z]*\) .* offset \([0-9]*\) .*/\1 \2/p' "$work/dry" | tr '\n' ' ')" = "metadata $((stale * 4096)) misc $((2046 * 512)) metadata $((newest * 4096)) " ]
+	run 0 "$where: mark-good" mark-good
+	expect_values "$where: good, tries 0" slot_a_status=good primary=A copy_pending=0 tries=0 record_copy_0=valid record_copy_1=valid
+	check "$where: mark-good wrote the record and one mirror" [ "$(shown)" = "$(sequences "$newest" 103 102 "$newest")" ]
+	check "$where: both copies say the same" mirrored
+	compare_readers "$where: the pair mark-good leaves"
+	before=$(records_hash)
+	run 0 "$where: mark-good again" mark-good
+	run 0 "$where: userspace-up" userspace-up
+	run 0 "$where: manual-good off" manual-good off
+	check "$where: matching copies are not written again" [ "$(records_hash)" = "$before" ]
+	state_tool=io-fault
+	for copy in 0 1; do
+		fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+		stays_in_service "$where: copy $copy unreadable after mark-good"
+		check "$where: copy $copy unreadable: no record write" [ "$(records_hash)" = "$before" ]
+		run 0 "$where: copy $copy unreadable: mark-good on a good survivor" mark-good
+		check "$where: copy $copy unreadable: mark-good on a good survivor writes no record" [ "$(records_hash)" = "$before" ]
+		state --admin tries 0 > /dev/null 2>&1
+	done
+	fault_env=()
+
+	restore updated
+	run 0 "$where: tries 1 before a failing mirror" --admin tries 1
+	survivor=$(copy_hash "$newest")
+	fault_env=(FAIL_RECORD_WRITE=2)
+	run_says 0 "$where: mark-good with a failing mirror write only warns" "the second record copy was not refreshed" mark-good
+	fault_env=()
+	expect_values "$where: good and tries 0 without the mirror" slot_a_status=good tries=0
+	check "$where: the failing mirror write changed nothing" [ "$(copy_hash "$newest")" = "$survivor" ]
+	restore updated
+	fault_env=(WALLVIEW_STATE_TEST_CORRUPT_READBACK=3)
+	run_says 0 "$where: mark-good with a wrong mirror read back only warns" "the second record copy was not refreshed" mark-good
+	fault_env=()
+	expect_values "$where: good and tries 0 after a wrong mirror read back" slot_a_status=good tries=0
+	for cut in 1 2 3; do
+		restore updated
+		run 0 "$where: tries 1 before the cut" --admin tries 1
+		fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=$cut)
+		run 137 "$where: mark-good cut after write $cut" mark-good
+		fault_env=()
+		expect_values "$where: cut after write $cut: good" slot_a_status=good primary=A copy_pending=0 tries=$((cut == 1 ? 1 : 0))
+		stays_in_service "$where: after a cut at write $cut"
+		check "$where: after a cut at write $cut: the next start leaves equal copies" mirrored
+	done
+
+	restore updated
+	craft newest=$newest slot_a=2 flags=0 repair=0 $newest:slot_a=3
+	loader 'write_tries 1' > /dev/null 2>&1
+	snapshot stale-pair
+	for command in userspace-up "manual-good off" mark-good; do
+		restore stale-pair
+		fault_env=()
+		run 0 "$where: $command on a stale pair" $command
+		check "$where: $command on a stale pair: one record write" [ "$(shown)" = "$(sequences "$newest" 101 102 "$stale")" ]
+		check "$where: $command on a stale pair: both copies say the same" mirrored
+		restore stale-pair
+		flip_byte "$P_METADATA" $((stale * 4096 + 100))
+		run 0 "$where: $command with an invalid second copy" $command
+		check "$where: $command replaces the invalid copy" [ "$(shown)" = "$(sequences "$newest" 101 102 "$stale")" ]
+		compare_readers "$where: the pair $command leaves"
+		for fault in DROP_RECORD_WRITE FAIL_RECORD_WRITE; do
+			restore stale-pair
+			before=$(records_hash)
+			fault_env=($fault=1)
+			run_says 0 "$where: $command with $fault for the mirror only warns" "the second record copy was not refreshed" $command
+			fault_env=()
+			check "$where: $command with $fault: both records unchanged" [ "$(records_hash)" = "$before" ]
+			if [ "$command" = "manual-good off" ]; then expected_tries=1; else expected_tries=0; fi
+			check "$where: $command with $fault: tries $expected_tries" [ "$(loader_tries)" = "$expected_tries" ]
+		done
+	done
+	restore stale-pair
+	run 0 "$where: manual-good on" manual-good on
+	check "$where: manual-good on writes the record and one mirror" [ "$(shown)" = "$(sequences "$newest" 103 102 "$newest")" ]
+	check "$where: manual-good on: both copies say the same" mirrored
+	expect_values "$where: the manual flag is set" manual_good=1 slot_a_status=good
+	unset state_tool
+done
+
+section "mark-good with one unreadable record copy"
+refused_unchanged() {
+	local label=$1 text=$2 before
+	shift 2
+	before=$(records_hash)
+	loader 'write_tries 1' > /dev/null 2>&1
+	run_says 1 "copy $copy unreadable: $label" "$text" "$@"
+	check "copy $copy unreadable: $label: records and counter unchanged" [ "$(records_hash) $(loader_tries)" = "$before 1" ]
+}
+state_tool=io-fault
+for copy in 0 1; do
+	survivor=$((1 - copy))
+	for pending in 0 4; do
+		if [ "$pending" = 4 ]; then newest=$copy; else newest=$survivor; fi
+		where="copy $copy unreadable, survivor on trial with flags $pending"
+		sequence=$((newest == survivor ? 101 : 100))
+		restore confirm-trial
+		craft newest=$newest slot_a=2 flags=0 $survivor:flags=$pending
+		run 0 "$where: the loader counted a start" --admin tries 1
+		snapshot half-trial
+		kept=$(copy_hash "$survivor")
+		before=$(records_hash)
+
+		fault_env=(FAIL_RECORD_READ=$((1 << copy)) HEAL_ON_WRITE=1)
+		run 0 "$where: mark-good rewrites the unreadable copy" mark-good
+		fault_env=()
+		expect_values "$where: good, tries 0" slot_a_status=good slot_b_status=good primary=A copy_pending=0 tries=0 \
+			record_sequence=$((sequence + 1)) record_copy_0=valid record_copy_1=valid
+		check "$where: the survivor is untouched in the same call" [ "$(copy_hash "$survivor")" = "$kept" ]
+		compare_readers "$where: the rewritten pair"
+		snapshot rewritten
+		fault_env=(FAIL_RECORD_READ=$((1 << survivor)))
+		stays_in_service "$where: the old survivor unreadable after the rewrite"
+		fault_env=()
+		restore rewritten
+		run 0 "$where: the next userspace-up" userspace-up
+		check "$where: the next userspace-up mirrors the rewritten record" mirrored
+		check "$where: and writes one record" [ "$(shown)" = "$(sequences "$copy" $((sequence + 1)) $((sequence + 2)) "$survivor")" ]
+		for failing in 0 1; do
+			fault_env=(FAIL_RECORD_READ=$((1 << failing)))
+			stays_in_service "$where: copy $failing unreadable after the mirror"
+		done
+
+		for fault in DROP_RECORD_WRITE FAIL_RECORD_WRITE; do
+			restore half-trial
+			fault_env=(FAIL_RECORD_READ=$((1 << copy)) $fault=1)
+			started=$(date +%s%N)
+			run 3 "$where: $fault: mark-good fails" mark-good
+			elapsed_ms=$((($(date +%s%N) - started) / 1000000))
+			check "$where: $fault: it gives up well inside 10 s (${elapsed_ms} ms)" [ "$elapsed_ms" -ge 1900 -a "$elapsed_ms" -lt 5000 ]
+			check "$where: $fault: records and counter unchanged" [ "$(records_hash) $(loader_tries)" = "$before 1" ]
+		done
+		restore half-trial
+		fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+		run 3 "$where: the copy stays unreadable after the write" mark-good
+		check "$where: the survivor and the counter are untouched" [ "$(copy_hash "$survivor") $(loader_tries)" = "$kept 1" ]
+		for cut in 1 2; do
+			restore half-trial
+			fault_env=(FAIL_RECORD_READ=$((1 << copy)) HEAL_ON_WRITE=1 WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=$cut)
+			run 137 "$where: the rewrite cut after write $cut" mark-good
+			fault_env=()
+			expect_values "$where: cut after write $cut: good" slot_a_status=good primary=A copy_pending=0 tries=$((cut == 1 ? 1 : 0))
+			check "$where: cut after write $cut: the survivor is untouched" [ "$(copy_hash "$survivor")" = "$kept" ]
+			stays_in_service "$where: after a cut at write $cut"
+		done
+
+		for reads in 3 12; do
+			restore half-trial
+			fault_env=(FAIL_RECORD_READ=$((1 << copy)) FAIL_FIRST_RECORD_READS=$reads)
+			run 0 "$where: the read error passes after $reads reads" mark-good
+			fault_env=()
+			expect_values "$where: $reads failed reads: good, tries 0" slot_a_status=good primary=A copy_pending=0 tries=0 \
+				record_sequence=103
+			check "$where: $reads failed reads: the normal path with a mirror" mirrored
+		done
+		restore half-trial
+		fault_env=(FAIL_RECORD_READ=$((1 << copy)) FAIL_FIRST_RECORD_READS=15)
+		run 0 "$where: the read error passes only after the fourth re-read" mark-good
+		fault_env=()
+		check "$where: the copy was rewritten and the survivor kept" [ "$(copy_hash "$survivor")" = "$kept" ]
+		expect_values "$where: rewritten after 15 failed reads" slot_a_status=good record_sequence=$((sequence + 1)) tries=0
+	done
+
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)) HEAL_ON_WRITE=1)
+	restore confirm-trial
+	for primary in 0 2; do
+		craft newest=$survivor slot_a=2 flags=0 primary=$primary
+		refused_unchanged "another primary ($primary)" "refusing to confirm" mark-good
+	done
+	craft newest=$survivor slot_a=2 flags=4 primary=2
+	refused_unchanged "another primary with a pending copy" "refusing to confirm" mark-good
+	cmdline=$CMDLINE_B
+	craft newest=$survivor slot_a=3 slot_b=2 flags=0 primary=2
+	refused_unchanged "the boot copy names the other slot" "refusing to confirm" mark-good
+	cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
+	for status in 0 1 4; do
+		craft newest=$survivor slot_a=$status flags=0 primary=1
+		refused_unchanged "booted slot with status $status" "neither on trial nor good" mark-good
+	done
+	craft newest=$survivor slot_a=2 flags=1 primary=1
+	refused_unchanged "manual flag without --manual" "manual mark-good flag" mark-good
+	boottime=59
+	refused_unchanged "mark-good at 59 s of uptime" "before 60 s" mark-good --manual
+	boottime=3600
+	run 0 "copy $copy unreadable: manual flag with --manual" mark-good --manual
+	restore confirm-trial
+	record_copies unknown.copies
+	python3 -I "$work/record.py" format "$work/unknown.copies" 2 "$work/unknown.format2"
+	sudo dd if="$work/unknown.format2" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
+	refused_unchanged "the survivor has an unknown format" "unknown format" mark-good
+	restore confirm-trial
+	flip_byte "$P_METADATA" $((survivor * 4096 + 100))
+	refused_unchanged "the survivor is invalid" "no valid state record" mark-good
+	restore confirm-trial
+	record_copies healed.copies
+	python3 -I "$work/record.py" format "$work/healed.copies" 2 "$work/healed.format2"
+	sudo dd if="$work/healed.format2" of="$P_METADATA" bs=4096 skip="$copy" seek="$copy" count=1 conv=notrunc,fsync status=none
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)) FAIL_FIRST_RECORD_READS=3)
+	refused_unchanged "the copy reads again and has an unknown format" "unknown format" mark-good
+done
+restore confirm-trial
+copy="0 and 1"
+fault_env=(FAIL_RECORD_READ=3 HEAL_ON_WRITE=1)
+refused_unchanged "no survivor" "cannot be read" mark-good
+
+section "userspace-up with one unreadable record copy"
+allowed_unchanged() {
+	local before
+	before=$(records_hash)
+	loader 'write_tries 2' > /dev/null 2>&1
+	run 0 "copy $copy unreadable: userspace-up: $1" userspace-up
+	check "copy $copy unreadable: userspace-up: $1: only the counter is written" [ "$(records_hash) $(loader_tries)" = "$before 0" ]
+}
+for copy in 0 1; do
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	restore confirm-trial
+	craft newest=$((1 - copy)) slot_a=3 slot_b=3 flags=0 primary=1
+	allowed_unchanged "booted primary"
+	craft slot_a=3 slot_b=3 flags=4 primary=1
+	refused_unchanged "userspace-up: booted primary with a pending copy" "cannot confirm" userspace-up
+	for status in 0 1 2 4; do
+		craft slot_a=3 slot_b=$status flags=0 primary=2
+		allowed_unchanged "rolled back from a primary with status $status"
+	done
+	craft slot_a=3 slot_b=3 flags=2 primary=2
+	allowed_unchanged "switched from a good primary after a retry"
+	craft slot_a=3 slot_b=3 flags=0 primary=2
+	refused_unchanged "userspace-up: another good primary without a retry" "cannot confirm" userspace-up
+	craft slot_a=3 slot_b=3 flags=0 primary=0
+	refused_unchanged "userspace-up: no primary" "cannot confirm" userspace-up
+	craft slot_a=2 slot_b=3 flags=0 primary=1
+	refused_unchanged "userspace-up: a trial survivor" "is not good" userspace-up
+	cmdline=$CMDLINE_B
+	for status in 2 4; do
+		craft slot_a=$status slot_b=3 flags=0 primary=1
+		refused_unchanged "userspace-up: the boot copy names the other slot with status $status" "cannot confirm" userspace-up
+	done
+	cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
+done
+
+section "slowly failing record reads"
+slow_read() {
+	local label=$1 expected=$2 delay=$3 reads=$4 limit=$5 status=0 started elapsed_ms count
+	shift 5
+	fault_env+=(SLOW_RECORD_READ_MS="$delay")
+	started=$(date +%s%N)
+	state "$@" > "$work/out" 2> "$work/err" || status=$?
+	elapsed_ms=$((($(date +%s%N) - started) / 1000000))
+	count=$(grep -c '^slow failed read' "$work/err" || true)
+	if [ "$status" = "$expected" ] && [ "$count" = "$reads" ] && [ "$elapsed_ms" -lt "$limit" ]; then
+		ok "$label, $delay ms per failing read: exit $status after $count failing reads (${elapsed_ms} ms)"
+	else
+		not_ok "$label, $delay ms per failing read" "exit $status (want $expected), $count failing reads (want $reads), $elapsed_ms ms (limit $limit): $(head -c 400 "$work/err")"
+	fi
+}
+for copy in 0 1; do
+	survivor=$((1 - copy))
+	for timing in "100 3 1000" "600 2 2000" "1200 1 2000" "3500 1 4500"; do
+		read -r delay reads limit <<< "$timing"
+		restore confirm-trial
+		craft newest=$survivor slot_a=3 slot_b=3 flags=0 primary=1
+		loader 'write_tries 2' > /dev/null 2>&1
+		before=$(records_hash)
+		fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+		slow_read "copy $copy unreadable: userspace-up" 0 "$delay" "$reads" "$limit" userspace-up
+		check "copy $copy unreadable, $delay ms: only the counter is written" [ "$(records_hash) $(loader_tries)" = "$before 0" ]
+	done
+	restore confirm-trial
+	craft newest=$survivor slot_a=2 flags=0 primary=1
+	loader 'write_tries 1' > /dev/null 2>&1
+	snapshot slow-trial
+	kept=$(copy_hash "$survivor")
+	for timing in "1200 2 4500" "2100 1 3500"; do
+		read -r delay reads limit <<< "$timing"
+		restore slow-trial
+		fault_env=(FAIL_RECORD_READ=$((1 << copy)) HEAL_ON_WRITE=1)
+		slow_read "copy $copy unreadable: mark-good rewrites it" 0 "$delay" "$reads" "$limit" mark-good
+		fault_env=()
+		expect_values "copy $copy unreadable, $delay ms: good, tries 0" slot_a_status=good primary=A tries=0
+	done
+	restore slow-trial
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	slow_read "copy $copy stays unreadable: mark-good fails" 3 1900 3 8000 mark-good
+	check "copy $copy stays unreadable, 1900 ms: survivor and counter unchanged" [ "$(copy_hash "$survivor") $(loader_tries)" = "$kept 1" ]
+done
+for command in userspace-up mark-good; do
+	restore slow-trial
+	before=$(records_hash)
+	fault_env=(FAIL_RECORD_READ=3)
+	slow_read "both copies unreadable: $command" 1 1200 2 3500 "$command"
+	check "both copies unreadable, 1200 ms: $command writes nothing" [ "$(records_hash) $(loader_tries)" = "$before 1" ]
+done
+fault_env=()
+unset state_tool
 restore copies
 
 section "repair-record"
@@ -1211,10 +1734,11 @@ cmdline="rauc.slot=A $CMD_b wallview.slot=primary"
 section "golden decisions"
 snapshot pre-golden
 cmdline_before_golden=$cmdline
+golden_options=()
 golden() {
 	local expected=$1 label=$2 pair status=0 mismatch=""
 	shift 2
-	state golden-repair > "$work/out" 2> "$work/err" || status=$?
+	state golden-repair "${golden_options[@]}" > "$work/out" 2> "$work/err" || status=$?
 	[ "$status" = "$expected" ] || mismatch=" exit $status (want $expected)"
 	for pair in "$@"; do
 		grep -qxF -- "$pair" "$work/out" || mismatch="$mismatch missing $pair"
@@ -1268,6 +1792,16 @@ before=$(fingerprint)
 golden 1 "a copy of an unknown format: rescue only" decision=unknown-format action=rescue-only
 check "unknown format: nothing written" [ "$(fingerprint)" = "$before" ]
 restore golden-base
+state_tool=io-fault
+for copy in 0 1; do
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	before=$(fingerprint)
+	golden 1 "golden cannot read copy $copy: rescue only" decision=read-error action=rescue-only
+	check "golden cannot read copy $copy: nothing written" [ "$(fingerprint)" = "$before" ]
+	restore golden-base
+done
+fault_env=()
+unset state_tool
 
 write_image "$work/legacy.img" "$P_CACHE"
 before=$(fingerprint)
@@ -1423,6 +1957,89 @@ golden 0 "boot copy id mismatch, A fails verification: copy B" decision=copy-aga
 flip_byte "$P_STBACK" 5000
 restore golden-base
 
+planned_writes() { sed -n 's/^dry-run: write \([a-z]*\) .*/\1/p' "$1" | tr '\n' ' '; }
+state --dry-run golden-repair > "$work/dry" 2>&1 || true
+check "retry: the counter is written before the record" [ "$(planned_writes "$work/dry")" = "misc metadata " ]
+newest_copy() { shown | sed 's/.* //'; }
+cut_retry() {
+	restore "$1"
+	cmdline=$CMDLINE_GOLDEN
+	fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=$2)
+	run 137 "$1: retry cut after write $2" golden-repair
+	fault_env=()
+	cmdline=$CMDLINE_A
+}
+run 0 "retry cuts: B is still installing" --admin slot-set B status=installing
+snapshot retry-installing
+restore golden-base
+cmdline=$CMDLINE_A
+fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=1)
+run 137 "retry cuts: set-primary B cut after its first record write" set-primary B
+fault_env=()
+snapshot retry-pending
+for base in retry-installing retry-pending; do
+	restore "$base"
+	written=$((1 - $(newest_copy)))
+	before=$(records_hash)
+	for cut in 1 2; do
+		cut_retry "$base" "$cut"
+		[ "$cut" = 2 ] || check "$base: cut after write 1: both records unchanged" [ "$(records_hash)" = "$before" ]
+		check "$base: cut after write $cut: tries 0" [ "$(loader_tries)" = 0 ]
+		stays_in_service "$base: cut after write $cut"
+		expect_values "$base: cut after write $cut: A confirmed itself" primary=A slot_a_status=good retry=0 repair_counter=0 copy_pending=0 tries=0
+		cut_retry "$base" "$cut"
+		flip_byte "$P_METADATA" $((written * 4096 + 100))
+		stays_in_service "$base: cut after write $cut, copy $written torn"
+		check "$base: cut after write $cut, copy $written torn: both copies say the same" mirrored
+		state_tool=io-fault
+		for copy in 0 1; do
+			cut_retry "$base" "$cut"
+			records=$(records_hash)
+			fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+			stays_in_service "$base: cut after write $cut, copy $copy unreadable"
+			fault_env=()
+			check "$base: cut after write $cut, copy $copy unreadable: no record write" [ "$(records_hash)" = "$records" ]
+		done
+		unset state_tool
+	done
+	restore "$base"
+	cmdline=$CMDLINE_GOLDEN
+	state_tool=io-fault
+	fault_env=(FAIL_RECORD_WRITE=1)
+	run 3 "$base: retry with a failing record write: exit 3" golden-repair
+	fault_env=()
+	unset state_tool
+	cmdline=$CMDLINE_A
+	check "$base: retry with a failing record write: both records unchanged" [ "$(records_hash)" = "$before" ]
+	stays_in_service "$base: retry with a failing record write"
+done
+starts_golden_next() {
+	local label=$1
+	if loader_start && loader_start && ! loader_start; then ok "$label"; else not_ok "$label" "tries $(loader_tries)"; fi
+}
+for base in retry-installing golden-base; do
+	restore "$base"
+	before=$(records_hash)
+	for number in 1 2 3; do
+		cmdline=$CMDLINE_GOLDEN
+		fault_env=(WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=1)
+		run_says 137 "$base: cut retry $number" "decision=retry" golden-repair
+		fault_env=()
+		starts_golden_next "$base: cut retry $number: two starts of A, then golden"
+	done
+	check "$base: three cut retries leave both records unchanged" [ "$(records_hash)" = "$before" ]
+	golden 0 "$base: the first retry that is not cut" decision=retry action=retry boot_copy=A
+	expect_values "$base: the first retry that is not cut sets the flag" retry=1 repair_counter=1 tries=0
+	starts_golden_next "$base: after the finished retry: two starts of A, then golden"
+	if [ "$base" = golden-base ]; then
+		golden 0 "$base: no further retry, B is copied" decision=switch action=copy source=B switched=1
+	else
+		golden 1 "$base: no further retry, rescue" decision=switch action=rescue
+	fi
+done
+cmdline=$CMDLINE_GOLDEN
+restore golden-base
+
 cmdline="$CMDLINE_GOLDEN wallview.test=1"
 zero_boot_copy
 before=$(fingerprint)
@@ -1432,6 +2049,251 @@ check "wallview.test=1: golden wrote nothing" [ "$(fingerprint)" = "$before" ]
 restore golden-base
 cmdline=$cmdline_before_golden
 restore pre-golden
+
+section "golden with one unreadable record copy"
+golden_return() {
+	golden_options=(--unreadable-copy)
+	golden "$@"
+	golden_options=()
+}
+slot_of() { if [ "$1" = A ]; then echo a; else echo b; fi; }
+slot_cmdline() { if [ "$1" = A ]; then echo "$CMDLINE_A"; else echo "$CMDLINE_B"; fi; }
+in_service() {
+	local image
+	image=$(slot_of "$2")
+	expect_loader "$1: the frozen loader boots $2" "$image" "$(slot_cmdline "$2" | sed 's/ wallview\.slot=primary$//')"
+	cmdline=$(slot_cmdline "$2")
+	stays_in_service "$1: $2"
+	cmdline=$CMDLINE_GOLDEN
+}
+returns_to() {
+	local slot=$1 action=$2 label="copy $copy unreadable: $3" records
+	shift 3
+	records=$(records_hash)
+	golden_return 0 "$label: $action $slot" decision=read-error "action=$action" "source=$slot" "$@"
+	check "$label: tries 0, no record write" [ "$(records_hash) $(loader_tries)" = "$records 0" ]
+	in_service "$label" "$slot"
+	check "$label: no record write in service" [ "$(records_hash)" = "$records" ]
+}
+keeps_rescue() {
+	local label="copy $copy unreadable: $1" before
+	shift
+	before=$(fingerprint)
+	golden_return 1 "$label: rescue" "$@"
+	check "$label: nothing written" [ "$(fingerprint)" = "$before" ]
+}
+survivor() {
+	local base=$1 pairs=() pair
+	shift
+	restore "$base"
+	for pair in "$@"; do pairs+=("$((1 - copy)):$pair"); done
+	craft "newest=$copy" slot_a=1 slot_b=1 primary=0 flags=0 repair=0 "${pairs[@]}"
+}
+cmdline=$CMDLINE_A
+restore golden-base
+snapshot return-a
+zero_boot_copy
+snapshot return-none
+restore golden-base
+flip_byte "$P_CACHE" 3000
+snapshot return-torn
+restore golden-base
+write_image "$work/legacy.img" "$P_CACHE"
+snapshot return-legacy
+restore golden-base
+run 0 "golden return setup: the boot copy names B" set-primary B
+run 0 "golden return setup: tries 3" --admin tries 3
+snapshot return-b
+cmdline=$CMDLINE_GOLDEN
+state_tool=io-fault
+for copy in 0 1; do
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	for status in 0 1 2 3 4; do
+		survivor return-a primary=1 slot_a=3 slot_b=$status
+		returns_to A retry "A good and primary, B status $status" boot_copy=A
+		[ "$status" = 3 ] || {
+			survivor return-a primary=1 slot_a=$status slot_b=3
+			returns_to B copy "A primary with status $status, B good" boot_copy=A
+			survivor return-a primary=1 slot_a=$status slot_b=2
+			keeps_rescue "A primary with status $status, B on trial" decision=read-error action=rescue source=none
+		}
+	done
+	survivor return-a primary=1 slot_a=3 slot_b=3 flags=2
+	returns_to A retry "A good after a retry, the boot copy names A"
+	survivor return-b primary=1 slot_a=3 slot_b=3 flags=2
+	returns_to B retry "A good after a retry, the boot copy names B"
+	survivor return-none primary=1 slot_a=3 slot_b=3 flags=2
+	returns_to B copy "A good after a retry, no boot copy" boot_copy=none
+	survivor return-none primary=1 slot_a=3 slot_b=4 flags=2
+	returns_to A copy "A good after a retry, B bad, no boot copy" boot_copy=none
+	survivor return-b primary=1 slot_a=3 slot_b=3
+	returns_to A copy "A good without a retry, the boot copy names B" boot_copy=B
+	survivor return-b primary=2 slot_a=3 slot_b=2
+	returns_to A copy "failed trial of B" boot_copy=B
+	survivor return-none primary=2 slot_a=3 slot_b=2 flags=4
+	returns_to A copy "copy of B on trial cut" boot_copy=none
+	survivor return-torn primary=1 slot_a=3 slot_b=3
+	returns_to A copy "A good, damaged boot copy" boot_copy=A "boot_copy_problem=the header id does not match the content"
+	survivor return-a primary=1 slot_a=3 slot_b=3 flags=4
+	keeps_rescue "A good with a pending copy" decision=read-error action=rescue source=none \
+		"message=one record copy cannot be read and no slot is started: slot A: a pending copy keeps it from confirming its start, slot B is good"
+	survivor return-a primary=0 slot_a=3 slot_b=3
+	keeps_rescue "no primary slot" decision=read-error action=rescue source=none
+	survivor return-a primary=1 slot_a=3 slot_b=3 repair=3
+	keeps_rescue "three repairs" decision=repair-limit action=rescue
+	survivor return-legacy primary=1 slot_a=3 slot_b=3
+	keeps_rescue "boot copy without a slot" decision=legacy action=rescue-only
+
+	survivor return-b primary=2 slot_a=3 slot_b=2
+	flip_byte "$P_STBACK" 5000
+	keeps_rescue "the image of A does not verify" decision=read-error action=rescue source=none \
+		"slot_a_rejected=the header id does not match the content"
+	flip_byte "$P_STBACK" 5000
+	write_image "$work/b.slot" "$P_STBACK"
+	keeps_rescue "another image in A" decision=read-error action=rescue source=none \
+		"slot_a_rejected=the boot image does not match its references"
+	write_image "$work/a.slot" "$P_STBACK"
+	survivor return-a primary=1 slot_a=3 slot_b=3
+	flip_byte "$P_STBACK" 5000
+	keeps_rescue "the image of the primary A does not verify, B is not tried" decision=read-error action=rescue source=none
+	flip_byte "$P_STBACK" 5000
+
+	survivor return-b primary=2 slot_a=3 slot_b=2
+	before=$(fingerprint)
+	golden 1 "copy $copy unreadable: without the option rescue only" decision=read-error action=rescue-only
+	check "copy $copy unreadable: without the option nothing written" [ "$(fingerprint)" = "$before" ]
+	run_says 0 "copy $copy unreadable: golden-decide reports the return" "action=copy" golden-decide --unreadable-copy
+	check "copy $copy unreadable: golden-decide wrote nothing" [ "$(fingerprint)" = "$before" ]
+	cmdline="$CMDLINE_GOLDEN wallview.test=1"
+	golden_return 0 "copy $copy unreadable: wallview.test=1 reports the return" decision=read-error action=copy source=A
+	check "copy $copy unreadable: wallview.test=1 wrote nothing" [ "$(fingerprint)" = "$before" ]
+	cmdline=$CMDLINE_GOLDEN
+	fault_env=()
+	run 0 "tries 99 during the wait" --admin tries 99
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	keeps_rescue "tries 99" decision=rescue-hold action=rescue-only
+
+	restore return-a
+	record_copies golden.copies
+	python3 -I "$work/record.py" format "$work/golden.copies" 2 "$work/golden.format2"
+	sudo dd if="$work/golden.format2" of="$P_METADATA" bs=4096 conv=notrunc,fsync status=none
+	keeps_rescue "the other has an unknown format" decision=unknown-format action=rescue-only
+	restore return-a
+	sudo dd if=/dev/zero of="$P_METADATA" bs=512 seek=$(((1 - copy) * 8)) count=1 conv=notrunc,fsync status=none
+	keeps_rescue "the other is not valid" decision=read-error action=rescue-only "message=no valid state record can be read"
+
+	for case in "return-b copy primary=2 slot_a=3 slot_b=2" "return-a retry primary=1 slot_a=3 slot_b=3" \
+		"return-a copy-b primary=1 slot_a=3 slot_b=3 flags=2"; do
+		read -r base action fields <<< "$case"
+		slot=A
+		if [ "$action" = copy-b ]; then
+			base=return-none action=copy slot=B
+		fi
+		cut=1
+		while :; do
+			survivor "$base" $fields
+			records=$(records_hash)
+			fault_env=(FAIL_RECORD_READ=$((1 << copy)) WALLVIEW_STATE_TEST_CUT_AFTER_WRITE=$cut)
+			status=0
+			state golden-repair --unreadable-copy > "$work/out" 2> "$work/err" || status=$?
+			fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+			[ "$status" = 137 ] || break
+			check "copy $copy unreadable: $action $slot cut after write $cut: no record write" [ "$(records_hash)" = "$records" ]
+			if [ "$(loader_tries)" = 0 ]; then
+				in_service "copy $copy unreadable: $action $slot cut after the last write $cut" "$slot"
+			else
+				returns_to "$slot" "$(grep -qxF "boot_copy=$slot" <(state golden-decide --unreadable-copy) && echo retry || echo copy)" \
+					"$action $slot cut after write $cut, golden again"
+			fi
+			cut=$((cut + 1))
+		done
+		writes=1
+		[ "$action" = retry ] || writes=4
+		check "copy $copy unreadable: $action $slot: every one of the $((cut - 1)) writes was cut" [ "$status $((cut - 1 >= writes))" = "0 1" ]
+	done
+	survivor return-b primary=2 slot_a=3 slot_b=2
+	records=$(records_hash)
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)) WALLVIEW_STATE_TEST_CORRUPT_READBACK=2)
+	run 3 "copy $copy unreadable: the boot copy reads back wrong: exit 3" golden-repair --unreadable-copy
+	fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+	check "copy $copy unreadable: the boot copy reads back wrong: tries and record kept" [ "$(records_hash) $(loader_tries)" = "$records 3" ]
+	returns_to A copy "after a wrong read back, golden again"
+done
+
+restore golden-base
+fault_env=(FAIL_RECORD_READ=3)
+before=$(fingerprint)
+golden_return 1 "both copies unreadable: rescue only" decision=read-error action=rescue-only "message=no valid state record can be read"
+check "both copies unreadable: nothing written" [ "$(fingerprint)" = "$before" ]
+fault_env=()
+golden_return 0 "both copies read again: the normal table" decision=retry action=retry boot_copy=A
+expect_values "both copies read again: the record is written" retry=1 repair_counter=1 tries=0
+restore golden-base
+unset state_tool
+for command in status userspace-up "set-primary A"; do
+	run 2 "usage: --unreadable-copy on $command" $command --unreadable-copy
+done
+
+cat > "$work/golden-round.sh" <<'ROUND'
+. "$WALLVIEW/initramfs/ab.sh"
+AB_RUN=$ROUND/run
+AB_KMSG=$ROUND/kmsg
+AB_TTY=$ROUND/tty
+AB_SYSRQ=$ROUND/sysrq
+AB_UPTIME=$ROUND/uptime
+AB_STATE=$ROUND/state
+sleep() {
+	if [ "$1" = "$AB_GOLDEN_TIMEOUT" ]; then
+		command sleep 60 > /dev/null 2>&1
+		return 1
+	fi
+	echo "$(($(cut -d. -f1 "$AB_UPTIME") + $1)).00 0.00" > "$AB_UPTIME"
+}
+dmesg() { :; }
+sync() { :; }
+save_log() { :; }
+ab_confirm_chain() { echo confirm >> "$ROUND/events"; }
+reboot() {
+	echo reboot >> "$ROUND/events"
+	exit 0
+}
+ab_test=""
+ab_golden
+echo rescue >> "$ROUND/events"
+ROUND
+golden_round() {
+	rm -rf "$work/round"
+	mkdir -p "$work/round/run"
+	: > "$work/round/run/wallview-ssh"
+	: > "$work/round/run/wallview-log3"
+	echo "30.00 0.00" > "$work/round/uptime"
+	{
+		echo '#!/bin/bash'
+		echo "exec sudo env $(printf '%q ' "${fault_env[@]}") python3 -I $work/ns.py $boottime $(cmdline_file) $work/io-fault \"\$@\""
+	} > "$work/round/state"
+	chmod 0755 "$work/round/state"
+	WALLVIEW=$WALLVIEW ROUND=$work/round "$BUSYBOX" sh "$work/golden-round.sh"
+	tr '\n' ' ' < "$work/round/events"
+}
+for copy in 0 1; do
+	for case in "return-b A primary=2 slot_a=3 slot_b=2" "return-a A primary=1 slot_a=3 slot_b=3" "return-a B primary=1 slot_a=4 slot_b=3"; do
+		read -r base slot fields <<< "$case"
+		survivor "$base" $fields
+		cmdline=$CMDLINE_GOLDEN
+		fault_env=(FAIL_RECORD_READ=$((1 << copy)))
+		label="ab_golden, copy $copy unreadable, $base, $fields"
+		check "$label: golden restarts by itself" [ "$(golden_round)" = "confirm reboot " ]
+		check "$label: after 300 s" [ "$(cut -d. -f1 "$work/round/uptime")" = 330 ]
+		state_tool=io-fault
+		in_service "$label" "$slot"
+		unset state_tool
+	done
+	survivor return-a primary=1 slot_a=2 slot_b=4
+	check "ab_golden, copy $copy unreadable, only a trial slot: rescue" [ "$(golden_round)" = "rescue " ]
+	fault_env=()
+done
+restore pre-golden
+cmdline=$cmdline_before_golden
 
 section "write-golden"
 snapshot pre-write-golden

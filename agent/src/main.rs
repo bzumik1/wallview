@@ -25,6 +25,7 @@ mod mdns;
 mod media;
 mod mqtt;
 mod mqtt_discovery;
+pub mod operation;
 mod os_release;
 mod presence;
 mod push;
@@ -92,7 +93,7 @@ fn main() {
         device.restart_kiosk();
     }
 
-    if Path::new(MQTT_CONFIG).exists() {
+    if os_release::development() && Path::new(MQTT_CONFIG).exists() {
         match Config::load(MQTT_CONFIG) {
             Ok(config) => {
                 let mqtt_device = device.clone();

@@ -109,7 +109,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
       const next = this.#shownOn(s.state) ? "off" : "on";
       this.#power = next;
       this.expect.set("power", (h) => h.states[id]?.state === next);
-      hass.callService("light", next === "on" ? "turn_on" : "turn_off", {}, { entity_id: id }).catch(() => this.expect.fail("power"));
+      hass.callService("light", next === "on" ? "turn_on" : "turn_off", {}, { entity_id: id }).catch(this.expect.catcher("power"));
       return;
     }
     if (action === "colour") {
@@ -382,6 +382,7 @@ export class WallViewDimmerDetail extends WallViewDetail {
   }
 
   updated(): void {
+    super.updated();
     this.#paint();
   }
 

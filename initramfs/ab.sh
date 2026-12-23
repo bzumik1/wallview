@@ -16,6 +16,8 @@ AB_EROFS_MAGIC=e0f5e1e2
 AB_TTY=/dev/tty0
 AB_SSH_WAIT=60
 AB_GOLDEN_TIMEOUT=300
+AB_RECORD_WAIT=300
+AB_RECORD_POLL=30
 AB_LOG_WAIT=90
 AB_ETC=/etc
 AB_HOME=/root
@@ -261,10 +263,14 @@ ab_golden_value() {
 	sed -n "s/^$1=//p" "$AB_RUN/golden-repair.out" | head -n 1
 }
 
+ab_screen() {
+	dmesg -n 1 2>/dev/null
+	printf '\033[2J\033[H\033[9;0]\n WallView rescue system\n\n %s\n\n %s\n' "$1" "$2" 2>/dev/null > "$AB_TTY"
+}
+
 ab_golden_screen() {
 	ab_log "golden stays in the rescue system: $1"
-	dmesg -n 1 2>/dev/null
-	printf '\033[2J\033[H\033[9;0]\n WallView rescue system\n\n %s\n\n The panel stays in the rescue system.\n' "$1" 2>/dev/null > "$AB_TTY"
+	ab_screen "$1" "The panel stays in the rescue system."
 }
 
 ab_wait_ssh() {
@@ -291,9 +297,12 @@ ab_wait_log() {
 	done
 }
 
-ab_golden() {
-	ab_wait_ssh
-	"$AB_STATE" golden-repair > "$AB_RUN/golden-repair.out" 2> "$AB_RUN/golden-repair.err" &
+ab_uptime() {
+	cut -d. -f1 "$AB_UPTIME"
+}
+
+ab_golden_repair() {
+	"$AB_STATE" golden-repair $1 > "$AB_RUN/golden-repair.out" 2> "$AB_RUN/golden-repair.err" &
 	ab_repair_pid=$!
 	(sleep "$AB_GOLDEN_TIMEOUT" && kill -9 "$ab_repair_pid" 2>/dev/null) &
 	ab_timer_pid=$!
@@ -303,6 +312,39 @@ ab_golden() {
 	ab_decision=$(ab_golden_value decision)
 	ab_action=$(ab_golden_value action)
 	ab_log "golden decision ${ab_decision:-none}, action ${ab_action:-none}, source $(ab_golden_value source), exit $ab_repair_status"
+}
+
+ab_record_unread() {
+	[ -z "$ab_test" ] || return 1
+	[ "$ab_decision" = read-error ] || { [ -n "$ab_waiting" ] && [ -z "$ab_decision" ]; }
+}
+
+ab_golden_decided() {
+	ab_waiting=""
+	ab_record_deadline=$(($(ab_uptime) + AB_RECORD_WAIT))
+	ab_golden_repair
+	while ab_record_unread; do
+		ab_left=$((ab_record_deadline - $(ab_uptime)))
+		if [ "$ab_left" -le 0 ]; then
+			ab_log "the state record copy stays unreadable: golden decides by the other copy"
+			ab_golden_repair --unreadable-copy
+			return 0
+		fi
+		if [ -z "$ab_waiting" ]; then
+			ab_waiting=yes
+			ab_log "a state record copy cannot be read: golden reads it again for $ab_left s"
+			ab_screen "A state record copy cannot be read. In about $(((ab_left + 59) / 60)) minutes the panel starts a slot that the other copy calls good, if there is one." \
+				"To stay in the rescue system: wallview-state --admin tries 99"
+		fi
+		[ "$ab_left" -le "$AB_RECORD_POLL" ] || ab_left=$AB_RECORD_POLL
+		sleep "$ab_left"
+		ab_golden_repair
+	done
+}
+
+ab_golden() {
+	ab_wait_ssh
+	ab_golden_decided
 	if [ "$ab_repair_status" = 0 ]; then
 		if [ -n "$ab_test" ]; then
 			ab_log "wallview.test=1: golden only reports its decision, no reboot"
@@ -326,6 +368,8 @@ ab_golden() {
 		ab_golden_screen "$ab_message"
 	elif [ "$ab_action" != rescue-only ]; then
 		ab_golden_screen "The repair failed: $(tr '\n' ' ' < "$AB_RUN/golden-repair.err" | head -c 300)"
+	elif [ -n "$ab_waiting" ]; then
+		ab_golden_screen "No slot is started: $ab_decision."
 	fi
 }
 

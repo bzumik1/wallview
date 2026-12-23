@@ -22,6 +22,8 @@ shasum -a 256 candidate.img | tee SHA256SUMS
 
 ## Preconditions
 
+**Stop:** do not run `write-golden` from a release in which golden does not return to a good slot by itself when one record copy is unreadable (`docs/ota.md`, "`write-golden`"). Before the write, check that the release's commit contains the return: `git grep -c -e --unreadable-copy <commit> -- initramfs/ab.sh initramfs/state/wallview-state.c` must list both files. For both slots `git merge-base --is-ancestor 375f9563 <commit of the slot's release>` must succeed (#464), both record copies must read as `valid`, both slots must be good, and `wallview-boot status`, run from a slot that prints the line, must say `boot command: ok`: a golden that fails before it confirms the open chain can end in the vendor chain, which needs that command. Otherwise the stop stands. No gate below covers the return after a read error: gate kexecs make one decision and never wait.
+
 1. M5 is done, and `S` is good and primary: `panel 'wallview-state status'` says `booted=S`, `primary=S`, S's `slot_<a|b>_status=good`, `manual_good=1`, `tries=0`.
 2. `backup` still has the golden reference of M0, and `golden_length`/`golden_sha256` in `status` are those of M0.
 3. The pull request that adds `write-golden` is merged, its commands are in this file (section "The write"), and `risk-reviewer` has passed them.
@@ -60,7 +62,7 @@ Each gate's output is saved to `$STORE/m6/gate<n>.txt`. Any gate that fails stop
    ```sh
    OUT=$STORE/m6/boot SLOT=golden "$REPO"/tools/kexec-panel.sh $PANEL
    ```
-   Golden decides `retry`: it sets the retry flag, increments the repair counter, sets the counter to 0 and reboots (`rebooting after the golden repair`). If it answers before that, read only (`dmesg | grep golden`). Then the loader starts `S` (the counter was below 3), whose `wallview-state userspace-up` clears both the retry flag and the repair counter. Before the kexec, note `record_sequence` in `status`, `S`'s boot id, and the highest-numbered directory under `/data/wallview/pstore`. A golden that reboots as requested leaves no pstore directory (`S06wallview-pstore` saves one only for an unclean ending), so golden's console is read live in `S`'s first boot after golden, before any reboot:
+   Golden decides `retry`: it sets the counter to 0, then sets the retry flag and increments the repair counter in the record, and reboots (`rebooting after the golden repair`). If it answers before that, read only (`dmesg | grep golden`). Then the loader starts `S` (the counter was below 3), whose `wallview-state userspace-up` clears both the retry flag and the repair counter. Before the kexec, note `record_sequence` in `status`, `S`'s boot id, and the highest-numbered directory under `/data/wallview/pstore`. A golden that reboots as requested leaves no pstore directory (`S06wallview-pstore` saves one only for an unclean ending), so golden's console is read live in `S`'s first boot after golden, before any reboot:
    ```sh
    panel 'cat /proc/sys/kernel/random/boot_id; ls /data/wallview/pstore | sort -n | tail -1; cat /sys/fs/pstore/console-ramoops-0' > "$STORE/m6/gate5-console.txt"
    ```

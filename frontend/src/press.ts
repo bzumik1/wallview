@@ -7,6 +7,7 @@ export const PRESS_HOLD_MS = 80;
 export const LONG_PRESS_MS = 600;
 export const SLOP_DP = 10;
 export const SCENE_HOLD_MS = 1000;
+export const GESTURE_RESET = "wallview-gesture-reset";
 
 export interface PressHandlers {
   tap(target: HTMLElement): void;
@@ -90,7 +91,7 @@ export class PressController {
   #down = (event: PointerEvent): void => {
     if (!event.isPrimary || rejected.has(event)) return;
     const target = event.composedPath().find(node => node instanceof HTMLElement && node.matches(this.selector)) as HTMLElement | undefined;
-    if (!target || target.hasAttribute("disabled")) return;
+    if (!target || target.hasAttribute("disabled") || (target.hasAttribute("data-hold") && !target.dataset.scene)) return;
     this.#reset();
     const scene = target.dataset.scene;
     if (scene && event.button > 0) return;
@@ -193,4 +194,148 @@ export class PressController {
     this.#target = undefined;
     this.#pointerId = -1;
   }
+}
+
+export interface HoldClaim {
+  key: string;
+  action: string;
+  ms: number;
+}
+
+export interface HoldHandlers {
+  claim(target: HTMLElement): HoldClaim | undefined;
+  done(target: HTMLElement, claim: HoldClaim): void;
+  released?(claim: HoldClaim): void;
+}
+
+export class HoldController {
+  #target?: HTMLElement;
+  #claimed?: HoldClaim;
+  #pointerId = -1;
+  private x = 0;
+  private y = 0;
+  #timer = 0;
+  #rejected?: Event;
+
+  constructor(private readonly host: HTMLElement, private readonly handlers: HoldHandlers, private readonly selector = "[data-hold]") {}
+
+  attach(): void {
+    listen(this.host, true, { pointerdown: this.#down });
+  }
+
+  detach(): void {
+    listen(this.host, false, { pointerdown: this.#down });
+    this.cancel();
+  }
+
+  cancel = (): void => {
+    window.clearTimeout(this.#timer);
+    if (this.#target) {
+      this.#gesture(false);
+      this.#target.removeAttribute("data-holding");
+      try {
+        this.#target.releasePointerCapture?.(this.#pointerId);
+      } catch {}
+    }
+    this.#target = undefined;
+    this.#claimed = undefined;
+    this.#pointerId = -1;
+  };
+
+  #rendered?: string;
+
+  rendered(state?: { entity_id: string; state: string }): void {
+    this.#rendered = state && state.entity_id + "|" + state.state;
+    this.verify();
+  }
+
+  matches(state?: { entity_id: string; state: string }): boolean {
+    return !!state && this.#rendered === state.entity_id + "|" + state.state;
+  }
+
+  verify(): void {
+    if (this.#target && !this.#valid()) this.cancel();
+  }
+
+  #gesture(on: boolean): void {
+    const document = this.host.ownerDocument;
+    listen(document, on, { pointerdown: this.#other, pointermove: this.#move, pointerup: this.#up, pointercancel: this.#lost, lostpointercapture: this.#lost }, true);
+    listen(document, on, { visibilitychange: this.cancel });
+    listen(window, on, { [GESTURE_RESET]: this.#scoped });
+  }
+
+  #scoped = (event: Event): void => {
+    const scope = (event as CustomEvent<Node | undefined>).detail;
+    if (!scope || scope.contains(this.host)) this.cancel();
+  };
+
+  #visible(): boolean {
+    for (let node = this.host; node; node = (node.getRootNode() as ShadowRoot).host as HTMLElement) {
+      if (node.hasAttribute("data-display-off")) return false;
+    }
+    return this.host.checkVisibility?.() !== false;
+  }
+
+  #valid(): boolean {
+    const target = this.#target, claimed = this.#claimed;
+    if (!target || !claimed || !this.host.isConnected || !target.isConnected || !this.#visible()) return false;
+    if (target.hasAttribute("disabled") || !target.matches(this.selector)) return false;
+    return this.handlers.claim(target)?.key === claimed.key;
+  }
+
+  #mine(event: PointerEvent): boolean {
+    return !!this.#target && event.pointerId === this.#pointerId;
+  }
+
+  #outside(event: PointerEvent): boolean {
+    const box = this.#target!.getBoundingClientRect();
+    return (box.width > 0 || box.height > 0) && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+  }
+
+  #down = (event: PointerEvent): void => {
+    if (event === this.#rejected || this.#target || !event.isPrimary || event.button > 0 || !this.#visible()) return;
+    const target = event.composedPath().find((node) => node instanceof HTMLElement && node.matches(this.selector)) as HTMLElement | undefined;
+    if (!target || target.hasAttribute("disabled")) return;
+    const claim = this.handlers.claim(target);
+    if (!claim) return;
+    this.#target = target;
+    this.#claimed = claim;
+    this.#pointerId = event.pointerId;
+    this.x = event.clientX;
+    this.y = event.clientY;
+    target.toggleAttribute("data-holding", true);
+    try {
+      target.setPointerCapture?.(event.pointerId);
+    } catch {}
+    this.#gesture(true);
+    this.#timer = window.setTimeout(this.#complete, claim.ms);
+  };
+
+  #other = (event: PointerEvent): void => {
+    if (this.#mine(event)) return;
+    this.#rejected = event;
+    this.cancel();
+  };
+
+  #move = (event: PointerEvent): void => {
+    if (this.#mine(event) && (Math.hypot(event.clientX - this.x, event.clientY - this.y) > SLOP_DP || this.#outside(event))) this.cancel();
+  };
+
+  #up = (event: PointerEvent): void => {
+    if (!this.#mine(event)) return;
+    const claim = this.#claimed!;
+    this.cancel();
+    this.handlers.released?.(claim);
+  };
+
+  #lost = (event: PointerEvent): void => {
+    if (this.#mine(event)) this.cancel();
+  };
+
+  #complete = (): void => {
+    const target = this.#target, claimed = this.#claimed;
+    const valid = this.#valid();
+    this.cancel();
+    if (valid && target && claimed) this.handlers.done(target, claimed);
+  };
 }

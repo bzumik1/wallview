@@ -384,8 +384,7 @@ describe("an inactive control does nothing", () => {
     const target = lock.shadowRoot!.querySelector("[data-hold]") as HTMLElement | null;
     expect(target).not.toBe(null);
     expect(target!.hasAttribute("disabled")).toBe(false);
-    const hold = (lock as unknown as { hold: { down(event: unknown): void } }).hold;
-    hold.down({ isPrimary: true, clientX: 0, clientY: 0, composedPath: () => [target] });
+    target!.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, isPrimary: true, bubbles: true, composed: true }));
     expect(target!.hasAttribute("data-holding")).toBe(false);
   });
 

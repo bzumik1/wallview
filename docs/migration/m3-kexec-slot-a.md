@@ -78,7 +78,7 @@ Whatever failed, the panel returns to the legacy system by itself; the step stop
 
 Report in #54. A fix to the image means a new bundle, so M2's slot A write is repeated with it (`expect` again) before M3 runs again.
 
-If the panel answers in neither system within 25 minutes of a kexec, the counter has gone further than planned or a reset did not happen: if today's golden answers, set the counter to 0 from there and reboot (golden never resets it itself): `panel 'cat > /tmp/wallview-boot' < "$REPO"/initramfs/wallview-boot; panel 'sh /tmp/wallview-boot reset && sh /tmp/wallview-boot reboot --force m3-way-back'`; if nothing answers, the agent cuts the power twice with the plug; the loader did not count the kexec'd start, so from a counter of 0 the start after the second `on` is the legacy boot copy at counter 2, and golden only if the counter was 1 or more ([breaker procedure](../ota.md#breaker-procedure), [README](README.md#approvals-power-and-the-screen)).
+If neither system answers within 25 minutes, stop and report. If golden answers, leave it running. The [legacy reset](../bring-up-guide.md#legacy-layout-check) is unavailable after M2. Do not change the counter or reboot.
 
 ## `Done` in #7
 

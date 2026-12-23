@@ -529,6 +529,23 @@ else
 fi
 check "booted B on trial: no hold left" bash -c '! sudo test -e "$1"' sh "$work/run/wallview/no-reboot"
 
+records set-state B good
+expect_values "both slots good before damaging golden" booted=B primary=B slot_a_status=good slot_b_status=good
+sudo dd if=/dev/zero of="$P_BACKUP" bs=512 count=1 conv=notrunc,fsync status=none
+before_metadata=$(metadata_hash)
+before_a=$(slot_hash "$P_STBACK")
+before_boot=$(slot_hash "$P_CACHE")
+before_misc=$(sudo sha256sum "$P_MISC")
+install_bundle trial
+if [ "$install_status" != 0 ] && refusal | grep -q "golden:" &&
+	[ "$(calls_of '^(boot|expect|set-state|set-primary)')" = "boot hold 900|expect A 2026.12.3 $(stat -c %s "$work/b.slot") $(sha256sum < "$work/b.slot" | cut -d' ' -f1)|boot release|" ] &&
+	! sudo test -e "$work/run/wallview/no-reboot" && [ "$(metadata_hash)" = "$before_metadata" ] &&
+	[ "$(slot_hash "$P_STBACK")" = "$before_a" ] && [ "$(slot_hash "$P_CACHE")" = "$before_boot" ] && [ "$(sudo sha256sum "$P_MISC")" = "$before_misc" ]; then
+	ok "damaged golden: the handler releases the hold and preserves the fallback slot, record, boot copy and counter"
+else
+	not_ok "damaged golden: refused before writing" "exit $install_status, refusal '$(refusal)', calls $(calls_of .), output: $(tail -c 800 "$work/install.out")"
+fi
+
 reset_state
 sudo mkdir -p "$work/run/wallview"
 sudo touch "$work/run/wallview/allow-downgrade"

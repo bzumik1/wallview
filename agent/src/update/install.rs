@@ -31,7 +31,7 @@ const RAUC: &str = "de.pengutronix.rauc";
 const INSTALLER: &str = "de.pengutronix.rauc.Installer";
 const CALL_LIMIT: Duration = Duration::from_secs(120);
 const QUERY_LIMIT: Duration = Duration::from_secs(10);
-const INSTALL_LIMIT: Duration = Duration::from_secs(14 * 60);
+pub(super) const INSTALL_LIMIT: Duration = Duration::from_secs(14 * 60);
 const BUS: &str = "org.freedesktop.DBus";
 const NO_REPLY: &str = "org.freedesktop.DBus.Error.NoReply";
 const DOWNLOAD_SHARE: f32 = 45.0;
@@ -288,6 +288,31 @@ struct Inspected {
     manifest_hash: String,
 }
 
+fn budget(deadline: Instant, now: Instant, limit: Duration) -> Option<Duration> {
+    let remaining = deadline.checked_duration_since(now)?.min(limit);
+    (remaining >= Duration::from_millis(1)).then_some(remaining)
+}
+
+fn install_timeout() -> Failure {
+    Failure { result: Phase::Failed, reason: "RAUC did not finish the install within 14 min".into(), written: true, uncertain: true }
+}
+
+fn wait_for_completion(
+    deadline: Instant,
+    now: impl Fn() -> Instant,
+    mut process: impl FnMut(Duration) -> Result<Option<i32>, String>,
+    mut progress: impl FnMut(Duration),
+) -> Result<i32, Failure> {
+    loop {
+        let poll = budget(deadline, now(), POLL).ok_or_else(install_timeout)?;
+        let result = process(poll).map_err(|reason| Failure { result: Phase::Failed, reason, written: true, uncertain: true })?;
+        if let Some(code) = result {
+            return Ok(code);
+        }
+        progress(budget(deadline, now(), CALL_LIMIT).ok_or_else(install_timeout)?);
+    }
+}
+
 impl Rauc {
     fn connect() -> Result<Rauc, String> {
         let connection = Connection::new_system().map_err(|error| bus_error("cannot reach the system bus", &error))?;
@@ -308,7 +333,6 @@ impl Rauc {
     }
 
     fn install(&self, file: &str, manifest_hash: &str, progress: &dyn Fn(Phase, f32)) -> Result<(), Failure> {
-        let proxy = self.connection.with_proxy(RAUC, "/", CALL_LIMIT);
         let completed = Arc::new(Mutex::new(None));
         let sink = completed.clone();
         let owner = self.owner().map_err(Failure::failed)?;
@@ -323,7 +347,10 @@ impl Rauc {
             .map_err(|error| Failure::failed(bus_error("cannot follow the RAUC install", &error)))?;
         let mut options = PropMap::new();
         options.insert("require-manifest-hash".into(), Variant(Box::new(manifest_hash.to_string()) as Box<dyn RefArg>));
-        proxy
+        let deadline = Instant::now() + INSTALL_LIMIT;
+        let limit = budget(deadline, Instant::now(), CALL_LIMIT).ok_or_else(install_timeout)?;
+        self.connection
+            .with_proxy(RAUC, "/", limit)
             .method_call::<(), _, _, _>(INSTALLER, "InstallBundle", (file, options))
             .map_err(|error| {
                 let reason = bus_error("RAUC did not start the install", &error);
@@ -333,25 +360,28 @@ impl Rauc {
                     Failure::failed(reason)
                 }
             })?;
-        let written = |reason: String| Failure { result: Phase::Failed, reason, written: true, uncertain: false };
-        let uncertain = |reason: String| Failure { result: Phase::Failed, reason, written: true, uncertain: true };
-        let deadline = Instant::now() + INSTALL_LIMIT;
-        loop {
-            self.connection.process(POLL).map_err(|error| uncertain(bus_error("lost the connection to RAUC", &error)))?;
-            if let Some(code) = *completed.lock().unwrap() {
-                if code == 0 {
-                    return Ok(());
+        let code = wait_for_completion(
+            deadline,
+            Instant::now,
+            |limit| {
+                self.connection.process(limit).map_err(|error| bus_error("lost the connection to RAUC", &error))?;
+                Ok(*completed.lock().unwrap())
+            },
+            |limit| {
+                let proxy = self.connection.with_proxy(RAUC, "/", limit);
+                if let Ok((percentage, _, _)) = proxy.get::<(i32, String, i32)>(INSTALLER, "Progress") {
+                    progress(Phase::Installing, DOWNLOAD_SHARE + WRITE_SHARE * (percentage.clamp(0, 100) as f32 / 100.0));
                 }
-                let last_error: String = proxy.get(INSTALLER, "LastError").unwrap_or_default();
-                return Err(written(if last_error.is_empty() { format!("RAUC could not install the bundle (code {code})") } else { last_error }));
-            }
-            if let Ok((percentage, _, _)) = proxy.get::<(i32, String, i32)>(INSTALLER, "Progress") {
-                progress(Phase::Installing, DOWNLOAD_SHARE + WRITE_SHARE * (percentage.clamp(0, 100) as f32 / 100.0));
-            }
-            if Instant::now() >= deadline {
-                return Err(uncertain("RAUC did not finish the install within 14 min".into()));
-            }
+            },
+        )?;
+        if code == 0 {
+            return Ok(());
         }
+        let last_error: String = budget(deadline, Instant::now(), CALL_LIMIT)
+            .and_then(|limit| self.connection.with_proxy(RAUC, "/", limit).get(INSTALLER, "LastError").ok())
+            .unwrap_or_default();
+        let reason = if last_error.is_empty() { format!("RAUC could not install the bundle (code {code})") } else { last_error };
+        Err(Failure { result: Phase::Failed, reason, written: true, uncertain: false })
     }
 }
 
@@ -382,12 +412,12 @@ pub fn run(url: &str, offer: &Offer, progress: &dyn Fn(Phase, f32), before_write
     if inspected.version != offer.version {
         return Err(Failure::failed(format!("the signed version {} differs from the channel file's {}", inspected.version, offer.version)));
     }
-    before_write().map_err(Failure::failed)?;
     if let Err(error) = fs::remove_file(REFUSAL_FILE) {
         if error.kind() != io::ErrorKind::NotFound {
             return Err(Failure::failed(format!("cannot remove {REFUSAL_FILE}: {error}")));
         }
     }
+    before_write().map_err(Failure::failed)?;
     progress(Phase::Installing, DOWNLOAD_SHARE);
     rauc.install(&file, &inspected.manifest_hash, progress).map_err(|failure| match refusal() {
         Some(reason) => Failure { result: Phase::Refused, reason, ..failure },
@@ -400,6 +430,34 @@ pub fn run(url: &str, offer: &Offer, progress: &dyn Fn(Phase, f32), before_write
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_reply_and_progress_share_the_dispatch_deadline() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(14);
+        let reply = start + Duration::from_millis(8);
+        let late = reply + Duration::from_millis(5);
+        assert_eq!(budget(deadline, reply, POLL), Some(Duration::from_millis(6)));
+        assert_eq!(budget(deadline, late, CALL_LIMIT), Some(Duration::from_millis(1)));
+        assert_eq!(budget(deadline, late + Duration::from_millis(1), CALL_LIMIT), None);
+        assert_eq!(budget(deadline, late + Duration::from_secs(1), POLL), None);
+        let now = std::cell::Cell::new(reply);
+        let result = wait_for_completion(
+            deadline,
+            || now.get(),
+            |limit| {
+                assert_eq!(limit, Duration::from_millis(6));
+                now.set(late);
+                Ok(None)
+            },
+            |limit| {
+                assert_eq!(limit, Duration::from_millis(1));
+                now.set(now.get() + limit);
+            },
+        );
+        assert_eq!(now.get(), deadline);
+        assert!(result.is_err_and(|failure| failure.uncertain && failure.written));
+    }
 
     const GITHUB: &str = "https://github.com/bzumik1/wallview/releases/download/channels";
 

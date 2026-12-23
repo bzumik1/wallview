@@ -14,6 +14,263 @@ PERSISTENT_OFF=/run/wallview/health-off-persistent
 ARMED=/run/wallview/watchdog-armed
 REBOOT_FLOOR=900
 HOLD_SECONDS=900
+BOOT_COMMAND_HEX=626f6f742d7265636f76657279
+BOOT_MESSAGE_HEX=$BOOT_COMMAND_HEX$(printf %0102d 0)7265636f766572790a
+VENDOR_MODEL_HEX=526f636b63686970205058333020657662206464723320626f61726400
+legacy_disk=
+ab_check=
+
+legacy_layout() {
+	legacy_partition() {
+		legacy_event=$(grep -lx "PARTNAME=$1" /sys/class/block/*/uevent) || return 1
+		legacy_dev=$(sed -n 's/^DEVNAME=//p' "$legacy_event") || return 1
+		case "$legacy_dev" in mmcblk[0-9]p"$2") ;; *) return 1 ;; esac
+		[ "$legacy_event" = "/sys/class/block/$legacy_dev/uevent" ] || return 1
+		[ -b "/dev/$legacy_dev" ] || return 1
+		legacy_start=$(cat "/sys/class/block/$legacy_dev/start") || return 1
+		legacy_size=$(cat "/sys/class/block/$legacy_dev/size") || return 1
+		[ "$legacy_start" = "$3" ] && [ "$legacy_size" = "$4" ] || return 1
+		[ -n "$legacy_disk" ] || legacy_disk=${legacy_dev%p*}
+		[ "$legacy_dev" = "${legacy_disk}p$2" ]
+	}
+
+	legacy_read() {
+		legacy_hex=$(hexdump -v -s "$2" -n "$3" -e '1/1 "%02x"' "/dev/${legacy_disk}p$1") || return 1
+		case "$legacy_hex" in *[!0-9a-f]*) return 1 ;; esac
+		[ "${#legacy_hex}" -eq "$((2 * $3))" ]
+	}
+
+	IFS= read -r legacy_cmdline < /proc/cmdline || return 1
+	case " $legacy_cmdline " in
+	*rauc.slot=* | *wallview.test=* | *wallview.slot=*wallview.slot=*) return 1 ;;
+	*" wallview.slot=primary "* | *" wallview.slot=golden "*) ;;
+	*) return 1 ;;
+	esac
+	legacy_disk=
+	legacy_partition misc 3 32768 8192 || return 1
+	legacy_partition recovery 7 204800 131072 || return 1
+	legacy_partition backup 8 335872 229376 || return 1
+	legacy_partition cache 10 573440 786432 || return 1
+	legacy_partition system 11 1359872 3145728 || return 1
+	legacy_partition metadata 12 4505600 32768 || return 1
+	legacy_partition stback 19 5883904 2097152 || return 1
+	command exec 9< "/dev/${legacy_disk}p12" || return 1
+	flock -xn 9 || return 1
+	for legacy_offset in 0 4096; do
+		legacy_read 12 "$legacy_offset" 512 || return 1
+		case "$legacy_hex" in *[!0]*) return 1 ;; esac
+	done
+	legacy_root_magic=$((64 * 1024 * 1024 + 1024))
+	for legacy_slot in 11 19; do
+		legacy_read "$legacy_slot" 0 8 && [ "$legacy_hex" != 414e44524f494421 ] || return 1
+		legacy_read "$legacy_slot" "$legacy_root_magic" 4 && [ "$legacy_hex" != e2e1f5e0 ] || return 1
+	done
+	legacy_read 10 0 8 && [ "$legacy_hex" = 414e44524f494421 ] || return 1
+	legacy_read 10 64 512 || return 1
+	case "$legacy_hex" in *726175632e736c6f743d*) return 1 ;; esac
+	legacy_read 10 "$legacy_root_magic" 4 && [ "$legacy_hex" = e2e1f5e0 ] || return 1
+	legacy_read 11 1080 2 || return 1
+	if [ "$legacy_hex" != 53ef ]; then
+		[ "$1" != android ] || return 1
+		legacy_read 11 1024 4 && [ "$legacy_hex" = e2e1f5e0 ] || return 1
+	fi
+	return 0
+}
+
+require_legacy() {
+	legacy_layout "$1" && return 0
+	echo "cannot confirm the legacy layout, refusing $1" >&2
+	case "$1" in
+	linux) echo "leave the BCB unchanged; a one-shot boot does not verify the loader or the slots; on A/B only: wallview-boot linux <SHA-256 of the installed loader, from the record kept at its installation>" >&2 ;;
+	rescue | reset | confirm | --reset-tries)
+		echo "on verified A/B with readable state only: wallview-state --admin tries 99 for rescue or wallview-state --admin tries 0 to release it" >&2
+		;;
+	esac
+	exit 1
+}
+
+command_region() {
+	region_hex=$(hexdump -v -s "$2" -n 2048 -e '1/1 "%02x"' "/dev/$1") || return 1
+	case $region_hex in *[!0-9a-f]*) return 1 ;; esac
+	[ "${#region_hex}" -eq 4096 ] || return 1
+	case $region_hex in
+	*[!0]*)
+		region=command
+		case ${region_hex#"$BOOT_COMMAND_HEX"} in
+		*[!0]*)
+			case ${region_hex#"$BOOT_MESSAGE_HEX"} in *[!0]*) region=other ;; esac
+			;;
+		esac
+		;;
+	*) region=empty ;;
+	esac
+}
+
+boot_command_state() {
+	state=ok
+	for offset in 0 16384; do
+		command_region "$misc" "$offset" || region=other
+		case $region in
+		other) state=unexpected ;;
+		empty) [ "$state" = unexpected ] || state=missing ;;
+		esac
+	done
+	echo "boot command: $state"
+}
+
+header_word() {
+	legacy_read "$1" "$2" 4 || return 1
+	byte0=${legacy_hex%??????}
+	byte3=${legacy_hex#??????}
+	middle=${legacy_hex#??}
+	middle=${middle%??}
+	word=$((0x$byte3${middle#??}${middle%??}$byte0))
+}
+
+android_image() {
+	legacy_read "$1" 0 8 && [ "$legacy_hex" = 414e44524f494421 ] || return 1
+	header_word "$1" 36 && [ "$word" -eq 2048 ] || return 1
+	header_word "$1" 8 && [ "$word" -gt 0 ] || return 1
+	kernel_bytes=$word
+	header_word "$1" 16 && [ "$word" -gt 0 ] || return 1
+	ramdisk_bytes=$word
+	header_word "$1" 24 || return 1
+	second_bytes=$word
+	ramdisk_offset=$((2048 * (1 + (kernel_bytes + 2047) / 2048)))
+	second_offset=$((ramdisk_offset + 2048 * ((ramdisk_bytes + 2047) / 2048)))
+	image_bytes=$((second_offset + 2048 * ((second_bytes + 2047) / 2048)))
+	[ "$image_bytes" -le $(($2 * 512)) ]
+}
+
+image_part() {
+	dd if="$1" bs=2048 skip=$(($2 / 2048)) count=$((($3 + 2047) / 2048)) 2>/dev/null | head -c "$3"
+	dd if="$1" bs=1 skip="$4" count=4 2>/dev/null
+}
+
+image_id() {
+	{
+		image_part "$1" 2048 "$kernel_bytes" 8
+		image_part "$1" "$ramdisk_offset" "$ramdisk_bytes" 16
+		image_part "$1" "$second_offset" "$second_bytes" 24
+	} | sha1sum | cut -d' ' -f1
+}
+
+resource_tree() {
+	legacy_read "$1" "$second_offset" 4 && [ "$legacy_hex" = 52534345 ] || return 1
+	entry=$((second_offset + 512))
+	legacy_read "$1" "$entry" 4 && [ "$legacy_hex" = 454e5452 ] || return 1
+	legacy_read "$1" $((entry + 4)) 14 && [ "$legacy_hex" = 726b2d6b65726e656c2e64746200 ] || return 1
+	header_word "$1" $((entry + 260)) && [ "$word" -eq 13 ] || return 1
+	header_word "$1" $((entry + 264)) && [ $((13 * 512 + word)) -le "$second_bytes" ] || return 1
+	legacy_read "$1" $((second_offset + 13 * 512)) "$word" || return 1
+	tree_hex=$legacy_hex
+	case $tree_hex in d00dfeed*) ;; *) return 1 ;; esac
+}
+
+refuse_linux() {
+	echo "refusing linux: $1; nothing written" >&2
+	exit 1
+}
+
+boot_message() {
+	printf boot-recovery &&
+		head -c 51 /dev/zero &&
+		printf 'recovery\n' &&
+		head -c 1975 /dev/zero
+}
+
+restore_boot_command() {
+	[ $# -eq 1 ] && [ "${#1}" -eq 64 ] || refuse_linux "expected one SHA-256 of 64 characters"
+	case $1 in *[!0-9a-f]*) refuse_linux "the SHA-256 must be lower-case hex" ;; esac
+	for program in cat cut dd flock grep head hexdump sed sha1sum sha256sum sync; do
+		command -v "$program" >/dev/null || refuse_linux "the program $program is missing"
+	done
+
+	IFS= read -r ab_cmdline < /proc/cmdline || refuse_linux "the kernel command line cannot be read"
+	ab_golden=
+	case " $ab_cmdline " in
+	*wallview.test=*) refuse_linux "this is a test boot (wallview.test=)" ;;
+	*rauc.slot=*rauc.slot=* | *wallview.slot=*wallview.slot=*) refuse_linux "the kernel command line names a slot twice" ;;
+	*" rauc.slot=A "* | *" rauc.slot=B "*)
+		case " $ab_cmdline " in
+		*" wallview.slot=primary "*) ;;
+		*) refuse_linux "an A/B slot without wallview.slot=primary" ;;
+		esac
+		;;
+	*rauc.slot=*) refuse_linux "unknown rauc.slot=" ;;
+	*" wallview.slot=golden "*) ab_golden=yes ;;
+	*) refuse_linux "neither an A/B slot nor golden" ;;
+	esac
+
+	legacy_disk=
+	legacy_partition misc 3 32768 8192 &&
+		legacy_partition boot 6 139264 65536 &&
+		legacy_partition recovery 7 204800 131072 &&
+		legacy_partition backup 8 335872 229376 &&
+		legacy_partition cache 10 573440 786432 &&
+		legacy_partition system 11 1359872 3145728 &&
+		legacy_partition metadata 12 4505600 32768 &&
+		legacy_partition stback 19 5883904 2097152 ||
+		refuse_linux "the partitions are not the panel's"
+	command exec 9< "/dev/${legacy_disk}p12" || refuse_linux "metadata cannot be opened"
+	flock -xn 9 || refuse_linux "the state lock is busy, try again"
+	if [ -n "$ab_golden" ]; then
+		record=
+		for offset in 0 4096; do
+			if legacy_read 12 "$offset" 4 && [ "$legacy_hex" = 57564142 ]; then record=yes; fi
+		done
+		[ -n "$record" ] || refuse_linux "golden without a state record, this is not confirmed as an A/B panel"
+	fi
+
+	misc=${legacy_disk}p3
+	missing=
+	foreign=
+	for offset in 16384 0; do
+		command_region "$misc" "$offset" || refuse_linux "misc cannot be read at offset $offset"
+		[ -z "$ab_check" ] || echo "misc at offset $offset: $region"
+		case $region in
+		empty) missing="$missing $offset" ;;
+		other)
+			hexdump -C -s "$offset" -n 2048 "/dev/$misc" >&2 || :
+			foreign=$offset
+			;;
+		esac
+	done
+	[ -z "$foreign" ] || refuse_linux "misc holds something else than boot-recovery at offset $foreign"
+
+	android_image 7 131072 && legacy_read 7 12 4 && [ "$legacy_hex" = 00800010 ] ||
+		refuse_linux "recovery has no usable loader image header"
+	[ "$(head -c "$image_bytes" "/dev/${legacy_disk}p7" | sha256sum | cut -d' ' -f1)" = "$1" ] ||
+		refuse_linux "the loader image in recovery does not have the given SHA-256"
+	legacy_read 7 576 32 && [ "$legacy_hex" = "$(image_id "/dev/${legacy_disk}p7")000000000000000000000000" ] ||
+		refuse_linux "the id in the loader header does not match its content"
+	resource_tree 7 || refuse_linux "recovery has no device tree at block 13 of its resource image"
+	loader_tree=$tree_hex
+	case $loader_tree in *"$VENDOR_MODEL_HEX"*) ;; *) refuse_linux "the device tree in recovery is not the vendor's" ;; esac
+	android_image 6 65536 && resource_tree 6 || refuse_linux "the boot partition has no device tree to compare with"
+	[ "$tree_hex" = "$loader_tree" ] || refuse_linux "the device tree in recovery differs from the one in boot"
+
+	if [ -n "$ab_check" ]; then
+		echo "check passed; nothing written"
+		return 0
+	fi
+	if [ -z "$missing" ]; then
+		echo "boot command: ok, nothing to do"
+		return 0
+	fi
+	for offset in $missing; do
+		boot_message | dd of="/dev/$misc" bs=2048 seek=$((offset / 2048)) count=1 iflag=fullblock conv=fsync 2>/dev/null &&
+			sync &&
+			echo 3 > /proc/sys/vm/drop_caches &&
+			command_region "$misc" "$offset" &&
+			[ "$region" = command ] &&
+			[ "${region_hex#"$BOOT_MESSAGE_HEX"}" != "$region_hex" ] || {
+			echo "writing the boot command at offset $offset failed; do not restart and do not cut power until 'wallview-boot status' says 'boot command: ok'" >&2
+			exit 3
+		}
+	done
+	echo "boot command: ok"
+}
 
 find_partition() {
 	for uevent in /sys/class/block/*/uevent; do
@@ -23,11 +280,16 @@ find_partition() {
 
 slot_partition() {
 	case "$1" in
-	loader) find_partition recovery | head -n 1 ;;
-	primary) find_partition cache | head -n 1 ;;
-	golden) find_partition backup | head -n 1 ;;
+	loader) partition_name=recovery; number=7 ;;
+	primary) partition_name=cache; number=10 ;;
+	golden) partition_name=backup; number=8 ;;
 	*) echo "slot must be loader, primary or golden" >&2; exit 2 ;;
 	esac
+	if [ -n "$legacy_disk" ]; then
+		echo "${legacy_disk}p$number"
+	else
+		find_partition "$partition_name" | head -n 1
+	fi
 }
 
 uptime_seconds() {
@@ -162,6 +424,14 @@ reboot_panel() {
 	case $health in
 	*[!0-9]*) echo "--health needs a number" >&2; exit 2 ;;
 	esac
+	if [ "$reset" = yes ]; then
+		if [ -z "$health" ]; then
+			require_legacy --reset-tries
+		elif ! legacy_layout --reset-tries; then
+			echo "cannot confirm the legacy layout, continuing supervisor reboot without resetting tries" >&2
+			reset=no
+		fi
+	fi
 	by=wallview-boot
 	[ -z "$health" ] || by=wallview-health
 	if [ "$force" = no ]; then
@@ -178,7 +448,11 @@ reboot_panel() {
 		: > "$UNPLANNED"
 	fi
 	command -v wallview-log >/dev/null && bounded 5 wallview-log shutdown --by "$by" "$reason"
-	misc=$(find_partition misc | head -n 1)
+	if [ "$reset" = yes ]; then
+		misc=${legacy_disk}p3
+	else
+		misc=$(find_partition misc | head -n 1)
+	fi
 	if [ -n "$misc" ]; then
 		[ "$reset" = yes ] && bounded 5 confirm_boot "$misc"
 		[ -n "$health" ] && bounded 5 write_sector "$misc" $HEALTH_SECTOR "$HEALTH_PREFIX$health"
@@ -234,9 +508,27 @@ release)
 arm)
 	arm_at_shutdown
 	;;
+linux | android | reset | confirm | rescue | install | promote)
+	if [ "$1" = linux ] && [ $# -gt 1 ]; then
+		! legacy_layout linux || refuse_linux "on the legacy layout linux takes no argument"
+		if [ "$2" = --check ]; then
+			ab_check=yes
+			shift
+		else
+			case " $*" in *" -"*) refuse_linux "unknown option" ;; esac
+		fi
+		shift
+		restore_boot_command "$@"
+		exit 0
+	fi
+	require_legacy "$1"
+	misc=${legacy_disk}p3
+	;;
+*)
+	misc=$(find_partition misc | head -n 1)
+	;;
 esac
 
-misc=$(find_partition misc | head -n 1)
 [ -n "$misc" ] || { echo "misc partition not found" >&2; exit 1; }
 
 clear_command() {
@@ -356,9 +648,10 @@ status)
 		partition=$(slot_partition "$name")
 		echo "$name ($partition): $(image_size "$partition") bytes, sha256 $(slot_checksum "$partition")"
 	done
+	boot_command_state
 	;;
 *)
-	echo "usage: wallview-boot linux|android|reset|confirm|rescue|status|promote|health <count>|proven <identity>|install <loader|primary|golden> <image> <sha256>|hold <seconds>|release|reboot [--force] [--reset-tries] [--health <count>] <reason>" >&2
+	echo "usage: wallview-boot linux [[--check] <loader sha256>]|android|reset|confirm|rescue|status|promote|health <count>|proven <identity>|install <loader|primary|golden> <image> <sha256>|hold <seconds>|release|reboot [--force] [--reset-tries] [--health <count>] <reason>" >&2
 	exit 2
 	;;
 esac

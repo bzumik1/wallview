@@ -32,6 +32,11 @@ mount --bind '$WORK/data' /data
 mount -t tmpfs tmpfs /run
 mkdir -p /data/wallview /run/wallview
 touch /run/wallview/storage-ready
+export DBUS_SYSTEM_BUS_ADDRESS='unix:path=$WORK/operation-bus'
+dbus-daemon --session --address=\$DBUS_SYSTEM_BUS_ADDRESS --nofork &
+bus=\$!
+trap 'kill \$bus 2>/dev/null || true' EXIT
+for i in \$(seq 1 50); do [ -S '$WORK/operation-bus' ] && break; sleep 0.1; done
 '$PYTHON' '$HERE/radio.py' '$TEST_PINS_AGENT' '$WORK' '$AGENT'
 " || status=$?
 if [ "$status" -ne 0 ]; then

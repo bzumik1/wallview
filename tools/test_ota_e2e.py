@@ -216,9 +216,12 @@ class Panel:
                 pass
         return True
 
-    async def last_update(self, phase, timeout=30):
-        await self.wait(lambda: self.text(LAST_UPDATE) == phase, timeout)
-        return self.text(LAST_UPDATE), self.text(LAST_UPDATE_DETAIL) or ""
+    async def last_update(self, phase, expected, timeout=30):
+        def current():
+            return self.text(LAST_UPDATE), self.text(LAST_UPDATE_DETAIL) or ""
+
+        arrived = await self.wait(lambda: current()[0] == phase and expected(current()[1]), timeout)
+        return arrived, "{}: {}".format(*current())
 
     async def install(self, version):
         from aioesphomeapi import UpdateCommand
@@ -336,7 +339,7 @@ async def install(device, version, slot):
     restarted = await panel.wait(lambda: os.path.exists(work("reboot-requested")), 240)
     check(f"the agent downloads {version}, RAUC writes it to slot {slot} and the agent restarts the panel", restarted, panel.text(LAST_UPDATE_DETAIL) or "")
     progress = panel.progress(mark)
-    check("the progress rises from 0 through the end of the download (45 %) and stays at most 90 %", bool(progress) and progress[0] == 0 and 45 in progress and max(progress) <= 90 and progress == sorted(progress), str(progress))
+    check("the progress starts at 0, never falls, moves on into the write (above 45 %) and stays at most 90 %", bool(progress) and progress[0] == 0 and progress == sorted(progress) and max(progress) <= 90 and any(45 < value < 90 for value in progress), str(progress))
     calls = [line for line in read(work("calls")).splitlines() if line.split(" ", 1)[0] in ("expect", "set-state", "set-primary")]
     expected = [f"expect {slot} {version} ", f"set-state {slot} bad", f"set-primary {slot}"]
     check(
@@ -353,15 +356,16 @@ async def install(device, version, slot):
 
 async def trial(device, slot, version):
     await device.start(slot, f"the frozen loader starts slot {slot} with {version}")
-    phase, detail = await device.panel.last_update("verifying")
-    check(f"{version} runs on trial and Last update shows verifying", phase == "verifying" and version in detail, f"{phase}: {detail}")
+    arrived, seen = await device.panel.last_update("verifying", lambda detail: version in detail)
+    check(f"{version} runs on trial and Last update shows verifying", arrived, seen)
 
 
 async def passed_trial(device, slot, version):
     await trial(device, slot, version)
     mark_good()
-    phase, detail = await device.panel.last_update("good")
-    check(f"Last update: good, {version} runs and is marked good", phase == "good" and detail == f"{version} runs and is marked good", f"{phase}: {detail}")
+    good = f"{version} runs and is marked good"
+    arrived, seen = await device.panel.last_update("good", lambda detail: detail == good)
+    check(f"Last update: good, {good}", arrived, seen)
     check("the good result reaches Home Assistant as an event", await device.reported("good", version))
 
 
@@ -397,13 +401,28 @@ async def scenario(device):
     check("B is good, A keeps 2026.12.1 as good, tries 0", status.get("slot_b_status") == "good" and status.get("slot_a_status") == "good" and status.get("slot_a_version") == "2026.12.1" and status.get("tries") == "0", str(status))
     device.checkpoint("2026.12.2 installed into slot B and marked good")
 
+    print("\n== one record copy becomes unreadable after mark-good", flush=True)
+    for copy in ("0", "1"):
+        rewrite(work("unreadable-copy"), copy)
+        for attempt in range(1, 5):
+            await device.start("B", f"copy {copy} unreadable, start {attempt}: the frozen loader starts slot B", userspace=False)
+            status = record()
+            check(f"copy {copy} unreadable, start {attempt}: slot B is good in the surviving copy", status.get(f"record_copy_{copy}") == "read-error" and status.get("slot_b_status") == "good", str(status))
+            healthy()
+            check(f"copy {copy} unreadable, start {attempt}: tries 0", record().get("tries") == "0", str(record().get("tries")))
+        remove(work("unreadable-copy"))
+    await device.start("B", "both copies readable again: the frozen loader starts slot B")
+    arrived, seen = await panel.last_update("good", lambda detail: "2026.12.2" in detail)
+    check("the last update is still 2026.12.2, marked good", arrived, seen)
+    healthy()
+
     print("\n== 2026.12.5 refused by the pre-install handler", flush=True)
     publish("2026.12.5")
     before = fields(read(RESULT)).get("id")
     await panel.install("2026.12.5")
     await panel.wait(lambda: fields(read(RESULT)).get("id") != before, 180)
-    phase, detail = await panel.last_update("refused")
-    check("Last update: refused, 2026.12.5 needs at least 2026.12.9", phase == "refused" and "at least version 2026.12.9" in detail, f"{phase}: {detail}")
+    arrived, seen = await panel.last_update("refused", lambda detail: "at least version 2026.12.9" in detail)
+    check("Last update: refused, 2026.12.5 needs at least 2026.12.9", arrived, seen)
     status = record()
     check("slot A stays good with 2026.12.1, B stays the primary", status.get("slot_a_status") == "good" and status.get("slot_a_version") == "2026.12.1" and status.get("primary") == "B", str(status))
     check("no restart, the reboot hold is released and nothing is pending", not os.path.exists(work("reboot-requested")) and not os.path.exists(NO_REBOOT) and not os.path.exists(PENDING))
@@ -422,8 +441,8 @@ async def scenario(device):
     check("A is bad (trial-failed), B is the primary, tries 0", status.get("slot_a_status") == "bad" and status.get("slot_a_reason") == "trial-failed" and status.get("primary") == "B" and status.get("tries") == "0", str(status))
     await device.start("B", "the frozen loader starts slot B from the restored boot copy")
     rolled_back = "2026.12.3 failed its trial on this panel; 2026.12.2 runs again"
-    phase, detail = await panel.last_update("rolled back")
-    check("Last update: rolled back, 2026.12.3 failed its trial", phase == "rolled back" and detail == rolled_back, f"{phase}: {detail}")
+    arrived, seen = await panel.last_update("rolled back", lambda detail: detail == rolled_back)
+    check("Last update: rolled back, 2026.12.3 failed its trial", arrived, seen)
     check("the agent holds 2026.12.3", fields(read(HOLD)).get("version") == "2026.12.3", read(HOLD))
     check("the agent records a new update_rolled_back incident", await panel.wait(lambda: len(incidents("update_rolled_back") - known) == 1, 15), str(incidents("update_rolled_back") - known))
     check("the roll back reaches Home Assistant as an event", await device.reported("rolled back", "2026.12.3"))
@@ -434,8 +453,8 @@ async def scenario(device):
     before = fields(read(RESULT)).get("id")
     panel.client.button_command(PREVIOUS_VERSION)
     await panel.wait(lambda: fields(read(RESULT)).get("id") != before, 30)
-    phase, detail = await panel.last_update("refused")
-    check("Last update: refused, Previous version needs slot A to be good", phase == "refused" and "slot A" in detail and detail.endswith("it is bad"), f"{phase}: {detail}")
+    arrived, seen = await panel.last_update("refused", lambda detail: "slot A" in detail and detail.endswith("it is bad"))
+    check("Last update: refused, Previous version needs slot A to be good", arrived, seen)
     check("the refusal reaches Home Assistant as an event", await device.reported("refused", ""))
     device.checkpoint("Previous version refused while slot A is bad", "update_rolled_back", "2026.12.3", rolled_back)
 
@@ -472,8 +491,8 @@ async def scenario(device):
     check("A is the primary, switched_by_golden is set, tries 0", status.get("primary") == "A" and status.get("switched_by_golden") == "1" and status.get("tries") == "0", str(status))
     await device.start("A", "the frozen loader starts slot A with 2026.12.4")
     healthy()
-    phase, detail = await panel.last_update("rolled back")
-    check("Last update: rolled back, switched to the other slot", phase == "rolled back" and detail == SWITCH_REASON, f"{phase}: {detail}")
+    arrived, seen = await panel.last_update("rolled back", lambda detail: detail == SWITCH_REASON)
+    check("Last update: rolled back, switched to the other slot", arrived, seen)
     check("the switch reaches Home Assistant as an event for 2026.12.2", await device.reported("rolled back", "2026.12.2"))
     check("the agent remembers that it reported the switch from slot A", read(SWITCHED).strip() == "A", read(SWITCHED))
     check("the agent records a new update_rolled_back incident", await panel.wait(lambda: len(incidents("update_rolled_back") - known) == 1, 15), str(incidents("update_rolled_back") - known))
@@ -482,8 +501,8 @@ async def scenario(device):
     print("\n== a restart repeats the stored result", flush=True)
     await device.start("A", "the frozen loader starts slot A again")
     healthy()
-    repeated = await panel.wait(lambda: any(event["result"] == "rolled back" and event["repeat"] == "true" for event in device.events()), 15)
-    check("the stored result is sent again as a repeat and Last update keeps it", repeated and panel.text(LAST_UPDATE) == "rolled back", str(device.events()))
+    repeated = await panel.wait(lambda: panel.text(LAST_UPDATE) == "rolled back" and any(event["result"] == "rolled back" and event["repeat"] == "true" for event in device.events()), 15)
+    check("the stored result is sent again as a repeat and Last update keeps it", repeated, f"{panel.text(LAST_UPDATE)}: {device.events()}")
     device.checkpoint("a restart repeats the stored result", "update_rolled_back", "2026.12.2", SWITCH_REASON)
 
 

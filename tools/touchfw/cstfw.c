@@ -131,12 +131,16 @@ reset_pulse(int wait_ms)
 {
     struct gpiohandle_data v = { 0 };
 
-    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0)
+    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0) {
+        perror("cstfw: reset line low");
         return -1;
+    }
     sleep_ms(10);
     v.values[0] = 1;
-    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0)
+    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0) {
+        perror("cstfw: reset line high");
         return -1;
+    }
     sleep_ms(wait_ms);
     return 0;
 }
@@ -212,8 +216,10 @@ info_read(uint8_t *out, int print)
         if (out)
             memcpy(out + 4 * i, b, 4);
     }
-    if (wr(end, 2))
+    if (wr(end, 2)) {
+        perror("cstfw: leaving info mode");
         rc = 1;
+    }
     fflush(stdout);
     return rc;
 }
@@ -324,18 +330,24 @@ flash_once(const uint8_t *img)
         int offset = page * PAGE_SIZE;
         uint8_t sel[4] = { 0xa0, 0x14, offset & 0xff, offset >> 8 };
 
-        if (wr5(sel, 4))
+        if (wr5(sel, 4)) {
+            fprintf(stderr, "cstfw: page %d: page select not acknowledged: %s\n", page, strerror(errno));
             return -1;
+        }
         for (int k = 0; k < PAGE_SIZE / 4; k++) {
             uint16_t reg = 0xa018 + 4 * k;
             uint8_t data[6] = { reg >> 8, reg & 0xff };
 
             memcpy(data + 2, img + offset + 4 * k, 4);
-            if (wr5(data, 6))
+            if (wr5(data, 6)) {
+                fprintf(stderr, "cstfw: page %d: data word %d not acknowledged: %s\n", page, k, strerror(errno));
                 return -1;
+            }
         }
-        if (w3r(0xa0, 0x04, 0xee))
+        if (w3r(0xa0, 0x04, 0xee)) {
+            fprintf(stderr, "cstfw: page %d: program command not acknowledged: %s\n", page, strerror(errno));
             return -1;
+        }
         sleep_ms(600);
         ok = 0;
         for (int i = 0; i < 10 && !ok; i++) {
@@ -350,8 +362,10 @@ flash_once(const uint8_t *img)
         printf("page %2d/%d written\n", page + 1, IMAGE_SIZE / PAGE_SIZE);
         fflush(stdout);
     }
-    if (w3r(0xa0, 0x01, 0x00))
+    if (w3r(0xa0, 0x01, 0x00)) {
+        fprintf(stderr, "cstfw: all pages written, A0 01 00 not acknowledged: %s\n", strerror(errno));
         return -1;
+    }
     if (w3r(0xa0, 0x03, 0x00))
         printf("A0 03 00 not acknowledged (continuing, as the vendor driver does)\n");
     sleep_ms(10);
@@ -491,12 +505,16 @@ reset_release(uint64_t *at)
 {
     struct gpiohandle_data v = { 0 };
 
-    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0)
+    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0) {
+        perror("cstfw: reset line low");
         return -1;
+    }
     sleep_ms(10);
     v.values[0] = 1;
-    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0)
+    if (ioctl(reset_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &v) < 0) {
+        perror("cstfw: reset line high");
         return -1;
+    }
     *at = now_ns();
     return 0;
 }

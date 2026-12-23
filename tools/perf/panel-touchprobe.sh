@@ -12,6 +12,7 @@ SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 OWNER=$(printf '%s' "${WALLVIEW_AGENT:-touchprobe $(hostname -s 2>/dev/null || echo mac)} · touchprobe · $$.$(date +%s)" | tr -d "'")
+SESSION="touch controller flash · $(printf '%s' "${WALLVIEW_AGENT:-}" | tr -d "'")"
 MARK=/data/wallview/cstfw-failed
 OUTDIR=$REPO/local/touchprobe
 mkdir -p "$OUTDIR" "$REPO/out/touchprobe"
@@ -33,12 +34,20 @@ BIN=$(mktemp "$REPO/out/touchprobe/touchprobe.XXXXXX")
 limactl shell wallview -- bash -c '~/build/br/host/bin/aarch64-none-linux-gnu-gcc -O2 -Wall -Wextra -o "$1" "$2"' _ "$BIN" "$HERE/touchprobe.c"
 [ -s "$BIN" ] || { echo "touchprobe was not built" >&2; exit 1; }
 
-locked=1
-"$REPO/tools/panel-lock.sh" "$PANEL" acquire "$OWNER"
+holder=$($SSH "$PANEL" 'cat /tmp/wallview-panel.lock/owner 2>/dev/null || true')
+if [ -n "${WALLVIEW_AGENT:-}" ] && [ "$holder" = "$SESSION" ]; then
+	no_run="{ [ ! -d /tmp/cstfw.run ] || [ -s /tmp/cstfw.run/rc ]; }"
+else
+	no_run="[ ! -d /tmp/cstfw.run ]"
+	locked=1
+	"$REPO/tools/panel-lock.sh" "$PANEL" acquire "$OWNER"
+fi
 
-$SSH "$PANEL" "[ ! -e $MARK ] && [ ! -d /tmp/cstfw.run ]" || { echo "failed-flash marker or flash run present: not probing" >&2; exit 2; }
+$SSH "$PANEL" "[ ! -e $MARK ] && $no_run" || { echo "failed-flash marker or flash run present: not probing" >&2; exit 2; }
 $SSH "$PANEL" 'cat > /tmp/touchprobe.q && chmod +x /tmp/touchprobe.q' < "$BIN"
 $SSH "$PANEL" "D=/sys/bus/i2c/drivers/Hynitron-TS
+	exec 9>> /tmp/cstfw.alive
+	flock -n 9 && ! pidof cstfw > /dev/null || { echo 'the chip is in use: not probing' >&2; exit 2; }
 	[ -e \$D/1-005a ] || { echo 'driver not bound: not probing' >&2; exit 2; }
 	trap 'echo 1-005a > \$D/bind 2>/dev/null; rm -f /tmp/touchprobe.q' EXIT
 	trap 'exit 1' HUP INT TERM
