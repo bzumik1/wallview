@@ -65,6 +65,7 @@ const words = {
   en: ["Talk", "Listen", "Stop", "Mute", "Hold 1 s", "Unlocked", "Camera unavailable", "Talk unavailable", "Audio failed", "Snapshot", "Lock unavailable", "Audio unavailable", "Locked"],
   cs: ["Mluvit", "Poslech", "Ukončit", "Ztlumit", "Držet 1 s", "Odemčeno", "Kamera nedostupná", "Mluvení nedostupné", "Chyba zvuku", "Snímek", "Zámek nedostupný", "Zvuk nedostupný", "Zamčeno"],
   fr: ["Parler", "Écouter", "Arrêter", "Couper", "Tenir 1 s", "Déverrouillé", "Caméra indisponible", "Micro indisponible", "Échec audio", "Photo", "Serrure indisponible", "Audio indisponible", "Verrouillé"],
+  es: ["Hablar", "Escuchar", "Terminar", "Silenciar", "Mantén 1 s", "Desbloqueado", "Cámara no disponible", "Hablar no disponible", "Fallo de audio", "Foto", "Cerradura no disponible", "Audio no disponible", "Bloqueado"],
 };
 
 const styles = `

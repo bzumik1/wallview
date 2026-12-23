@@ -17,3 +17,19 @@ describe("French", () => {
     expect(lights("fr", 2)).toBe("2 lumières");
   });
 });
+
+describe("Spanish", () => {
+  it("is chosen for any Spanish locale", () => {
+    expect(languageOf("es")).toBe("es");
+    expect(languageOf("es-ES")).toBe("es");
+    expect(languageOf("es-419")).toBe("es");
+  });
+
+  it("has its own strings and plurals", () => {
+    expect(t("es", "all_lights_off")).toBe("Todo apagado");
+    expect(t("es-ES", "turn_off")).toBe("Apagar");
+    expect(lightsOn("es", 1)).toBe("luz encendida");
+    expect(lightsOn("es", 3)).toBe("luces encendidas");
+    expect(lights("es", 2)).toBe("2 luces");
+  });
+});
