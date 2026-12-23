@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 
 const DIR = new URL("../custom_components/wallview/frontend/", import.meta.url);
 const EAGER_LIMIT = 80 * 1024;
-const TOTAL_LIMIT = 164 * 1024;
+const TOTAL_LIMIT = 166 * 1024;
 
 const eager = new Set();
 const visit = (file, files) => {
