@@ -29,11 +29,11 @@ use super::levels::{self, OutQueue, Tap, OUT_HORIZON};
 use super::listener::{self, Counter, Heard, Listener};
 use super::measure::{self, Injection, Run, Stage, Trigger};
 use super::microphone::{Chunk, Meter, WakeChunk, SETTLE_SAMPLES};
-use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD, OPEN_MICROPHONE, TRAILING_QUIET};
+use super::pipeline::{Action, Event, Pipeline, FLAG_USE_WAKE_WORD, NO_TEXT, OPEN_MICROPHONE, TRAILING_QUIET};
 use super::prelude::{self, Ended};
 use super::sounds::{self, Sound};
 use super::wake::detector::Detection;
-use super::{Mode, Sensitivity, Voice, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_DISPLAY_OFF, STATUS_MICROPHONE, STATUS_NO_PANEL_WAKE_WORD, STATUS_NO_SCREEN, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
+use super::{FollowUp, Mode, Sensitivity, Voice, STATUS_BUTTON, STATUS_CONVERSATION, STATUS_DISCONNECTED, STATUS_DISPLAY_OFF, STATUS_MICROPHONE, STATUS_NO_PANEL_WAKE_WORD, STATUS_NO_SCREEN, STATUS_NO_WAKE_WORD, STATUS_OFF, STATUS_WAKE_WORD};
 
 const TICK: Duration = Duration::from_millis(50);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(5);
@@ -521,7 +521,7 @@ impl Worker {
             self.chosen = chosen;
             self.report_facts(&actions);
             let mode = self.pipeline_mode(now);
-            let follow_up_stopped = self.pipeline.set_follow_up(now, self.device.voice.follow_up() && !self.run_signed);
+            let follow_up_stopped = self.pipeline.set_follow_up(now, if self.run_signed { FollowUp::Off } else { self.device.voice.follow_up() });
             if !follow_up_stopped.is_empty() && self.run.is_some() {
                 self.ended_by.get_or_insert(Finish::Stopped);
             }
@@ -834,7 +834,13 @@ impl Worker {
             self.filler.block();
         }
         match response.event_type {
-            EVENT_ERROR => run.fail(&event_value(response, "code")),
+            EVENT_ERROR => {
+                let code = event_value(response, "code");
+                if self.pipeline.quiet() && code == NO_TEXT {
+                    self.ended_by.get_or_insert(Finish::Stopped);
+                }
+                run.fail(&code);
+            }
             EVENT_RUN_START => run.mark(Stage::RunStart, now),
             EVENT_STT_END => {
                 run.mark(Stage::SttEnd, now);
@@ -1662,6 +1668,9 @@ impl Worker {
                 if check.last_speech.is_some() {
                     crate::log_info!("voice: speech heard only on the panel ({check}), ending the stream after {:.1} s of quiet", TRAILING_QUIET.as_secs_f64());
                 } else {
+                    if self.pipeline.quiet() {
+                        self.ended_by.get_or_insert(Finish::Stopped);
+                    }
                     self.fail_run("no-speech");
                     crate::log_info!("voice: no speech in {:.1} s ({check}), ending the run", OPEN_MICROPHONE.as_secs_f64());
                 }
@@ -2130,7 +2139,7 @@ mod tests {
 
     fn listening(mode: Mode, now: Instant) -> Pipeline {
         let mut pipeline = Pipeline::new(now);
-        pipeline.set_follow_up(now, true);
+        pipeline.set_follow_up(now, FollowUp::Questions);
         assert!(!pipeline.listen(now, mode).is_empty());
         assert!(pipeline.response(now, false).is_empty());
         pipeline.event(now, Event::RunStart);

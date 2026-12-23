@@ -331,7 +331,7 @@ async def main():
     cli.send_voice_assistant_event(E.VOICE_ASSISTANT_ERROR, {"code": "stt-provider-missing", "message": "x"})
     check("an error before RUN_START stops the run and plays the error tone at once", await error_tone_after(before) and len(stops) > stopped)
     await asyncio.sleep(0.5)
-    cli.switch_command(names["follow_up_listening"].key, True)
+    cli.select_command(names["follow_up_listening"].key, "After questions")
     cli.switch_command(names["wake_sound"].key, False)
     await asyncio.sleep(0.3)
     stored = open("/data/wallview/voice").read()

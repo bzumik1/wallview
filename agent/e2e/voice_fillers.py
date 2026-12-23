@@ -1210,12 +1210,106 @@ async def sleep_return(panel):
     await ui.stop()
 
 
+async def listens_again(panel, timeout=1.5):
+    try:
+        return await asyncio.wait_for(panel.starts.get(), timeout) == 0
+    except asyncio.TimeoutError:
+        return False
+
+
+async def answered(panel, text, seconds=0.4, speak=True):
+    event = panel.api.send_voice_assistant_event
+    event(E.VOICE_ASSISTANT_RUN_START, {})
+    event(E.VOICE_ASSISTANT_STT_START, {})
+    if not speak:
+        return
+    await asyncio.sleep(0.3)
+    event(E.VOICE_ASSISTANT_STT_VAD_START, {})
+    await asyncio.sleep(0.1)
+    event(E.VOICE_ASSISTANT_STT_VAD_END, {})
+    event(E.VOICE_ASSISTANT_STT_END, {"text": text})
+    event(E.VOICE_ASSISTANT_INTENT_END, {"conversation_id": "c1", "continue_conversation": "0"})
+    event(E.VOICE_ASSISTANT_TTS_START, {"text": "ok"})
+    event(E.VOICE_ASSISTANT_TTS_STREAM_START, {})
+    event(E.VOICE_ASSISTANT_TTS_END, {"url": "http://ha/x.wav"})
+    event(E.VOICE_ASSISTANT_RUN_END, {})
+    answer = tone(ANSWER_TONE, seconds)
+    for start in range(0, len(answer), 1024):
+        panel.api.send_voice_assistant_audio(answer[start : start + 1024])
+    event(E.VOICE_ASSISTANT_TTS_STREAM_END, {})
+
+
+async def quiet_end(panel, ui, name, since, played, aborts, timeout=1.5):
+    ended = await ui.wait("voice_outcome", lambda line: True, since, timeout)
+    check(f"{name} ends the run as stopped", ended is not None and ended["line"]["result"] == "stopped")
+    check(f"{name} starts no further run", not await listens_again(panel))
+    check(f"{name} stops the run in Home Assistant", len(panel.aborts) == aborts + 1 if aborts is not None else True)
+    if played is not None:
+        check(f"{name} plays nothing more", set(glob.glob(f"{STUBS}/played/*.raw")) == played)
+
+
+async def conversation(panel):
+    ui = await Ui(True, confirm=0.0).start()
+    event = panel.api.send_voice_assistant_event
+    listen = lambda: panel.api.button_command(panel.entities["listen"].key)
+    choose = lambda choice: panel.api.select_command(panel.entities["follow_up_listening"].key, choice)
+    choose("After every answer")
+    await asyncio.sleep(0.5)
+    check("the choice is reported and stored", panel.states[panel.entities["follow_up_listening"].key] == "After every answer" and "follow-up=every-answer" in open("/data/wallview/voice").read())
+
+    async def second_turn():
+        listen()
+        check("a press starts a run", await listens_again(panel, 5))
+        await answered(panel, "What time is it?")
+        check("the panel listens again after an answer without a question", await listens_again(panel, 3))
+        await asyncio.sleep(0.4)
+
+    await second_turn()
+    begin, aborts = time.monotonic(), len(panel.aborts)
+    await answered(panel, "", speak=False)
+    await asyncio.sleep(0.6)
+    played = set(glob.glob(f"{STUBS}/played/*.raw"))
+    await quiet_end(panel, ui, "silence", begin, played, aborts, 6)
+
+    await second_turn()
+    begin = time.monotonic()
+    event(E.VOICE_ASSISTANT_RUN_START, {})
+    await asyncio.sleep(0.6)
+    played = set(glob.glob(f"{STUBS}/played/*.raw"))
+    event(E.VOICE_ASSISTANT_ERROR, {"code": "stt-no-text-recognized", "message": ""})
+    event(E.VOICE_ASSISTANT_RUN_END, {})
+    await quiet_end(panel, ui, "noise without words", begin, played, None)
+
+    for moment in ("while listening again", "during the answer"):
+        await second_turn()
+        begin, aborts = time.monotonic(), len(panel.aborts)
+        await answered(panel, "Tell me a story", 4.0, speak=moment == "during the answer")
+        await asyncio.sleep(0.8)
+        ui.send({"type": "voice_stop", "run": ui.of("voice")[-1]["line"]["run"]})
+        await quiet_end(panel, ui, f"a tap {moment}", begin, None, aborts if moment == "while listening again" else None)
+
+    listen()
+    turns = 0
+    while await listens_again(panel, 3):
+        turns += 1
+        await asyncio.sleep(0.1)
+        await answered(panel, "And tomorrow?")
+    check(f"a conversation ends after five more turns, seen {turns - 1}", turns == 6)
+    choose("After questions")
+    await asyncio.sleep(0.3)
+    listen()
+    await listens_again(panel, 5)
+    await answered(panel, "What time is it?")
+    check("after questions only, the panel does not listen again", not await listens_again(panel, 2))
+    await ui.stop()
+
+
 async def main():
     panel = Panel()
     await panel.connect()
     phase = sys.argv[1]
     ui = await Ui(True, confirm=0.0).start() if phase in ("pushed", "restarted", "unkeyed") else None
-    await {"pushed": pushed, "restarted": restarted, "events": events, "gate": gate, "wake": wake_mode, "stop": stop, "sleep_return": sleep_return, "unkeyed": unkeyed}[phase](panel)
+    await {"pushed": pushed, "restarted": restarted, "events": events, "gate": gate, "wake": wake_mode, "stop": stop, "conversation": conversation, "sleep_return": sleep_return, "unkeyed": unkeyed}[phase](panel)
     if ui:
         await ui.stop()
     await panel.api.disconnect()
