@@ -293,6 +293,10 @@ if [ "$stage" = loader ]; then
 	for candidate in $order; do
 		load_image "$(slot_partition "$candidate")" "$candidate" && kexec -e
 	done
+	if ! autoboot_enabled; then
+		save_log basic loader-no-slot-self 1
+		load_image "$(find_partition recovery | head -n 1)" recovery && kexec -e
+	fi
 	save_log basic loader-no-slot-android 1
 	dd if=/dev/zero of="/dev/$misc" bs=512 count=64 conv=fsync 2>/dev/null
 	sync
