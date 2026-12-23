@@ -991,12 +991,13 @@ fn voice_entities_with(sound_sets: Vec<String>) -> Vec<Encoded> {
             },
         ),
         encode(
-            message_type::LIST_ENTITIES_SWITCH,
-            ListEntitiesSwitchResponse {
+            message_type::LIST_ENTITIES_SELECT,
+            ListEntitiesSelectResponse {
                 object_id: "follow_up_listening".into(),
                 key: FOLLOW_UP,
                 name: "Follow-up listening".into(),
                 icon: "mdi:message-reply-text".into(),
+                options: voice::FollowUp::ALL.iter().map(|choice| choice.label().to_string()).collect(),
                 entity_category: EntityCategory::Config as i32,
                 ..Default::default()
             },
@@ -1184,7 +1185,7 @@ pub fn voice_states(device: &Device) -> Vec<Encoded> {
         ),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: MICROPHONE_MUTE, state: device.voice.muted(), ..Default::default() }),
         encode(message_type::SWITCH_STATE, SwitchStateResponse { key: WAKE_SOUND, state: device.voice.wake_sound(), ..Default::default() }),
-        encode(message_type::SWITCH_STATE, SwitchStateResponse { key: FOLLOW_UP, state: device.voice.follow_up(), ..Default::default() }),
+        encode(message_type::SELECT_STATE, SelectStateResponse { key: FOLLOW_UP, state: device.voice.follow_up().label().into(), missing_state: false, ..Default::default() }),
         encode(
             message_type::SELECT_STATE,
             SelectStateResponse { key: WAKE_WORD_SENSITIVITY, state: device.voice.wake_sensitivity().label().into(), missing_state: false, ..Default::default() },
@@ -1551,6 +1552,11 @@ pub fn handle_select(device: &Device, data: &[u8], keyed: bool) {
             device.voice.set_wake_sensitivity(sensitivity);
         }
     }
+    if command.key == FOLLOW_UP {
+        if let Some(choice) = voice::FollowUp::from_label(&command.state) {
+            device.voice.set_follow_up(choice);
+        }
+    }
     if command.key == SOUND_SET {
         if let Some(set) = voice::SoundSet::from_label(&command.state) {
             device.voice.choose_sound_set(set);
@@ -1594,7 +1600,6 @@ pub fn handle_switch(device: &Device, data: &[u8], keyed: bool) {
         BLUETOOTH_PROXY => device.bluetooth.set_proxy(command.state),
         WAKE_SOUND => device.voice.set_wake_sound(command.state),
         SOUND_SENSOR => device.sound.set_enabled(command.state),
-        FOLLOW_UP => device.voice.set_follow_up(command.state),
         THINKING_SOUND => device.voice.set_thinking_sound(command.state),
         FILLER_WORDS => device.voice.set_filler_words(command.state),
         SPEAKER_TUNING => {

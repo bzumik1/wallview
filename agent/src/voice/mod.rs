@@ -165,6 +165,41 @@ impl Sensitivity {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowUp {
+    Off,
+    Questions,
+    EveryAnswer,
+}
+
+impl FollowUp {
+    pub const ALL: [FollowUp; 3] = [FollowUp::Off, FollowUp::Questions, FollowUp::EveryAnswer];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FollowUp::Off => "Off",
+            FollowUp::Questions => "After questions",
+            FollowUp::EveryAnswer => "After every answer",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<FollowUp> {
+        FollowUp::ALL.into_iter().find(|choice| choice.label() == label)
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            FollowUp::Off => "off",
+            FollowUp::Questions => "on",
+            FollowUp::EveryAnswer => "every-answer",
+        }
+    }
+
+    fn from_key(key: &str) -> FollowUp {
+        FollowUp::ALL.into_iter().find(|choice| choice.key() == key).unwrap_or(FollowUp::Off)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Settings {
     mode: Mode,
@@ -173,7 +208,7 @@ struct Settings {
     volume: u32,
     speaker_tuning: bool,
     echo_cancellation: Option<Preset>,
-    follow_up: bool,
+    follow_up: FollowUp,
     wake_words: Vec<String>,
     wake_word_mode: Option<Mode>,
     wake_sensitivity: Sensitivity,
@@ -191,7 +226,7 @@ impl Default for Settings {
             volume: DEFAULT_VOLUME,
             speaker_tuning: true,
             echo_cancellation: None,
-            follow_up: false,
+            follow_up: FollowUp::Off,
             wake_words: vec![DEFAULT_WAKE_WORD.to_string()],
             wake_word_mode: None,
             wake_sensitivity: DEFAULT_SENSITIVITY,
@@ -247,7 +282,7 @@ fn parse_settings(text: &str) -> Settings {
             "speaker-tuning" => settings.speaker_tuning = value.trim() != "off",
             "volume" => settings.volume = value.trim().parse::<u32>().unwrap_or(DEFAULT_VOLUME).min(MAXIMUM_VOLUME),
             "echo-cancellation" => settings.echo_cancellation = echo_cancellation_from_key(value.trim()),
-            "follow-up" => settings.follow_up = value.trim() == "on",
+            "follow-up" => settings.follow_up = FollowUp::from_key(value.trim()),
             "wake-words" => settings.wake_words = clean_wake_words(value.split(',')),
             "wake-word-mode" => settings.wake_word_mode = Mode::from_key(value.trim()).filter(|mode| mode.listens_continuously()),
             "wake-sensitivity" => settings.wake_sensitivity = Sensitivity::from_key(value.trim()).unwrap_or(DEFAULT_SENSITIVITY),
@@ -276,7 +311,7 @@ fn format_settings(settings: &Settings) -> String {
         settings.volume,
         if settings.speaker_tuning { "on" } else { "off" },
         echo_cancellation_key(settings.echo_cancellation),
-        if settings.follow_up { "on" } else { "off" },
+        settings.follow_up.key(),
         settings.wake_words.join(","),
         settings.wake_word_mode.map_or("", Mode::key),
         settings.wake_sensitivity.key(),
@@ -554,7 +589,7 @@ impl Voice {
         self.shared.settings.lock().unwrap().thinking_sound
     }
 
-    pub fn follow_up(&self) -> bool {
+    pub fn follow_up(&self) -> FollowUp {
         self.shared.settings.lock().unwrap().follow_up
     }
 
@@ -805,8 +840,8 @@ impl Voice {
         self.update(|settings| settings.filler_words = on);
     }
 
-    pub fn set_follow_up(&self, on: bool) {
-        self.update(|settings| settings.follow_up = on);
+    pub fn set_follow_up(&self, choice: FollowUp) {
+        self.update(|settings| settings.follow_up = choice);
     }
 
     pub fn set_speaker_tuning(&self, on: bool) {
@@ -1061,7 +1096,7 @@ mod tests {
                 volume: 85,
                 speaker_tuning: true,
                 echo_cancellation: None,
-                follow_up: false,
+                follow_up: FollowUp::Off,
                 wake_words: vec!["okay_nabu".to_string()],
                 wake_word_mode: None,
                 wake_sensitivity: Sensitivity::Moderately,
@@ -1104,7 +1139,7 @@ mod tests {
         for mode in Mode::ALL {
             for wake_word_mode in [Some(Mode::WakeWord), Some(Mode::PanelWakeWord)] {
                 let wake_words = vec!["hey_jarvis".into(), "okay_nabu".into()];
-                let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None, follow_up: true, wake_words, wake_word_mode, wake_sensitivity: Sensitivity::Very, sound_set: SoundSet::Glass, thinking_sound: false, filler_words: false };
+                let settings = Settings { mode, gain: 7, wake_sound: false, volume: 40, speaker_tuning: false, echo_cancellation: None, follow_up: FollowUp::EveryAnswer, wake_words, wake_word_mode, wake_sensitivity: Sensitivity::Very, sound_set: SoundSet::Glass, thinking_sound: false, filler_words: false };
                 assert_eq!(parse_settings(&format_settings(&settings)), settings);
             }
         }
@@ -1251,13 +1286,16 @@ mod tests {
     }
 
     #[test]
-    fn follow_up_defaults_to_off() {
-        assert!(!Settings::default().follow_up);
-        assert!(!parse_settings("version=3\nmode=button\nwake-sound=on\n").follow_up);
-        assert!(!parse_settings("follow-up=yes\n").follow_up);
-        assert!(!parse_settings("follow-up=off\n").follow_up);
-        assert!(parse_settings("follow-up=on\n").follow_up);
+    fn follow_up_defaults_to_off_and_an_earlier_on_stays_after_questions() {
+        for text in ["", "version=3\nmode=button\nwake-sound=on\n", "follow-up=yes\n", "follow-up=off\n"] {
+            assert_eq!(parse_settings(text).follow_up, FollowUp::Off, "{text}");
+        }
+        assert_eq!(parse_settings("follow-up=on\n").follow_up, FollowUp::Questions);
+        assert_eq!(parse_settings("follow-up=every-answer\n").follow_up, FollowUp::EveryAnswer);
         assert!(format_settings(&Settings::default()).contains("\nfollow-up=off\n"));
+        for choice in FollowUp::ALL {
+            assert_eq!(FollowUp::from_label(choice.label()), Some(choice));
+        }
     }
 
     #[test]

@@ -125,7 +125,7 @@ The screen follows what the agent does today ([`voice-assistant.md`](../voice-as
 | `STT_END` | the recognised text arrives, usually 0.2–0.4 s after `speech_end` | the recognised words for 3 s |
 | `STT_END` + 400 ms | a **filler word** ("One moment.") when nothing of the answer has come yet (no `INTENT_END`, `INTENT_PROGRESS`, `TTS_START`, `TTS_END` or answer audio), at most once per run and not in a follow-up after a run that played one (**Filler words**, default on, needs the thinking sound and a set from the integration); the thinking sound ducks to silence in 80 ms under it, stays silent 150 ms after it and returns over 200 ms; `voice_filler` with the phrase's envelope goes to the UI at that decision, and the phrase's first block is written 40 ms later, so the event leads the first heard sample by about 80 ms ([slice 1](#follow-up-slices)) | Thinking aloud: the eyes say it, then go back to thinking |
 | The answer | its first block is written into the same `aplay` stream at full level and the thinking sound fades out under it in 25 ms; heard 10–40 ms later. A filler word still audible is said to its end first and the answer follows after a gap of at least 1 s (`FILLER_GAP_MS`), so `speaking` starts at the answer's first block, not at its arrival | Speaking with the output level |
-| The answer ends | `VoiceAssistantAnnounceFinished`; a follow-up run starts about 200 ms later when Home Assistant asked for one and **Follow-up listening** is on | the 500 ms hold, cancelled by the follow-up's Wake |
+| The answer ends | `VoiceAssistantAnnounceFinished`; a follow-up run starts about 200 ms later when Home Assistant asked for one and **Follow-up listening** is After questions, or after any answer with After every answer | the 500 ms hold, cancelled by the follow-up's Wake |
 
 A quick local answer (Home Assistant's own intents, `intent_end` about 0.5 s after `speech_end`) never gets a filler word, so the eyes go from Thinking straight to Speaking; a cloud answer of 1–3 s usually gets one. Timer chimes, announcements and refused presses are [below](#states).
 
@@ -333,7 +333,7 @@ The `voice` line, `{"type": "voice", ...}`:
 | `result` | Agent |
 |---|---|
 | `ok` | the run ended with an answer, including Home Assistant's spoken "Sorry, I couldn't understand that", which is an answer and shows as Speaking |
-| `stopped` | `voice_stop` from the UI, or **Follow-up listening** switched off during a follow-up run |
+| `stopped` | `voice_stop` from the UI, **Follow-up listening** set to Off during a follow-up run, or a follow-up run with After every answer in which nobody spoke or nothing was recognised |
 | `no-speech` | the panel's own decision, `no-speech` (nobody spoke within 3.5 s of the first kept block) |
 | `not-understood` | `stt-no-text-recognized` (sound, but no words) |
 | `unreachable` | `disconnected` (the Home Assistant connection or the voice subscription went during the run) |

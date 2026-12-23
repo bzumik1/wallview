@@ -133,7 +133,8 @@ chmod 600 /data/wallview/api.key
 export STUBS='$WORK'
 export MEASURE='${MEASURE:-}'
 status=0
-for phase in pushed restarted events gate wake stop sleep_return unkeyed; do
+for phase in ${PHASES:-pushed restarted events gate wake stop conversation sleep_return unkeyed}; do
+	case \$phase in conversation | sleep_return) printf 'version=2\nmode=button\ngain=0\nwake-sound=off\nspeaker-tuning=off\nfollow-up=on\n' > /data/wallview/voice ;; esac
 	[ \$phase != unkeyed ] || rm /data/wallview/api.key
 	PATH='$WORK/bin':\$PATH FAKE_PCM='$WORK/pcm' LD_PRELOAD='$WORK/pcm.so' '$AGENT' >> '$WORK/agent.log' 2>&1 &
 	agent=\$!
