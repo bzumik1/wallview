@@ -54,7 +54,7 @@ struct Snapshot {
 
 pub struct Canceller {
     mdf: Mdf,
-    res: Res,
+    res: Option<Res>,
     estimator: DelayEstimator,
     history: Vec<f32>,
     delay: usize,
@@ -71,9 +71,17 @@ pub struct Canceller {
 
 impl Canceller {
     pub fn new(preset: Preset) -> Self {
+        Canceller::build(Some(Res::new(preset)))
+    }
+
+    pub fn linear_only() -> Self {
+        Canceller::build(None)
+    }
+
+    fn build(res: Option<Res>) -> Self {
         Canceller {
             mdf: Mdf::new(),
-            res: Res::new(preset),
+            res,
             estimator: DelayEstimator::new(),
             history: vec![0.0; HISTORY],
             delay: 0,
@@ -123,7 +131,10 @@ impl Canceller {
         let error = deemphasise(&error, &mut self.error_last);
         let echo = deemphasise(&echo, &mut self.echo_last);
         self.linear = error;
-        self.res.process(&error, &echo, microphone, self.mdf.reference_active())
+        match &mut self.res {
+            Some(res) => res.process(&error, &echo, microphone, self.mdf.reference_active()),
+            None => error,
+        }
     }
 
     fn apply_lag(&mut self, lag: usize) {
@@ -414,6 +425,24 @@ mod tests {
         assert_eq!(lags[0].1, 400);
         assert_eq!(lags[1].1, 1040);
         assert!(lags[0].0 < 3 * SAMPLE_RATE && (4 * SAMPLE_RATE..6 * SAMPLE_RATE).contains(&lags[1].0), "{lags:?}");
+    }
+
+    #[test]
+    fn the_linear_only_canceller_keeps_the_linear_output_and_skips_the_suppressor() {
+        let mut noise = Noise(5);
+        let reference = noise.bursts(6 * SAMPLE_RATE, 0.1);
+        let microphone: Vec<f32> = echo(&reference, &[(0, 400)]).iter().map(|&value| value + noise.next() * 1e-4).collect();
+        let full = run(&reference, &microphone);
+        let mut only = Canceller::linear_only();
+        let (mut output, mut linear): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+        for (reference, microphone) in blocks(&reference, &microphone) {
+            output.extend(only.process(reference, microphone));
+            linear.extend(only.linear());
+        }
+        assert_eq!(linear, full.linear);
+        assert_eq!(output, linear);
+        assert_ne!(full.output, full.linear);
+        assert!(only.locked());
     }
 
     #[test]

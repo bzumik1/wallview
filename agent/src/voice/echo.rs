@@ -20,8 +20,12 @@ const DECIMATOR_HZ: f64 = 7600.0;
 const DECIMATOR_BETA: f64 = 7.0;
 const ALIGNMENT_MARGIN: usize = 256;
 const FIFO_LIMIT: usize = 4096;
+pub const LINEAR_QUEUE_LIMIT: usize = 1000;
+const LINEAR_QUEUE_HOLD: usize = 16_000;
+const NOTICE_INTERVAL_SAMPLES: u64 = 60 * 16_000;
 const REFERENCE_LIMIT: usize = 2 * (FIFO_LIMIT + ALIGNMENT_MARGIN);
 const FULL_SCALE: f64 = 32_768.0;
+const REFERENCE_AUDIBLE: f64 = 1e-7;
 
 pub struct Decimator {
     filter: Vec<f64>,
@@ -59,6 +63,12 @@ pub struct Loopback {
     received: bool,
     overflowed: bool,
     ended: bool,
+}
+
+impl Loopback {
+    pub fn received(&self) -> bool {
+        self.received
+    }
 }
 
 pub type SharedLoopback = Arc<Mutex<Loopback>>;
@@ -144,12 +154,27 @@ pub struct EchoPath {
     resyncs: u64,
     last_change: Option<(u64, usize, usize)>,
     linear: Option<Vec<f32>>,
+    pushed: u64,
+    suppressing: bool,
+    audible: bool,
+    queue_limit: usize,
+    queue_hold: usize,
+    over: usize,
+    noticed: Option<u64>,
 }
 
 impl EchoPath {
     pub fn new(preset: Preset, loopback: SharedLoopback, overruns: Vec<Arc<AtomicBool>>) -> Self {
+        EchoPath::with_canceller(Canceller::new(preset), true, loopback, overruns)
+    }
+
+    pub fn linear_only(loopback: SharedLoopback, overruns: Vec<Arc<AtomicBool>>) -> Self {
+        EchoPath::with_canceller(Canceller::linear_only(), false, loopback, overruns)
+    }
+
+    fn with_canceller(canceller: Canceller, suppressing: bool, loopback: SharedLoopback, overruns: Vec<Arc<AtomicBool>>) -> Self {
         EchoPath {
-            canceller: Canceller::new(preset),
+            canceller,
             loopback,
             overruns,
             microphone: VecDeque::new(),
@@ -162,7 +187,42 @@ impl EchoPath {
             resyncs: 0,
             last_change: None,
             linear: None,
+            pushed: 0,
+            suppressing,
+            audible: false,
+            queue_limit: if suppressing { FIFO_LIMIT } else { LINEAR_QUEUE_LIMIT },
+            queue_hold: if suppressing { 0 } else { LINEAR_QUEUE_HOLD },
+            over: 0,
+            noticed: None,
         }
+    }
+
+    pub fn suppressing(&self) -> bool {
+        self.suppressing
+    }
+
+    pub fn take_audible(&mut self) -> bool {
+        std::mem::take(&mut self.audible)
+    }
+
+    pub fn locked(&self) -> bool {
+        self.canceller.locked()
+    }
+
+    pub fn linear_end(&self) -> u64 {
+        self.pushed - self.microphone.len() as u64
+    }
+
+    pub fn resume_at(&mut self, pushed: u64) {
+        self.pushed = pushed;
+    }
+
+    pub fn record_linear(&mut self) {
+        self.linear = Some(Vec::new());
+    }
+
+    pub fn take_linear(&mut self) -> Vec<f32> {
+        self.linear.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     pub fn held_samples(&self) -> usize {
@@ -170,6 +230,7 @@ impl EchoPath {
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Echo {
+        self.pushed += samples.len() as u64;
         let loopback = self.loopback.clone();
         let mut shared = loopback.lock().unwrap();
         let mut output = Vec::new();
@@ -179,10 +240,14 @@ impl EchoPath {
             return Echo::Ended(output);
         }
         let overrun = self.overruns.iter().fold(false, |any, flag| flag.swap(false, Ordering::SeqCst) | any);
-        let overfull = shared.overflowed || shared.samples.len() > FIFO_LIMIT + ALIGNMENT_MARGIN || self.microphone.len() > FIFO_LIMIT;
+        self.over = if self.microphone.len() > self.queue_limit { self.over + samples.len() } else { 0 };
+        let overfull = shared.overflowed || shared.samples.len() > FIFO_LIMIT + ALIGNMENT_MARGIN || (self.microphone.len() > self.queue_limit && self.over >= self.queue_hold);
         if self.synced && (overrun || overfull) {
             self.resyncs += 1;
-            crate::log_notice!("voice: echo canceller streams realigned ({}, {} so far)", if overrun { "overrun" } else { "buffer limit" }, self.resyncs);
+            if self.noticed.is_none_or(|at| self.pushed >= at + NOTICE_INTERVAL_SAMPLES) {
+                self.noticed = Some(self.pushed);
+                crate::log_notice!("voice: echo canceller streams realigned ({}, {} so far, at most one notice a minute)", if overrun { "overrun" } else { "buffer limit" }, self.resyncs);
+            }
             self.flush(&mut output);
             output.extend_from_slice(samples);
             self.align(&mut shared);
@@ -236,6 +301,8 @@ impl EchoPath {
     }
 
     fn process(&mut self, reference: &[f32], microphone: &[f32]) -> [f32; BLOCK] {
+        let energy = reference.iter().map(|&sample| f64::from(sample).powi(2)).sum::<f64>() / BLOCK as f64;
+        self.audible |= energy >= REFERENCE_AUDIBLE;
         let cancelled = self.canceller.process(reference, microphone);
         if let Some(linear) = &mut self.linear {
             linear.extend_from_slice(self.canceller.linear());
@@ -266,14 +333,6 @@ impl EchoPath {
 
 #[allow(dead_code)]
 impl EchoPath {
-    pub fn record_linear(&mut self) {
-        self.linear = Some(Vec::new());
-    }
-
-    pub fn take_linear(&mut self) -> Vec<f32> {
-        self.linear.as_mut().map(std::mem::take).unwrap_or_default()
-    }
-
     pub fn queued(&self) -> usize {
         self.microphone.len()
     }
@@ -360,6 +419,67 @@ mod tests {
         path.push(&[0.0; 512]);
         assert_eq!(path.resyncs, 2);
         assert!(loopback.lock().unwrap().samples.is_empty());
+    }
+
+    #[test]
+    fn a_linear_only_path_realigns_after_one_second_above_the_wake_entry_lag_and_a_suppressing_path_at_4096() {
+        let run = |linear_only: bool, pushes: usize| {
+            let loopback = SharedLoopback::default();
+            let mut path = if linear_only { EchoPath::linear_only(loopback.clone(), Vec::new()) } else { EchoPath::new(Preset::Balanced, loopback.clone(), Vec::new()) };
+            feed(&loopback, 1);
+            for _ in 0..pushes {
+                path.push(&[0.0; 512]);
+            }
+            path.resyncs()
+        };
+        assert_eq!(run(true, 12), 0);
+        assert_eq!(run(true, 33), 0);
+        assert_eq!(run(true, 34), 1);
+        assert_eq!(run(false, 12), 1);
+    }
+
+    fn supplied(supply: impl Fn(usize) -> usize, pushes: usize) -> Vec<(usize, usize)> {
+        let loopback = SharedLoopback::default();
+        let mut path = EchoPath::linear_only(loopback.clone(), Vec::new());
+        feed(&loopback, 1);
+        let (mut above, mut realigned) = (0, Vec::new());
+        for push in 0..pushes {
+            above = if path.queued() > LINEAR_QUEUE_LIMIT { above + 1 } else { 0 };
+            let before = path.resyncs();
+            path.push(&[0.0; 512]);
+            if path.resyncs() != before {
+                realigned.push((push, above));
+            }
+            if supply(push) > 0 {
+                feed(&loopback, supply(push));
+            }
+        }
+        realigned
+    }
+
+    #[test]
+    fn a_lag_parked_between_the_entry_and_the_old_limit_is_realigned_after_one_second() {
+        let parked = |push: usize| if push == 0 { 0 } else { 512 };
+        assert_eq!(supplied(parked, 33), vec![]);
+        assert_eq!(supplied(parked, 120), vec![(33, 32)]);
+    }
+
+    #[test]
+    fn a_dip_below_the_threshold_restarts_the_count_of_the_second() {
+        let dipping = |push: usize| match push {
+            0 | 21 => 0,
+            20 => 1024,
+            _ => 512,
+        };
+        let realigned = supplied(dipping, 120);
+        assert_eq!(realigned.len(), 1, "{realigned:?}");
+        assert_eq!(realigned[0].1, 32);
+        assert!(realigned[0].0 > 50, "{realigned:?}");
+    }
+
+    #[test]
+    fn the_realign_threshold_of_the_wake_only_path_is_the_wake_feed_entry_lag() {
+        assert_eq!(LINEAR_QUEUE_LIMIT, 1000);
     }
 
     #[test]

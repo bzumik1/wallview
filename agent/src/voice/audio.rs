@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use std::thread::{self, JoinHandle};
 
 use super::aec::Preset;
-use super::echo::{self, EchoPath, Reference, ReferenceConditioner, SharedLoopback};
+use super::echo::{self, Reference, ReferenceConditioner, SharedLoopback};
 use super::levels::{OutMeter, Tap};
 use super::measure::{self, InjectedInput};
-use super::microphone::{high_pass, Chunk, Conditioner, Meter, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SETTLE_SAMPLES};
+use super::microphone::{high_pass, reference_wanted, wiring, Chunk, Conditioner, Meter, Wiring, CAPTURE_CHANNELS, CAPTURE_SAMPLE_BYTES, SETTLE_SAMPLES};
 use super::prelude::{self, Depth, Ended, Feed, Outlet, Report, Shared, Status, Writer};
 use super::sounds::Thinking;
 use super::trouble::{self, Notify};
@@ -29,6 +29,9 @@ const PLAYBACK_START_MICROSECONDS: &str = "100000";
 const PRELUDE_PERIOD_MICROSECONDS: &str = "10000";
 const PRELUDE_START_MICROSECONDS: &str = "30000";
 const REAP_POLL: Duration = Duration::from_millis(20);
+const REFERENCE_RETRY: Duration = Duration::from_secs(5);
+const REFERENCE_RETRY_LIMIT: Duration = Duration::from_secs(60);
+const REFERENCE_STABLE: Duration = Duration::from_secs(60);
 const FULL_SCALE: f64 = 32_768.0;
 const LEVEL_BINS: usize = 120;
 const LEVEL_BOTTOM_DB: f64 = -(LEVEL_BINS as f64);
@@ -219,14 +222,152 @@ pub struct Capture {
     child: Option<Child>,
     reader: Option<JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
-    reference: Option<Reference>,
+    reference: ReferenceSlot,
     watcher: Option<JoinHandle<()>>,
     test_input: Option<Arc<AtomicBool>>,
+    listening: bool,
+}
+
+type ReferenceSlot = Arc<Mutex<Option<Reference>>>;
+
+#[derive(Default)]
+struct Step {
+    lost: bool,
+    regained: bool,
+    attempt: bool,
+    verbose: bool,
+    wait: Duration,
+}
+
+struct Policy {
+    next: Instant,
+    attempts: u32,
+    watching: Option<SharedLoopback>,
+    printing: Option<Arc<AtomicBool>>,
+    since: Option<Instant>,
+    settled: bool,
+    warned: bool,
+    noisy: bool,
+}
+
+impl Policy {
+    fn new(now: Instant, opened: Option<SharedLoopback>) -> Self {
+        Policy { next: now + REFERENCE_RETRY, attempts: 0, warned: opened.is_none(), noisy: opened.is_some(), watching: opened, printing: None, since: None, settled: false }
+    }
+
+    fn step(&mut self, now: Instant, wants: bool) -> Step {
+        let mut step = Step::default();
+        if self.watching.as_ref().is_some_and(|loopback| loopback.lock().unwrap().received()) {
+            self.watching = None;
+            self.since = Some(now);
+        }
+        if !wants {
+            if !self.settled && self.since.is_some_and(|at| now.duration_since(at) >= REFERENCE_STABLE) {
+                self.settled = true;
+                self.noisy = false;
+                step.regained = std::mem::take(&mut self.warned);
+                if let Some(print) = &self.printing {
+                    print.store(true, Ordering::SeqCst);
+                }
+            }
+            return step;
+        }
+        if self.since.take().is_some_and(|at| now.duration_since(at) >= REFERENCE_STABLE) {
+            self.attempts = 0;
+        }
+        self.watching = None;
+        step.lost = !std::mem::replace(&mut self.warned, true);
+        step.wait = self.next.saturating_duration_since(now);
+        if now >= self.next {
+            step.attempt = true;
+            step.verbose = !std::mem::replace(&mut self.noisy, true);
+            self.next = now + reference_wait(self.attempts);
+            self.attempts += 1;
+        }
+        step
+    }
+
+    fn opened(&mut self, loopback: SharedLoopback, printing: Arc<AtomicBool>) {
+        self.watching = Some(loopback);
+        self.printing = Some(printing);
+        self.settled = false;
+    }
+}
+
+struct Reattach {
+    microphone_overrun: Arc<AtomicBool>,
+    slot: ReferenceSlot,
+    stopping: Arc<AtomicBool>,
+    trouble: Notify,
+    policy: Policy,
+}
+
+impl Reattach {
+    fn new(microphone_overrun: Arc<AtomicBool>, slot: ReferenceSlot, stopping: Arc<AtomicBool>, trouble: Notify, opened: Option<SharedLoopback>) -> Self {
+        Reattach { microphone_overrun, slot, stopping, trouble, policy: Policy::new(Instant::now(), opened) }
+    }
+
+    fn poll(&mut self, conditioner: &mut Conditioner) {
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let step = self.policy.step(Instant::now(), conditioner.wants_reference());
+        if step.regained {
+            crate::log_info!("voice: the speaker loopback delivers again, the wake word hears the echo canceller while the panel plays");
+        }
+        if step.lost {
+            crate::log_warning!("voice: the speaker loopback ended or cannot be opened, the wake word hears the plain microphone; trying again in {} s, then at most every {} s", step.wait.as_secs_f64().ceil(), REFERENCE_RETRY_LIMIT.as_secs());
+        }
+        if !step.attempt {
+            return;
+        }
+        match open_reference(step.verbose, self.trouble.clone()) {
+            Ok((reference, loopback, overrun, printing)) => {
+                if !self.install(reference) {
+                    return;
+                }
+                self.policy.opened(loopback.clone(), printing);
+                conditioner.attach(loopback, vec![self.microphone_overrun.clone(), overrun]);
+            }
+            Err(error) => {
+                if step.verbose {
+                    crate::log_warning!("voice: cannot start arecord for the speaker loopback: {error}");
+                }
+            }
+        }
+    }
+
+    fn install(&self, reference: Reference) -> bool {
+        let mut slot = self.slot.lock().unwrap();
+        if self.stopping.load(Ordering::SeqCst) {
+            drop(slot);
+            retire(reference);
+            return false;
+        }
+        let previous = slot.replace(reference);
+        drop(slot);
+        if let Some(previous) = previous {
+            retire(previous);
+        }
+        true
+    }
+}
+
+fn reference_wait(attempts: u32) -> Duration {
+    (REFERENCE_RETRY * 2u32.pow(attempts.min(4) + 1)).min(REFERENCE_RETRY_LIMIT)
+}
+
+fn retire(mut reference: Reference) {
+    stop(&mut reference.child);
+    for thread in reference.threads {
+        let _ = thread.join();
+    }
 }
 
 fn spawn_reader(
     mut source: impl Read + Send + 'static,
     mut conditioner: Conditioner,
+    mut reattach: Option<Reattach>,
     gain: impl Fn() -> i32 + Send + 'static,
     backlog: impl Fn() -> usize + Send + 'static,
     deliver: impl Fn(Chunk) -> bool + Send + 'static,
@@ -239,10 +380,18 @@ fn spawn_reader(
             match source.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(length) => {
-                    for chunk in conditioner.push_with_backlog(&buffer[..length], gain(), backlog()) {
+                    for chunk in conditioner.begin(&buffer[..length], gain(), backlog()) {
                         if !deliver(chunk) {
                             return;
                         }
+                    }
+                    for chunk in conditioner.complete() {
+                        if !deliver(chunk) {
+                            return;
+                        }
+                    }
+                    if let Some(reattach) = &mut reattach {
+                        reattach.poll(&mut conditioner);
                     }
                 }
             }
@@ -256,6 +405,10 @@ fn spawn_reader(
 impl Capture {
     pub fn injected(&self) -> bool {
         self.test_input.is_some()
+    }
+
+    pub fn listening(&self) -> bool {
+        self.listening
     }
 
     pub fn start_test_input(&self) {
@@ -273,6 +426,7 @@ impl Capture {
     pub fn open(
         gain: impl Fn() -> i32 + Send + 'static,
         echo_cancellation: Option<Preset>,
+        listening: bool,
         injection: Option<measure::Injection>,
         meter: Meter,
         trouble: Notify,
@@ -284,11 +438,13 @@ impl Capture {
             let stopping = Arc::new(AtomicBool::new(false));
             let feeding = Arc::new(AtomicBool::new(injection == measure::Injection::WakeWord));
             let input = InjectedInput::new(file, feeding.clone(), stopping.clone());
-            let reader = spawn_reader(input, Conditioner::new().metered(meter), gain, || 0, deliver, ended, stopping.clone())?;
-            return Ok(Capture { child: None, reader: Some(reader), stopping, reference: None, watcher: None, test_input: Some(feeding) });
+            let conditioner = Conditioner::wired(wiring(true, echo_cancellation, listening, false), None);
+            let reader = spawn_reader(input, conditioner.metered(meter), None, gain, || 0, deliver, ended, stopping.clone())?;
+            return Ok(Capture { child: None, reader: Some(reader), stopping, reference: ReferenceSlot::default(), watcher: None, test_input: Some(feeding), listening });
         }
         let (rate, channels) = (SAMPLE_RATE.to_string(), CAPTURE_CHANNELS.to_string());
         let arguments = ["-q", "-D", CAPTURE_DEVICE, "-t", "raw", "-f", "S32_LE", "-r", &rate, "-c", &channels, "-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS];
+        let echo_wanted = reference_wanted(false, echo_cancellation, listening);
         let mut child = Command::new("arecord")
             .args(&arguments)
             .stdin(Stdio::null())
@@ -299,39 +455,41 @@ impl Capture {
             stop(&mut child);
             return Err(io::Error::other("arecord has no output"));
         };
-        let mut conditioner = Conditioner::new();
-        let mut reference = None;
-        let microphone_overrun = Arc::new(AtomicBool::new(false));
-        let watcher = match child.stderr.take().map(|stderr| watch_overruns(stderr, "voice-capture-log", microphone_overrun.clone(), trouble.clone())).transpose() {
+        let slot = ReferenceSlot::default();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let mut parts = None;
+        let overrun = Arc::new(AtomicBool::new(false));
+        let watcher = match child.stderr.take().map(|stderr| watch_overruns(stderr, "voice-capture-log", overrun.clone(), Arc::new(AtomicBool::new(true)), trouble.clone())).transpose() {
             Ok(watcher) => watcher,
             Err(error) => {
                 stop(&mut child);
                 return Err(error);
             }
         };
-        if let Some(preset) = echo_cancellation {
-            match open_reference(trouble) {
-                Ok((opened, loopback, reference_overrun)) => {
-                    conditioner = Conditioner::with_echo(EchoPath::new(preset, loopback, vec![microphone_overrun, reference_overrun]));
-                    reference = Some(opened);
+        if echo_wanted {
+            match open_reference(true, trouble.clone()) {
+                Ok((opened, loopback, reference_overrun, _)) => {
+                    parts = Some((loopback, vec![overrun.clone(), reference_overrun]));
+                    *slot.lock().unwrap() = Some(opened);
                 }
-                Err(error) => crate::log_warning!("voice: cannot open the speaker loopback, echo cancellation off: {error}"),
+                Err(error) => {
+                    crate::log_warning!("voice: cannot open the speaker loopback, echo cancellation off and the wake word hears the plain microphone: {error}");
+                }
             }
         }
-        let stopping = Arc::new(AtomicBool::new(false));
+        let wiring = wiring(false, echo_cancellation, listening, parts.is_some());
+        let reattach = Some(overrun).filter(|_| echo_wanted && matches!(wiring, Wiring::Wake { stream: None })).map(|overrun| Reattach::new(overrun, slot.clone(), stopping.clone(), trouble, parts.as_ref().map(|(loopback, _)| loopback.clone())));
+        let conditioner = Conditioner::wired(wiring, parts);
         let descriptor = stdout.as_raw_fd();
-        match spawn_reader(stdout, conditioner.metered(meter), gain, move || piped_bytes(descriptor), deliver, ended, stopping.clone()) {
-            Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference, watcher, test_input: None }),
+        match spawn_reader(stdout, conditioner.metered(meter), reattach, gain, move || piped_bytes(descriptor), deliver, ended, stopping.clone()) {
+            Ok(reader) => Ok(Capture { child: Some(child), reader: Some(reader), stopping, reference: slot, watcher, test_input: None, listening }),
             Err(error) => {
                 stop(&mut child);
                 if let Some(watcher) = watcher {
                     let _ = watcher.join();
                 }
-                if let Some(mut reference) = reference {
-                    stop(&mut reference.child);
-                    for thread in reference.threads {
-                        let _ = thread.join();
-                    }
+                if let Some(reference) = slot.lock().unwrap().take() {
+                    retire(reference);
                 }
                 Err(error)
             }
@@ -339,7 +497,7 @@ impl Capture {
     }
 }
 
-fn open_reference(trouble: Notify) -> io::Result<(Reference, SharedLoopback, Arc<AtomicBool>)> {
+fn open_reference(verbose: bool, trouble: Notify) -> io::Result<(Reference, SharedLoopback, Arc<AtomicBool>, Arc<AtomicBool>)> {
     let (rate, channels) = (echo::REFERENCE_RATE.to_string(), echo::REFERENCE_CHANNELS.to_string());
     let mut child = Command::new("arecord")
         .args(["-q", "-D", echo::REFERENCE_DEVICE, "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", &channels, "-F", echo::PERIOD_MICROSECONDS, "-B", echo::BUFFER_MICROSECONDS])
@@ -353,6 +511,7 @@ fn open_reference(trouble: Notify) -> io::Result<(Reference, SharedLoopback, Arc
     };
     let loopback = SharedLoopback::default();
     let overrun = Arc::new(AtomicBool::new(false));
+    let printing = Arc::new(AtomicBool::new(verbose));
     let shared = loopback.clone();
     let conditioner = ReferenceConditioner::new(high_pass(), SETTLE_SAMPLES);
     let mut threads = Vec::new();
@@ -360,7 +519,7 @@ fn open_reference(trouble: Notify) -> io::Result<(Reference, SharedLoopback, Arc
         .name("voice-reference".into())
         .spawn(move || echo::read_reference(stdout, conditioner, &shared))
         .map(|reader| threads.push(reader))
-        .and_then(|()| watch_overruns(stderr, "voice-reference-log", overrun.clone(), trouble))
+        .and_then(|()| watch_overruns(stderr, "voice-reference-log", overrun.clone(), printing.clone(), trouble))
         .map(|watcher| threads.push(watcher));
     if let Err(error) = spawned {
         stop(&mut child);
@@ -369,11 +528,11 @@ fn open_reference(trouble: Notify) -> io::Result<(Reference, SharedLoopback, Arc
         }
         return Err(error);
     }
-    Ok((Reference { child, threads }, loopback, overrun))
+    Ok((Reference { child, threads }, loopback, overrun, printing))
 }
 
-fn watch_overruns(stderr: ChildStderr, name: &'static str, overrun: Arc<AtomicBool>, notify: Notify) -> io::Result<JoinHandle<()>> {
-    trouble::watch(stderr, name, notify, move |line| {
+fn watch_overruns(stderr: ChildStderr, name: &'static str, overrun: Arc<AtomicBool>, print: Arc<AtomicBool>, notify: Notify) -> io::Result<JoinHandle<()>> {
+    trouble::watch_printing(stderr, name, print, notify, move |line| {
         if line.contains("overrun") {
             overrun.store(true, Ordering::SeqCst);
         }
@@ -391,7 +550,8 @@ impl Drop for Capture {
         if let Some(child) = &mut self.child {
             stop(child);
         }
-        if let Some(reference) = &mut self.reference {
+        let mut reference = self.reference.lock().unwrap().take();
+        if let Some(reference) = &mut reference {
             stop(&mut reference.child);
         }
         if let Some(reader) = self.reader.take() {
@@ -400,10 +560,13 @@ impl Drop for Capture {
         if let Some(watcher) = self.watcher.take() {
             let _ = watcher.join();
         }
-        if let Some(reference) = self.reference.take() {
+        if let Some(reference) = reference {
             for thread in reference.threads {
                 let _ = thread.join();
             }
+        }
+        if let Some(late) = self.reference.lock().unwrap().take() {
+            retire(late);
         }
     }
 }
@@ -751,6 +914,157 @@ pub fn duration_in(format: Format, bytes: usize) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_loopback_is_retried_after_5_s_then_10_20_40_and_every_60_s() {
+        let waits: Vec<u64> = (0..8).map(|attempts| reference_wait(attempts).as_secs()).collect();
+        assert_eq!(waits, [10, 20, 40, 60, 60, 60, 60, 60]);
+        assert_eq!(REFERENCE_RETRY.as_secs(), 5);
+    }
+
+    fn ended_without_data() -> SharedLoopback {
+        let loopback = SharedLoopback::default();
+        echo::read_reference(std::io::Cursor::new(Vec::new()), ReferenceConditioner::new(high_pass(), 0), &loopback);
+        loopback
+    }
+
+    fn delivering() -> SharedLoopback {
+        let loopback = SharedLoopback::default();
+        echo::deliver(&mut ReferenceConditioner::new(high_pass(), 0), &[0u8; 48], &loopback);
+        loopback
+    }
+
+    struct Clock {
+        policy: Policy,
+        now: Instant,
+        attempts: Vec<Duration>,
+        verbose: usize,
+        lost: usize,
+        regained: usize,
+        start: Instant,
+    }
+
+    impl Clock {
+        fn new(opened: Option<SharedLoopback>) -> Self {
+            let start = Instant::now();
+            Clock { policy: Policy::new(start, opened), now: start, attempts: Vec::new(), verbose: 0, lost: 0, regained: 0, start }
+        }
+
+        fn tick(&mut self, wants: bool) -> Step {
+            self.now += Duration::from_millis(32);
+            let step = self.policy.step(self.now, wants);
+            self.lost += usize::from(step.lost);
+            self.regained += usize::from(step.regained);
+            if step.attempt {
+                self.attempts.push(self.now - self.start);
+                self.verbose += usize::from(step.verbose);
+            }
+            step
+        }
+
+        fn advance(&mut self, seconds: u64) {
+            self.now += Duration::from_secs(seconds);
+        }
+    }
+
+    fn quiet() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
+    }
+
+    fn attempt(clock: &mut Clock, loopback: SharedLoopback) {
+        loop {
+            if clock.tick(true).attempt {
+                clock.policy.opened(loopback, quiet());
+                clock.tick(false);
+                return;
+            }
+        }
+    }
+
+    fn gap(clock: &Clock, from: usize) -> f64 {
+        (clock.attempts[from + 1] - clock.attempts[from]).as_secs_f64()
+    }
+
+    #[test]
+    fn a_loopback_that_ends_at_once_on_every_attach_is_retried_every_60_s_and_logged_once() {
+        let mut clock = Clock::new(Some(ended_without_data()));
+        let mut wants = true;
+        for _ in 0..(3600 * 1000 / 32) {
+            let step = clock.tick(wants);
+            wants = !step.attempt;
+            if step.attempt {
+                clock.policy.opened(ended_without_data(), quiet());
+            }
+        }
+        assert!((clock.attempts[0].as_secs_f64() - 5.0).abs() < 0.1, "{:?}", clock.attempts[0]);
+        for (index, wait) in [10.0, 20.0, 40.0, 60.0, 60.0, 60.0].into_iter().enumerate() {
+            assert!((gap(&clock, index) - wait).abs() < 0.2, "{:?}", clock.attempts);
+        }
+        assert!(clock.attempts.len() > 55);
+        assert_eq!((clock.lost, clock.regained, clock.verbose), (1, 0, 0));
+    }
+
+    #[test]
+    fn a_loopback_that_delivered_for_a_minute_is_retried_at_once_and_the_back_off_starts_again() {
+        let mut clock = Clock::new(None);
+        attempt(&mut clock, ended_without_data());
+        let printing = quiet();
+        loop {
+            if clock.tick(true).attempt {
+                clock.policy.opened(delivering(), printing.clone());
+                break;
+            }
+        }
+        clock.tick(false);
+        assert_eq!((clock.lost, clock.regained, clock.verbose), (0, 0, 1));
+        assert!(!printing.load(Ordering::SeqCst));
+        clock.advance(61);
+        clock.tick(false);
+        assert_eq!((clock.lost, clock.regained), (0, 1));
+        assert!(printing.load(Ordering::SeqCst));
+        let before = clock.now;
+        let step = clock.tick(true);
+        assert!(step.lost && step.attempt);
+        assert_eq!(step.wait, Duration::ZERO);
+        clock.policy.opened(ended_without_data(), quiet());
+        clock.tick(false);
+        assert!(clock.now - before < Duration::from_secs(1));
+        attempt(&mut clock, ended_without_data());
+        assert!((gap(&clock, 2) - 10.0).abs() < 0.2, "{:?}", clock.attempts);
+        assert_eq!(clock.lost, 1);
+    }
+
+    #[test]
+    fn a_loopback_that_delivered_for_less_than_a_minute_keeps_the_back_off_going() {
+        let mut clock = Clock::new(None);
+        attempt(&mut clock, ended_without_data());
+        attempt(&mut clock, delivering());
+        clock.tick(false);
+        clock.advance(30);
+        attempt(&mut clock, ended_without_data());
+        attempt(&mut clock, ended_without_data());
+        assert!((gap(&clock, 2) - 40.0).abs() < 0.2, "{:?}", clock.attempts);
+        assert_eq!((clock.lost, clock.regained), (0, 0));
+    }
+
+    #[test]
+    fn a_loopback_that_delivers_one_block_and_dies_adds_no_log_line_however_often_it_repeats() {
+        let mut clock = Clock::new(None);
+        for _ in 0..20 {
+            attempt(&mut clock, delivering());
+            clock.advance(3);
+        }
+        assert_eq!((clock.lost, clock.regained, clock.verbose), (0, 0, 1));
+        assert!(gap(&clock, 8) > 59.0, "{:?}", clock.attempts);
+    }
+
+    #[test]
+    fn the_warning_names_the_wait_that_is_left() {
+        let mut clock = Clock::new(Some(ended_without_data()));
+        let step = clock.tick(true);
+        assert!(step.lost);
+        assert!((4.9..5.0).contains(&step.wait.as_secs_f64()), "{:?}", step.wait);
+    }
 
     fn mono(chunk: &[u8]) -> Vec<i16> {
         chunk.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect()
