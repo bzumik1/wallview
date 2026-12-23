@@ -588,7 +588,7 @@ The dashboard's origin comes only from `pair` (its URL candidates). The existing
 
 ## Localisation
 
-English and Czech first. The language is chosen on the device page's "Language" select. Date in the language's format, and numbers too: English uses a decimal point ("21.5 °C"), Czech a decimal comma ("21,5 °C"), both with a no-break space before the unit.
+English and Czech first, then Spanish. The language is chosen on the device page's "Language" select. Date in the language's format, and numbers too: English uses a decimal point ("21.5 °C"), Czech and Spanish a decimal comma ("21,5 °C"), all with a no-break space before the unit. Spanish calls the Home Assistant dashboard "panel de control", as Home Assistant's own Spanish translation does, and keeps "panel" for the device; the date drops "de" ("Miércoles 30 septiembre"), since "MIÉRCOLES, 30 DE SEPTIEMBRE" does not fit the screensaver.
 
 ### Choosing the language
 

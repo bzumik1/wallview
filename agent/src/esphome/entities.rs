@@ -1877,7 +1877,7 @@ mod tests {
         assert_eq!(kind, message_type::LIST_ENTITIES_SELECT);
         let select = ListEntitiesSelectResponse::decode(bytes.as_slice()).unwrap();
         assert_eq!((select.key, select.object_id.as_str(), select.name.as_str()), (LANGUAGE, "language", "Language"));
-        assert_eq!(select.options, ["Automatic", "English", "Čeština"]);
+        assert_eq!(select.options, ["Automatic", "English", "Čeština", "Español"]);
         assert_eq!(select.entity_category, EntityCategory::Config as i32);
         assert_eq!([LANGUAGE, HOME_ASSISTANT_LANGUAGE], [VOICE_FILLERS_COMMIT + 1, VOICE_FILLERS_COMMIT + 2]);
     }

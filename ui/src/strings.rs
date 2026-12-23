@@ -2,7 +2,8 @@ use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
 
-const TABLES: [(&str, &str); 2] = [("en", include_str!("strings/en.json")), ("cs", include_str!("strings/cs.json"))];
+const TABLES: [(&str, &str); 3] =
+    [("en", include_str!("strings/en.json")), ("cs", include_str!("strings/cs.json")), ("es", include_str!("strings/es.json"))];
 
 const ENGLISH_INDEX: usize = 0;
 
@@ -480,7 +481,8 @@ mod tests {
     #[test]
     fn the_language_button_offers_the_next_language() {
         assert_eq!(Language::ENGLISH.strings().other_language, "Česky");
-        assert_eq!(Language::from_code("cs").unwrap().strings().other_language, "English");
+        assert_eq!(Language::from_code("cs").unwrap().strings().other_language, "Español");
+        assert_eq!(Language::from_code("es").unwrap().strings().other_language, "English");
     }
 
     #[test]

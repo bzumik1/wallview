@@ -1,4 +1,5 @@
 [
   { "code": "en", "name": "English", "locale": "en_US.UTF-8" },
-  { "code": "cs", "name": "Čeština", "locale": "cs_CZ.UTF-8" }
+  { "code": "cs", "name": "Čeština", "locale": "cs_CZ.UTF-8" },
+  { "code": "es", "name": "Español", "locale": "es_ES.UTF-8" }
 ]
