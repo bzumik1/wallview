@@ -110,13 +110,13 @@ jobs:
           persist-credentials: false
 
       - name: Download the root file system
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: wallview-rootfs
           path: ${{ runner.temp }}/rootfs
 
       - name: Download the boot image
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: wallview-boot-image
           path: ${{ runner.temp }}/boot
@@ -209,7 +209,7 @@ jobs:
           persist-credentials: false
 
       - name: Download the bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: wallview-bundle
           path: ${{ runner.temp }}/bundle
