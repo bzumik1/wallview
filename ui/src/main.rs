@@ -57,7 +57,7 @@ const USAGE: &str = "usage: wallview-ui render <fonts> <output directory>
        wallview-ui frames <fonts> <output directory> [interval ms]
        wallview-ui bench <fonts>
        wallview-ui follow <fonts> <socket> <png> [en|cs]
-       wallview-ui run <fonts> <socket> <heartbeat> [en|cs]
+       wallview-ui run <fonts> <socket> <heartbeat> [en|cs [on|off]]
        wallview-ui spike-ui <fonts> <uid|-> <cycles> <shown ms> <hidden ms>
        wallview-ui spike-browser <uid|-> <seconds>
        wallview-ui spike-taps <x> <y> <count> <interval ms>
@@ -77,9 +77,11 @@ fn main() -> ExitCode {
         ["follow", fonts, socket, png] => follow(Path::new(fonts), Path::new(socket), Path::new(png), Language::ENGLISH),
         ["follow", fonts, socket, png, code] => follow(Path::new(fonts), Path::new(socket), Path::new(png), chosen_language(code)),
         #[cfg(target_os = "linux")]
-        ["run", fonts, socket, heartbeat] => run(fonts, socket, heartbeat, "en"),
+        ["run", fonts, socket, heartbeat] => run(fonts, socket, heartbeat, "en", false),
         #[cfg(target_os = "linux")]
-        ["run", fonts, socket, heartbeat, code] => run(fonts, socket, heartbeat, code),
+        ["run", fonts, socket, heartbeat, code] => run(fonts, socket, heartbeat, code, false),
+        #[cfg(target_os = "linux")]
+        ["run", fonts, socket, heartbeat, code, switch] => run(fonts, socket, heartbeat, code, switch == "on"),
         #[cfg(target_os = "linux")]
         ["spike-ui", fonts, uid, cycles, shown, hidden] => spike_ui(Path::new(fonts), uid, cycles, shown, hidden),
         #[cfg(target_os = "linux")]
@@ -121,9 +123,8 @@ fn optional_uid(uid: &str) -> Result<Option<u32>, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn run(fonts: &str, socket: &str, heartbeat: &str, code: &str) -> Result<(), String> {
+fn run(fonts: &str, socket: &str, heartbeat: &str, code: &str, control_centre: bool) -> Result<(), String> {
     let language = chosen_language(code);
-    let control_centre = plan::enabled(std::fs::read_to_string(plan::SWITCH_FILE).ok().as_deref());
     service::run(service::Options { fonts: fonts.into(), socket: socket.into(), heartbeat: heartbeat.into(), language, control_centre })
 }
 

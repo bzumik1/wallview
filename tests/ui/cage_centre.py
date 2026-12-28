@@ -81,6 +81,7 @@ class Scene:
     def __init__(self, target, probe, ui_binary, fonts, switch):
         self.target = target
         self.switch_path = os.path.join(target, SWITCH)
+        self.directory_mode = None
         self.made = []
         self.rig = None
         try:
@@ -115,8 +116,11 @@ class Scene:
             raise SystemExit(f"{self.switch_path} exists: refusing to overwrite it")
         for path in reversed(missing):
             os.mkdir(path)
-            os.chmod(path, 0o755)
+            os.chmod(path, 0o700 if path == directory else 0o755)
             self.made.append(path)
+        if not missing:
+            self.directory_mode = os.stat(directory).st_mode & 0o7777
+            os.chmod(directory, 0o700)
         if switch is not None:
             with open(self.switch_path, "w") as file:
                 file.write(f"{switch}\n")
@@ -128,6 +132,9 @@ class Scene:
             os.unlink(self.alive)
         environment = [f"XDG_RUNTIME_DIR={self.inside}/ui", f"WAYLAND_DISPLAY={self.inside}/compositor/wayland-0", "PATH=/usr/bin:/bin"]
         command = [f"{self.inside}/wallview-ui", "run", f"{self.inside}/fonts", f"{self.inside}/ui.sock", f"{self.inside}/ui/ui.alive", "cs"]
+        if os.path.exists(self.switch_path):
+            with open(self.switch_path) as file:
+                command.append("on" if file.read().strip() == "on" else "off")
         self.ui = spawn(self.target, self.work, self.rig.processes, UI_UID, str(WAYLAND_GID), command, environment, log)
         self.ui_log = os.path.join(self.work, log)
         return self.agent.accept()
@@ -279,6 +286,8 @@ class Scene:
                 os.rmdir(path)
             elif os.path.exists(path):
                 os.unlink(path)
+        if self.directory_mode is not None:
+            os.chmod(os.path.dirname(self.switch_path), self.directory_mode)
 
 
 def start(scene, wait_for="dashboard"):

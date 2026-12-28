@@ -365,9 +365,8 @@ impl Supervisor {
             return;
         }
         self.ui_off = false;
-        let setting = fs::read_to_string(self.paths.data.join("language")).ok();
-        let language = ui::language(setting.as_deref().map(str::trim));
-        let started = ui::prepare_directory(&self.paths.ui.directory).and_then(|()| ui::spawn(&self.paths.ui, &cage::socket(&self.paths.cage), &language));
+        let started = ui::prepare_directory(&self.paths.ui.directory)
+            .and_then(|()| ui::spawn(&self.paths.ui, &cage::socket(&self.paths.cage), &self.paths.data));
         match started {
             Ok(pid) => {
                 log(format!("wallview-ui {pid} started"));

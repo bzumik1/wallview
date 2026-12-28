@@ -54,22 +54,25 @@ pub fn prepare_directory(directory: &Path) -> io::Result<()> {
     sys::check(unsafe { libc::chmod(path.as_ptr(), 0o755) }).map(drop)
 }
 
-pub fn arguments(settings: &Settings, language: &str) -> Vec<String> {
+fn arguments(settings: &Settings, data: &Path) -> Vec<String> {
+    let locale = fs::read_to_string(data.join("language")).ok();
+    let centre = fs::read_to_string(data.join("control-centre")).is_ok_and(|text| text.trim() == "on");
     vec![
         "run".into(),
         settings.fonts.display().to_string(),
         settings.socket.display().to_string(),
         settings.directory.join(HEARTBEAT).display().to_string(),
-        language.into(),
+        language(locale.as_deref().map(str::trim)),
+        if centre { "on" } else { "off" }.into(),
     ]
 }
 
-pub fn spawn(settings: &Settings, wayland_socket: &Path, language: &str) -> io::Result<libc::pid_t> {
+pub fn spawn(settings: &Settings, wayland_socket: &Path, data: &Path) -> io::Result<libc::pid_t> {
     let parent = unsafe { libc::getpid() };
     let last_capability = fs::read_to_string("/proc/sys/kernel/cap_last_cap")?.trim().parse::<libc::c_ulong>().map_err(io::Error::other)?;
     let mut command = Command::new(&settings.binary);
     command
-        .args(arguments(settings, language))
+        .args(arguments(settings, data))
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &settings.directory)
@@ -102,6 +105,7 @@ pub fn spawn(settings: &Settings, wayland_socket: &Path, language: &str) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::DirBuilderExt;
 
     #[test]
     fn only_off_disables_the_ui() {
@@ -132,13 +136,27 @@ mod tests {
     }
 
     #[test]
-    fn runs_the_service_with_its_heartbeat() {
+    fn builds_ui_arguments_from_the_private_settings_at_each_launch() {
         let settings = Settings {
             binary: "/usr/bin/wallview-ui".into(),
             fonts: "/usr/share/wallview/ui/fonts".into(),
             socket: "/run/wallview/ui.sock".into(),
             directory: "/run/wallview/ui".into(),
         };
-        assert_eq!(arguments(&settings, "cs"), ["run", "/usr/share/wallview/ui/fonts", "/run/wallview/ui.sock", "/run/wallview/ui/ui.alive", "cs"]);
+        let data = std::env::temp_dir().join(format!("wallview-kiosk-arguments-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&data).unwrap();
+        fs::write(data.join("language"), "cs_CZ.UTF-8\n").unwrap();
+        let check = |switch: &str| {
+            assert_eq!(arguments(&settings, &data), ["run", "/usr/share/wallview/ui/fonts", "/run/wallview/ui.sock", "/run/wallview/ui/ui.alive", "cs", switch]);
+        };
+        check("off");
+        let path = data.join("control-centre");
+        for (contents, expected) in [("off\n", "off"), ("on\n", "on"), (" on ", "on"), ("ON", "off"), ("on off", "off"), ("", "off")] {
+            fs::write(&path, contents).unwrap();
+            check(expected);
+        }
+        fs::write(&path, [0xff]).unwrap();
+        check("off");
+        fs::remove_dir_all(data).unwrap();
     }
 }

@@ -354,8 +354,8 @@ def check_ui(environment, supervisor, cage):
     check(f"WAYLAND_DISPLAY={os.path.join(environment.cage_runtime, 'wayland-0')}" in variables, "wallview-ui gets cage's socket")
     with open(f"/proc/{ui}/cmdline", "rb") as file:
         arguments = [argument.decode() for argument in file.read().split(b"\0") if argument]
-    expected = ["run", "/usr/share/wallview/ui/fonts", os.path.join(environment.run, "ui.sock"), os.path.join(environment.run, "ui", "ui.alive"), "cs"]
-    check(arguments[-5:] == expected, f"wallview-ui gets its fonts, socket, heartbeat and language ({arguments[-5:]})")
+    expected = ["run", "/usr/share/wallview/ui/fonts", os.path.join(environment.run, "ui.sock"), os.path.join(environment.run, "ui", "ui.alive"), "cs", "on"]
+    check(arguments[-6:] == expected, f"wallview-ui gets its fonts, socket, heartbeat, language and control centre setting ({arguments[-6:]})")
     directory = os.stat(os.path.join(environment.run, "ui"))
     check((directory.st_mode & 0o7777, directory.st_uid, directory.st_gid) == (0o755, UI_UID, UI_UID), "run/ui is 0755 wallview-ui")
     os.kill(ui, signal.SIGKILL)
@@ -458,6 +458,8 @@ def check_run(server):
     write(os.path.join(environment.data, "url"), f"http://127.0.0.1:{port}/wallview\n")
     write(os.path.join(environment.data, "timezone"), TIME_ZONE + "\n")
     write(os.path.join(environment.data, "language"), "cs\n")
+    write(os.path.join(environment.data, "control-centre"), "on\n")
+    os.chmod(environment.data, 0o700)
     os.makedirs(os.path.join(environment.userdata, "browser"), mode=0o755)
     agent = Agent(environment.agent_socket)
     supervisor = Supervisor(environment)
