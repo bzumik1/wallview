@@ -70,6 +70,7 @@ Every document under `docs/`, grouped by topic; HTML mockups and prototypes unde
 ## Radio
 
 - [Radio modes](radio-modes.md): Zigbee coordinator, Zigbee router and Thread images for the EFR32MG21, built from source.
+- [Zigbee router test plan](router-z2m-test-plan.md): proposal to prove the router mode against a production Zigbee2MQTT network before ROUTER_PROVEN flips.
 - [Zigbee radio firmware upgrade](zigbee-radio-firmware.md): the first upgrade of the radio and the procedure every later flash follows.
 - [Radio firmware builds](../radio-firmware/README.md): build manifests and licences of the radio images.
 
