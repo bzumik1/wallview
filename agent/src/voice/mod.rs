@@ -317,6 +317,8 @@ struct Shared {
     mixer: Mutex<()>,
     muted: AtomicBool,
     mutings: AtomicU64,
+    mode_changes: AtomicU64,
+    off_transitions: AtomicU64,
     mute_gate: Mutex<MuteFile>,
     mute_store: Mutex<Option<Instant>>,
     mute_unsaved: AtomicBool,
@@ -408,6 +410,8 @@ impl Voice {
                 mixer: Mutex::new(()),
                 muted: AtomicBool::new(muted),
                 mutings: AtomicU64::new(0),
+                mode_changes: AtomicU64::new(0),
+                off_transitions: AtomicU64::new(0),
                 mute_gate: Mutex::new(file),
                 mute_store: Mutex::new(None),
                 mute_unsaved: AtomicBool::new(false),
@@ -889,7 +893,15 @@ impl Voice {
     }
 
     pub fn choose_mode(&self, mode: Mode) {
-        self.shared.settings.lock().unwrap().choose(mode);
+        let mut settings = self.shared.settings.lock().unwrap();
+        if settings.mode != mode {
+            self.shared.mode_changes.fetch_add(1, Ordering::SeqCst);
+            if mode == Mode::Off {
+                self.shared.off_transitions.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        settings.choose(mode);
+        drop(settings);
         self.changed();
     }
 

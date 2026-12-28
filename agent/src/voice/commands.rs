@@ -53,7 +53,7 @@ pub struct Ui {
     speech: Option<(u64, Instant)>,
     wake: Option<(Instant, u64)>,
     connected: Option<Instant>,
-    stops: Vec<(u64, Option<u64>)>,
+    pub(super) stops: Vec<(u64, Option<u64>)>,
 }
 
 const STOPS_KEPT: usize = 8;

@@ -230,9 +230,16 @@ impl Sender {
     }
 
     pub fn send(&self, message_type: u16, data: &[u8]) -> io::Result<()> {
+        self.send_if(message_type, data, || true)
+    }
+
+    pub(crate) fn send_if(&self, message_type: u16, data: &[u8], allowed: impl FnOnce() -> bool) -> io::Result<()> {
         self.health.usable()?;
         let mut writer = self.writer.lock().map_err(protocol_error)?;
         self.health.usable()?;
+        if !allowed() {
+            return Ok(());
+        }
         let result = self.write(&mut writer, message_type, data);
         if let Err(error) = &result {
             self.health.fail(error);
@@ -291,6 +298,20 @@ mod tests {
         let (server, _) = listener.accept().unwrap();
         server.set_write_timeout(Some(write_timeout)).unwrap();
         (Connection::accept(server, None, "panel", "mac").unwrap(), client)
+    }
+
+    #[test]
+    fn permission_is_checked_with_the_writer_held_and_a_skipped_frame_keeps_it_usable() {
+        let (sender, mut client) = Sender::connected_for_test();
+        sender.send_if(1, &[1], || {
+            assert!(matches!(sender.writer.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+            false
+        }).unwrap();
+        sender.send(2, &[2]).unwrap();
+        sender.close();
+        let mut wire = Vec::new();
+        client.read_to_end(&mut wire).unwrap();
+        assert_eq!(wire, [0, 1, 2, 2]);
     }
 
     #[test]

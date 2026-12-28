@@ -61,7 +61,7 @@ const TIMER_FINISHED: i32 = 3;
 
 enum Inbound {
     Api(u16, Vec<u8>),
-    Microphone(u64, Chunk),
+    Microphone(u64, MicrophonePermission, Chunk),
     MicrophoneEnded(u64),
     PlaybackFinished(u64, bool),
     AnswerWritten,
@@ -91,11 +91,11 @@ impl Inbox {
         let _ = self.messages.send(message);
     }
 
-    fn microphone(&self, generation: u64, chunk: Chunk) -> bool {
+    fn microphone(&self, generation: u64, permission: MicrophonePermission, chunk: Chunk) -> bool {
         if !reserve(&self.queued.microphone, 1, MICROPHONE_QUEUE) {
             return true;
         }
-        let sent = self.messages.send(Inbound::Microphone(generation, chunk)).is_ok();
+        let sent = self.messages.send(Inbound::Microphone(generation, permission, chunk)).is_ok();
         if !sent {
             self.queued.microphone.fetch_sub(1, Ordering::SeqCst);
         }
@@ -352,6 +352,59 @@ struct PendingWake {
     heard: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MicrophonePermission {
+    mutings: u64,
+    mode_changes: u64,
+    off_transitions: u64,
+}
+
+impl MicrophonePermission {
+    fn current(voice: &Voice) -> Self {
+        Self {
+            mutings: voice.mutings(),
+            mode_changes: voice.shared.mode_changes.load(Ordering::SeqCst),
+            off_transitions: voice.shared.off_transitions.load(Ordering::SeqCst),
+        }
+    }
+
+    fn update(&mut self, voice: &Voice) -> Option<Finish> {
+        let previous = std::mem::replace(self, Self::current(voice));
+        if voice.muted() || previous.mutings != self.mutings {
+            Some(Finish::Muted)
+        } else if previous.off_transitions != self.off_transitions {
+            Some(Finish::Off)
+        } else {
+            None
+        }
+    }
+
+    fn valid(self, voice: &Voice, control: &Arc<Control>) -> bool {
+        let current = voice.shared.session.lock().unwrap().as_ref().is_some_and(|active| Arc::ptr_eq(active, control));
+        current && voice.mode() != Mode::Off && !control.stopping() && !voice.muted() && self == Self::current(voice)
+    }
+
+    fn send(self, sender: &Sender, voice: &Voice, control: &Arc<Control>, speech: Option<SpeechRun>, stream: Vec<u8>) -> io::Result<()> {
+        let audio = VoiceAssistantAudio { data: stream, end: false, ..Default::default() };
+        sender.send_if(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec(), || {
+            self.valid(voice, control) && speech.is_none_or(|run| !run.stop_pending(voice))
+        })
+    }
+}
+
+struct SpeechRun {
+    id: u64,
+    follows: Option<u64>,
+}
+
+impl SpeechRun {
+    fn stop_pending(&self, voice: &Voice) -> bool {
+        voice.shared.ui.lock().unwrap().stops.iter().any(|&(run, confirmed)| {
+            accepts_stop(run, self.id, confirmed != Some(self.id), self.follows)
+        })
+    }
+}
+
 struct Worker {
     sender: Sender,
     device: Device,
@@ -402,7 +455,7 @@ struct Worker {
     last_ended: Option<u64>,
     pending_press: Option<Instant>,
     levels_run: Option<u64>,
-    mutings: u64,
+    permission: MicrophonePermission,
     block_sent: bool,
     ended_by: Option<Finish>,
     gate: Gate,
@@ -420,7 +473,7 @@ impl Worker {
         let now = Instant::now();
         let listen_requests = device.voice.open_session();
         let previews_seen = device.voice.preview_requests();
-        let mutings = device.voice.mutings();
+        let permission = MicrophonePermission::current(&device.voice);
         device.voice.take_stops();
         Worker {
             sender,
@@ -472,7 +525,7 @@ impl Worker {
             last_ended: None,
             pending_press: None,
             levels_run: None,
-            mutings,
+            permission,
             block_sent: false,
             ended_by: None,
             gate: Gate::default(),
@@ -500,11 +553,20 @@ impl Worker {
                 }
                 Err(RecvTimeoutError::Timeout) => None,
             };
+            if self.control.stopping() {
+                break;
+            }
             let now = Instant::now();
             if self.playback.is_some() {
                 self.levels_held_until = now + LEVEL_HOLD_OFF;
             }
-            let muted = muted_this_turn(self.device.voice.muted(), &mut self.mutings, self.device.voice.mutings());
+            let previous = self.permission;
+            let revoked = self.permission.update(&self.device.voice);
+            let muted = revoked == Some(Finish::Muted);
+            let message = match message {
+                Some(Inbound::Microphone(..)) if revoked.is_some() || previous != self.permission => None,
+                other => other,
+            };
             let mut actions = Vec::new();
             for (run, confirmed) in self.device.voice.take_stops() {
                 actions.extend(self.stop_from_panel(now, run, confirmed));
@@ -517,7 +579,7 @@ impl Worker {
                 }
                 None => {}
             }
-            let chosen = if muted { Mode::Off } else { self.device.voice.mode() };
+            let chosen = if revoked.is_some() { Mode::Off } else { self.device.voice.mode() };
             self.chosen = chosen;
             self.report_facts(&actions);
             let mode = self.pipeline_mode(now);
@@ -964,8 +1026,8 @@ impl Worker {
                 }
                 Ok(Vec::new())
             }
-            Inbound::Microphone(generation, Chunk { wake, mut stream, captured }) => {
-                if generation != self.capture_generation || self.capture.is_none() || self.device.voice.muted() {
+            Inbound::Microphone(generation, permission, Chunk { wake, mut stream, captured }) => {
+                if generation != self.capture_generation || self.capture.is_none() || permission != self.permission || !permission.valid(&self.device.voice, &self.control) {
                     return Ok(Vec::new());
                 }
                 self.capture_ready = true;
@@ -1013,8 +1075,11 @@ impl Worker {
                     if treatment.reported && self.device.voice.levels_wanted() && Microphone::of(self.pipeline.speech_starting(), self.pipeline.streaming_stage()) == Some(Microphone::Speech) {
                         self.device.voice.report_in_level(levels::level_of(&stream));
                     }
-                    let audio = VoiceAssistantAudio { data: stream, end: false, ..Default::default() };
-                    self.sender.send(message_type::VOICE_ASSISTANT_AUDIO, &audio.encode_to_vec())?;
+                    let run = self.run.as_ref().filter(|_| speech).map(|run| SpeechRun {
+                        id: run.id(),
+                        follows: if self.pipeline.follow_up_run() { self.last_ended } else { None },
+                    });
+                    permission.send(&self.sender, &self.device.voice, &self.control, run, stream)?;
                 }
                 Ok(actions)
             }
@@ -1731,7 +1796,7 @@ impl Worker {
         let chunks = self.inbox.clone();
         let ends = self.inbox.clone();
         let gate = self.device.voice.clone();
-        let deliver = move |chunk: Chunk| gate.muted() || chunks.microphone(generation, chunk);
+        let deliver = move |chunk: Chunk| gate.muted() || chunks.microphone(generation, MicrophonePermission::current(&gate), chunk);
         let ended = move |_: &AtomicBool| ends.post(Inbound::MicrophoneEnded(generation));
         let (sound, speaker, metered) = (self.device.sound.clone(), self.device.media.speaker().clone(), self.device.voice.clone());
         let meter: Meter = Box::new(move |mean_square| {
@@ -1848,10 +1913,6 @@ fn stop_plan(announcing: bool, run_active: bool) -> StopPlan {
 
 fn ended_by_off(muted: bool, mode: Mode, has_run: bool, wants_microphone: bool) -> Option<Finish> {
     (mode == Mode::Off && has_run && wants_microphone).then_some(if muted { Finish::Muted } else { Finish::Off })
-}
-
-fn muted_this_turn(muted: bool, seen: &mut u64, mutings: u64) -> bool {
-    muted || std::mem::replace(seen, mutings) != mutings
 }
 
 fn microphone_wanted(muted: bool, mode: Mode, listener: bool, run_wants_it: bool, sound: bool) -> bool {
@@ -2177,9 +2238,8 @@ mod tests {
         assert_eq!(first_kept, Some(now + Duration::from_millis(32 * 18)));
     }
 
-    fn turn(pipeline: &mut Pipeline, now: Instant, voice: &Voice, seen: &mut u64, mode: Mode) -> (Vec<Action>, bool) {
-        let muted = muted_this_turn(voice.muted(), seen, voice.mutings());
-        let mode = if muted { Mode::Off } else { mode };
+    fn turn(pipeline: &mut Pipeline, now: Instant, voice: &Voice, seen: &mut MicrophonePermission, mode: Mode) -> (Vec<Action>, bool) {
+        let mode = if seen.update(voice).is_some() { Mode::Off } else { mode };
         let actions = pipeline.tick(now, mode);
         (actions, microphone_wanted(voice.muted(), mode, true, pipeline.wants_microphone(), false))
     }
@@ -2189,7 +2249,7 @@ mod tests {
         let now = Instant::now();
         for mode in [Mode::Button, Mode::WakeWord, Mode::PanelWakeWord] {
             let voice = Voice::unmuted();
-            let mut seen = voice.mutings();
+            let mut seen = MicrophonePermission::current(&voice);
             let mut pipeline = listening(mode, now);
             assert!(turn(&mut pipeline, now, &voice, &mut seen, mode).1);
             voice.choose_mute(true);
@@ -2239,10 +2299,108 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_while_the_writer_is_busy_blocks_only_the_applicable_speech() {
+        use crate::voice::commands::{Command, Input};
+
+        for (stop, confirmed, blocked) in [(7, true, true), (6, false, true), (6, true, false), (5, false, false)] {
+            let voice = Voice::unmuted();
+            voice.choose_mode(Mode::Button);
+            let control = Arc::new(Control::default());
+            voice.replace_session(control.clone());
+            let (sender, mut client) = Sender::connected_for_test();
+            let permission = MicrophonePermission::current(&voice);
+            let (entered, waiting) = mpsc::channel();
+            let (release, stalled) = mpsc::channel();
+            let (admitted, ready) = mpsc::channel();
+            thread::scope(|scope| {
+                let writer = sender.clone();
+                scope.spawn(move || writer.send_if(1, &[], || {
+                    entered.send(()).unwrap();
+                    stalled.recv().unwrap();
+                    false
+                }).unwrap());
+                waiting.recv().unwrap();
+                scope.spawn(|| {
+                    assert!(permission.valid(&voice, &control));
+                    admitted.send(()).unwrap();
+                    permission.send(&sender, &voice, &control, Some(SpeechRun { id: 7, follows: Some(6) }), vec![7; 4]).unwrap();
+                });
+                ready.recv().unwrap();
+                if confirmed {
+                    voice.command(Input::Command(1, Command::Shown { run: Some(7), microphone: Microphone::Speech, badge: None }));
+                }
+                voice.command(Input::Command(1, Command::Stop(stop)));
+                release.send(()).unwrap();
+            });
+            sender.close();
+            let mut wire = Vec::new();
+            std::io::Read::read_to_end(&mut client, &mut wire).unwrap();
+            assert_eq!(wire.is_empty(), blocked, "stop {stop}, confirmed {confirmed}");
+            assert_eq!(voice.take_stops(), vec![(stop, confirmed.then_some(7))]);
+        }
+    }
+
+    #[test]
+    fn only_a_current_microphone_block_reaches_the_connection() {
+        let voice = Voice::unmuted();
+        voice.choose_mode(Mode::Button);
+        let control = Arc::new(Control::default());
+        voice.replace_session(control.clone());
+        let (sender, mut client) = Sender::connected_for_test();
+        let send = |permission: MicrophonePermission, marker| permission.send(&sender, &voice, &control, None, vec![marker; 4]).unwrap();
+
+        let (inbox, messages) = Inbox::new();
+        let chunk = Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![2; 4], captured: Instant::now() };
+        let before_mute = MicrophonePermission::current(&voice);
+        assert!(inbox.microphone(1, before_mute, chunk));
+        voice.choose_mute(true);
+        send(before_mute, 1);
+        voice.choose_mute(false);
+        let Inbound::Microphone(_, queued, chunk) = messages.try_recv().unwrap() else { panic!() };
+        queued.send(&sender, &voice, &control, None, chunk.stream).unwrap();
+
+        let before_off = MicrophonePermission::current(&voice);
+        voice.choose_mode(Mode::Off);
+        send(before_off, 3);
+        voice.choose_mode(Mode::Button);
+        send(before_off, 4);
+
+        let before_change = MicrophonePermission::current(&voice);
+        voice.choose_mode(Mode::WakeWord);
+        send(before_change, 8);
+        let live = MicrophonePermission::current(&voice);
+        send(live, 5);
+        control.stop();
+        send(live, 6);
+        let replaced = Arc::new(Control::default());
+        voice.replace_session(replaced.clone());
+        voice.replace_session(Arc::new(Control::default()));
+        live.send(&sender, &voice, &replaced, None, vec![7; 4]).unwrap();
+        sender.close();
+        let mut wire = Vec::new();
+        std::io::Read::read_to_end(&mut client, &mut wire).unwrap();
+        let audio = VoiceAssistantAudio { data: vec![5; 4], ..Default::default() }.encode_to_vec();
+        let mut expected = vec![0, audio.len() as u8, message_type::VOICE_ASSISTANT_AUDIO as u8];
+        expected.extend(audio);
+        assert_eq!(wire, expected);
+    }
+
+    #[test]
+    fn switching_off_and_back_between_turns_revokes_permission_once() {
+        let voice = Voice::unmuted();
+        voice.choose_mode(Mode::Button);
+        let mut seen = MicrophonePermission::current(&voice);
+        voice.choose_mode(Mode::Off);
+        voice.choose_mode(Mode::Button);
+        assert_eq!(seen.update(&voice), Some(Finish::Off));
+        assert_eq!(seen.update(&voice), None);
+    }
+
+    #[test]
     fn a_quick_mute_and_unmute_between_two_turns_still_stops_the_run() {
         let now = Instant::now();
         let voice = Voice::unmuted();
-        let mut seen = voice.mutings();
+        let mut seen = MicrophonePermission::current(&voice);
         let mut pipeline = listening(Mode::Button, now);
         voice.choose_mute(true);
         voice.choose_mute(false);
@@ -2256,7 +2414,7 @@ mod tests {
     fn a_mute_ends_a_follow_up_and_no_new_one_starts() {
         let now = Instant::now();
         let voice = Voice::unmuted();
-        let mut seen = voice.mutings();
+        let mut seen = MicrophonePermission::current(&voice);
         let mut pipeline = listening(Mode::Button, now);
         pipeline.event(now, Event::SpeechEnd);
         pipeline.event(now, Event::IntentEnd { conversation_id: "c1".into(), continue_conversation: true });
@@ -2271,9 +2429,9 @@ mod tests {
     fn listen_while_muted_starts_no_run() {
         let now = Instant::now();
         let voice = Voice::unmuted();
-        let mut seen = voice.mutings();
+        let mut seen = MicrophonePermission::current(&voice);
         voice.choose_mute(true);
-        let mode = if muted_this_turn(voice.muted(), &mut seen, voice.mutings()) { Mode::Off } else { Mode::Button };
+        let mode = if seen.update(&voice).is_some() { Mode::Off } else { Mode::Button };
         let mut pipeline = Pipeline::new(now);
         assert!(pipeline.listen(now, mode).is_empty());
         assert!(!pipeline.wants_microphone());
@@ -2520,8 +2678,9 @@ mod tests {
             assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk), "message {index} was refused");
         }
         assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &chunk));
+        let permission = MicrophonePermission::current(&Voice::unmuted());
         for _ in 0..MICROPHONE_QUEUE * 2 {
-            assert!(inbox.microphone(1, Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![0; 4], captured: Instant::now() }));
+            assert!(inbox.microphone(1, permission, Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![0; 4], captured: Instant::now() }));
         }
         inbox.post(Inbound::PlaybackFinished(1, true));
         let received: Vec<Inbound> = messages.try_iter().collect();
@@ -2532,10 +2691,10 @@ mod tests {
             inbox.taken(message);
         }
         assert!(inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
-        assert!(inbox.microphone(1, Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![0; 4], captured: Instant::now() }));
+        assert!(inbox.microphone(1, permission, Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![0; 4], captured: Instant::now() }));
         drop(messages);
         assert!(!inbox.api(message_type::VOICE_ASSISTANT_AUDIO, &[0]));
-        assert!(!inbox.microphone(1, Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![0; 4], captured: Instant::now() }));
+        assert!(!inbox.microphone(1, permission, Chunk { wake: WakeChunk(vec![0; 4]), stream: vec![0; 4], captured: Instant::now() }));
     }
 
     #[test]
