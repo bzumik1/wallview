@@ -1,9 +1,7 @@
-use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::analog::Sweeper;
@@ -11,6 +9,7 @@ use crate::centre::Centre;
 use crate::clock::ClockStyle;
 use crate::facts::{Facts, Tracker};
 use crate::fade::{Hide, Show};
+use crate::heartbeat::Heartbeat;
 use crate::indicator::{Contents, Indicator};
 use crate::motion::Source;
 use crate::plan::{self, Surface};
@@ -28,8 +27,6 @@ const MAX_LINE: usize = 64 * 1024;
 const RECONNECT_FIRST: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_secs(1);
-const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
-const HEARTBEAT_MIN: Duration = Duration::from_secs(1);
 const AGENT_SILENCE: Duration = Duration::from_secs(60);
 const MINUTE_LATE: Duration = Duration::from_millis(20);
 const AGENT_STALL: Duration = Duration::from_secs(5);
@@ -241,54 +238,6 @@ fn split_lines(buffer: Vec<u8>) -> (Vec<String>, Vec<u8>) {
         .map(|line| String::from_utf8_lossy(line).into_owned())
         .collect();
     (lines, buffer[last + 1..].to_vec())
-}
-
-struct Heartbeat {
-    path: PathBuf,
-    written: Option<(Instant, String)>,
-}
-
-impl Heartbeat {
-    fn write(&mut self, now: Instant, text: String) {
-        if let Some((at, last)) = &self.written {
-            let age = now.saturating_duration_since(*at);
-            if age < HEARTBEAT_MIN || (age < HEARTBEAT_EVERY && *last == text) {
-                return;
-            }
-        }
-        if let Err(error) = write_atomic(&self.path, &format!("{} {text}\n", boot_seconds())) {
-            log(format!("{}: {error}", self.path.display()));
-        }
-        self.written = Some((now, text));
-    }
-
-    fn due(&self, now: Instant) -> Duration {
-        self.written.as_ref().map_or(Duration::ZERO, |(at, _)| HEARTBEAT_EVERY.saturating_sub(now.saturating_duration_since(*at)))
-    }
-}
-
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let temporary = path.with_extension("tmp");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o644)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&temporary)?;
-    file.write_all(text.as_bytes())?;
-    fs::rename(&temporary, path)
-}
-
-fn boot_seconds() -> i64 {
-    let mut now: libc::timespec = unsafe { std::mem::zeroed() };
-    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) };
-    now.tv_sec as i64
-}
-
-pub fn heartbeat_text(pid: u32, screen: Screen, wayland: bool, pending: Option<Duration>) -> String {
-    let pending = pending.map_or_else(|| "-".to_string(), |age| age.as_millis().to_string());
-    format!("{pid} {} software {} {pending}", screen.name(), u8::from(wayland))
 }
 
 #[derive(Clone, PartialEq)]
@@ -520,7 +469,7 @@ pub fn run(options: Options) -> Result<(), String> {
     let mut clock_checked = false;
     let start = Instant::now();
     let mut agent = Agent::new(options.socket.clone(), start);
-    let mut heartbeat = Heartbeat { path: options.heartbeat.clone(), written: None };
+    let mut heartbeat = Heartbeat::new(options.heartbeat);
     let mut tracker = Tracker::default();
     let mut touches = Touches::default();
     let mut tap = Tap::default();
@@ -593,6 +542,9 @@ pub fn run(options: Options) -> Result<(), String> {
             Surface::Black => Some(Drawn::Black),
             Surface::Nothing => None,
         };
+        if wanted.is_some() {
+            heartbeat.cover(screen, committed_at)?;
+        }
         let language = current.language(options.language);
         let strings = language.strings();
         if plan.control_centre {
@@ -905,9 +857,10 @@ pub fn run(options: Options) -> Result<(), String> {
             }
         }
         agent.flush(now);
-        heartbeat.write(now, heartbeat_text(std::process::id(), screen, true, committed_at.map(|at| now.saturating_duration_since(at))));
+        let beat_at = Instant::now();
+        heartbeat.update(beat_at, screen, committed_at, presenter.full_input() || centre.frame().full)?;
         let tick = if screen.asleep() { crate::until_next_minute() + MINUTE_LATE } else { TICK };
-        let mut timeout = tick.min(heartbeat.due(now)).max(Duration::from_millis(10));
+        let mut timeout = tick.min(heartbeat.due(beat_at)).max(Duration::from_millis(10));
         if let Some(grace) = tracker.next_change(now) {
             timeout = timeout.min(grace + Duration::from_millis(50));
         }
@@ -1018,7 +971,11 @@ pub fn run(options: Options) -> Result<(), String> {
             if let Some(serial) = presenter.sheet_expire(wayland::now_ns()) {
                 centre.timed_out(serial);
             }
-            presenter.sheet_present(centre.frame())?;
+            let frame = centre.frame();
+            heartbeat.transition(screen, committed_at, frame.full, || {
+                presenter.sheet_present(frame)?;
+                Ok(presenter.full_input())
+            })?;
         }
         if let Some(serial) = newest_callback {
             confirmations.extend(indicator.presented(serial));
@@ -1066,6 +1023,7 @@ pub fn run(options: Options) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::screen::{service_screen, Situation, Sleep};
+    use std::fs;
 
     #[test]
     fn splits_complete_lines_and_keeps_the_rest() {
@@ -1123,12 +1081,6 @@ mod tests {
         let start = Instant::now();
         assert!(!agent_silent(start, start + AGENT_SILENCE - Duration::from_secs(1)));
         assert!(agent_silent(start, start + AGENT_SILENCE));
-    }
-
-    #[test]
-    fn heartbeat_names_screen_presenter_and_pending_frame() {
-        assert_eq!(heartbeat_text(42, Screen::Boot, true, None), "42 boot software 1 -");
-        assert_eq!(heartbeat_text(42, Screen::Dashboard, true, Some(Duration::from_millis(250))), "42 dashboard software 1 250");
     }
 
     fn received(server: &mut UnixStream) -> Vec<String> {

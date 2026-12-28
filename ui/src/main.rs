@@ -9,6 +9,8 @@ mod facts;
 mod fade;
 #[cfg(any(target_os = "linux", test))]
 mod gesture;
+#[cfg(target_os = "linux")]
+mod heartbeat;
 #[cfg(any(target_os = "linux", test))]
 mod indicator;
 mod motion;

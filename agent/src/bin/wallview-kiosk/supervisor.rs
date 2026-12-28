@@ -264,9 +264,19 @@ struct Supervisor {
 
 impl Supervisor {
     fn serve(&mut self) -> i32 {
+        let mut next_ui_check = Instant::now();
         while !STOP.load(Ordering::SeqCst) && !self.fallback {
             self.reap();
             let now = Instant::now();
+            if now >= next_ui_check {
+                next_ui_check = now + Duration::from_secs(1);
+                if let Some(pid) = self.ui {
+                    if ui::blocking_dashboard(&self.paths.ui.directory, pid, boot_seconds()) {
+                        log(format!("wallview-ui {pid} stopped responding with full input, killing"));
+                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                    }
+                }
+            }
             let events = self.agent.connect(now);
             self.agent_events(events);
             if self.cage.is_none() && now >= self.cage_next && !self.fallback {
@@ -290,7 +300,7 @@ impl Supervisor {
             self.hold_heartbeat(now);
             self.report_failing();
             let timeout = if !self.cage_ready || self.frozen.as_ref().is_some_and(|frozen| !frozen.confirmed) { 100 } else { 1000 };
-            self.sleep(Duration::from_millis(timeout));
+            self.sleep(Duration::from_millis(timeout).min(next_ui_check.saturating_duration_since(Instant::now())));
         }
         self.stop();
         if self.fallback {

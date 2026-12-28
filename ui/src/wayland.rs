@@ -464,6 +464,10 @@ impl Presenter {
         self.window.as_ref().is_some_and(|window| !window.strip)
     }
 
+    pub fn full_input(&self) -> bool {
+        self.mapped() || self.drawer.as_ref().and_then(|drawer| drawer.committed).is_some_and(|(frame, _)| frame.full)
+    }
+
     pub fn serial(&self) -> u64 {
         self.serial
     }

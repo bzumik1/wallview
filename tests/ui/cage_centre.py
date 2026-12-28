@@ -286,6 +286,7 @@ def start(scene, wait_for="dashboard"):
     check(scene.start_ui(), "wallview-ui connects to the agent socket")
     scene.send(None)
     check(wait(screen_is(scene.alive, "boot"), 10), "the UI shows boot")
+    check(wait(lambda: "boot" in scene.screens(), 5), "the agent receives the boot screen before sending the dashboard")
     scene.send("dashboard")
     check(wait(screen_is(scene.alive, wait_for), 5), f"a loaded dashboard shows {wait_for}")
     check(scene.start_browser(), "the browser stand-in maps")
@@ -374,6 +375,11 @@ def report(scene):
                 pass
 
 
+def input_is(scene, region):
+    fields = heartbeat(scene.alive)
+    return len(fields) == 7 and fields[1] == str(scene.ui.pid) and fields[6] == region
+
+
 def the_strip(scene):
     root = scene.root()
     check(root is not None and root["size"] == (480, 12) and root["input"] == (0, 0, 480, 12), f"the strip is mapped 480x12 with its input region ({root})")
@@ -397,10 +403,16 @@ def gestures(scene, shot):
     check(wait(lambda: scene.count("the control centre is on") == 1, 5), "the UI logs that the control centre is on")
     check(scene.strip_back(), "the dashboard has the strip")
     the_strip(scene)
+    check(input_is(scene, "strip"), "the idle strip reports strip input")
     check(quiet_frames(scene.browser, 1) > 10, "the browser keeps its frame callbacks with the strip")
     touched = touches(scene.browser)
     no_harm(scene, "with the strip")
 
+    scene.down(0, 240, 3)
+    check(wait(lambda: input_is(scene, "full"), 0.5, 0.01), "touch-down reports full input before any pull")
+    check(scene.covering(), "touch-down alone arms full input")
+    scene.up()
+    check(scene.strip_back() and wait(lambda: input_is(scene, "strip"), 0.5, 0.01), "a lift immediately restores the strip heartbeat")
     scene.drag(240, 3, 60, 3, 0.02)
     time.sleep(0.15)
     scene.up()
@@ -411,11 +423,13 @@ def gestures(scene, shot):
     scene.cancel()
     check(wait(lambda: scene.count("touch ended: cancel") > cancelled, 2), "the UI sees the touch cancel")
     check(scene.strip_back(), "a cancelled pull returns to the strip")
+    check(input_is(scene, "strip"), "a cancelled pull restores the strip heartbeat")
     scene.up()
     browser_untouched(scene, "short and cancelled pulls", touched)
     scene.down(0, 100, 4)
     time.sleep(2.6)
     check(scene.strip_back(), "a touch in the strip that does not pull for 2.6 s leaves the strip alone")
+    check(input_is(scene, "strip"), "the armed timeout returns to strip input")
     scene.up()
     browser_untouched(scene, "a resting touch in the strip", touched)
     scene.tap(300, 3)
@@ -423,6 +437,7 @@ def gestures(scene, shot):
 
     check(scene.open(), "a pull opens the sheet")
     opened = time.monotonic_ns()
+    check(input_is(scene, "full"), "the open sheet reports full input")
     layers = scene.layers()
     check(len(layers) == 2 and layers[1]["buffer"] and layers[1]["size"][0] == 480, f"the sheet is painted and 480 px wide ({layers})")
     time.sleep(0.4)
@@ -600,9 +615,11 @@ def native_screens(scene):
     check(wait(lambda: scene.count("control-centre: opened") > opened, 3) and scene.covering(2), "the sheet opens on top of the offline screen")
     check(scene.close_by_tap(), "Close closes the sheet over the offline screen")
     check(scene.covering(1), "the offline screen is showing")
+    check(input_is(scene, "full"), "closing over Offline keeps full input")
     scene.send("dashboard")
     check(wait(screen_is(scene.alive, "dashboard"), 8), "the dashboard returns after the offline screen")
     check(scene.strip_back(8), "the strip is back after the offline screen")
+    check(input_is(scene, "strip"), "returning to the dashboard releases full input")
     check(scene.open(), "the sheet is open before the offline screen")
     closed = scene.count("control-centre: closed,")
     scene.send("dashboard", wifi_connected=False)
