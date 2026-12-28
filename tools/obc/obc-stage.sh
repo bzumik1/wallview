@@ -116,7 +116,11 @@ disk_sha() {
 }
 
 is_zero() {
-	[ -z "$(od -An -v -tx1 "$1" | tr -d ' 0\n')" ]
+	dd if=/dev/zero of="$TMP/zero" bs=512 count=1 2>/dev/null || die "cannot create zero sector"
+	[ "$(wc -c < "$TMP/zero")" -eq 512 ] && [ "$(wc -c < "$1")" -eq 512 ] || die "wrong zero comparison length"
+	cmp -s "$1" "$TMP/zero" && return 0
+	[ "$?" = 1 ] || die "zero comparison failed"
+	return 1
 }
 
 word_sector() {
@@ -342,7 +346,7 @@ reg() {
 }
 
 cmd_state() {
-	local h c2 buck
+	local h c2 buck marker
 	drop_caches
 	if [ $# -eq 2 ]; then
 		check_idb "$1" "$2"
@@ -357,7 +361,8 @@ cmd_state() {
 	[ "$REGS" != yes ] || buck=$(sed -n 's/^c6: //p' "$RK809_REGISTERS" 2>/dev/null || echo n/a)
 	say "header (sector $HEADER): $h"
 	say "copy 2 header (sector $COPY2): $c2"
-	say "marker (sector $MARKER_SECTOR): $(marker_of)"
+	marker=$(marker_of) || die "cannot determine marker"
+	say "marker (sector $MARKER_SECTOR): $marker"
 	say "OS_REG7: $(reg $OS_REG7)"
 	say "CRU_GLB_RST_CON: $(reg $CRU_GLB_RST_CON)"
 	say "CRU_GLB_RST_ST: $(reg $CRU_GLB_RST_ST)"
@@ -375,7 +380,7 @@ disk_is() {
 }
 
 cmd_verify() {
-	local h body tail rest
+	local h body tail rest marker
 	check_backup "$1" "$2"
 	check_idb "$3" "$4"
 	check_itb "$5" "$6"
@@ -401,7 +406,8 @@ cmd_verify() {
 	say "sectors 0-$((HEADER - 1)) and $((HEADER + IDB_SECTORS))-$((COPY2 - 1)): $tail"
 	say "sectors $COPY2-$((BACKUP_SECTORS - 1)): $rest"
 	if disk_is "$SMATEK_START" "$ITB_SECTORS" "$TMP/itb"; then say "smatek: u-boot.itb"; else say "smatek: NOT u-boot.itb"; fi
-	say "marker (sector $MARKER_SECTOR): $(marker_of)"
+	marker=$(marker_of) || die "cannot determine marker"
+	say "marker (sector $MARKER_SECTOR): $marker"
 }
 
 cmd_s1() {
