@@ -40,7 +40,7 @@ from homeassistant.core import (
     State,
     callback,
 )
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
@@ -50,6 +50,7 @@ from .const import (
     ACTION_VOICE_FILLERS_COMMIT,
     ACTION_VOICE_FILLERS_PUT,
     ACTION_VOICE_FILLERS_USE,
+    CONF_GENERATE_FILLERS,
     DOMAIN,
     ESPHOME_DOMAIN,
     EVENT_VOICE_FILLERS_WANTED,
@@ -71,6 +72,7 @@ ACTION_TIMEOUT: Final = 30
 SET_LIFETIME_SECONDS: Final = 3600
 GENERATION_RETRY_SECONDS: Final = (120, 600, 3600, 21600, 21600)
 MAX_GENERATION_ATTEMPTS: Final = 6
+REGENERATION_INTERVAL: Final = 300
 CALL_RETRY_SECONDS: Final = (2, 10, 30, 60, 300)
 
 SATELLITE_DOMAIN: Final = "assist_satellite"
@@ -242,6 +244,13 @@ def _key(
     return hashlib.sha256(content.encode()).hexdigest()[:16]
 
 
+def filler_consent(entry: ConfigEntry) -> bool | None:
+    """Return explicit consent, or None for an entry with playback only."""
+    initial = entry.data.get(CONF_GENERATE_FILLERS)
+    choice = entry.options.get(CONF_GENERATE_FILLERS, initial)
+    return None if choice is None else choice is True
+
+
 class VoiceFillers:
     """Keep every panel's filler words in the voice of its Assist pipeline."""
 
@@ -257,6 +266,7 @@ class VoiceFillers:
         self._unstable: set[str] = set()
         self._generation_lock = asyncio.Lock()
         self._last_synthesis = 0.0
+        self._regenerate_after = 0.0
         self._watching_pipelines = False
         self._warned = False
 
@@ -282,6 +292,15 @@ class VoiceFillers:
             ) == action_name(self.hass, entry, ACTION_VOICE_FILLERS_USE):
                 self._async_request(panel, reconnected=True)
 
+        consent = filler_consent(entry)
+
+        async def updated(hass: HomeAssistant, updated_entry: ConfigEntry) -> None:
+            nonlocal consent
+            if (choice := filler_consent(updated_entry)) is not consent:
+                consent = choice
+                self._async_request(panel, reconnected=True)
+
+        entry.async_on_unload(entry.add_update_listener(updated))
         unsubscribe = self.hass.bus.async_listen(EVENT_SERVICE_REGISTERED, registered)
         self._async_request(panel)
 
@@ -298,11 +317,22 @@ class VoiceFillers:
     def async_regenerate(self, entry: ConfigEntry | None) -> None:
         """Synthesize and push the sets of one panel, or of all, again."""
         targets = [
-            (panel, self._async_current(panel)[1])
+            (panel, voice)
             for entry_id, panel in self._panels.items()
-            if entry is None or entry.entry_id == entry_id
+            if (entry is None or entry.entry_id == entry_id)
+            and (voice := self._async_current(panel)[1]) is not None
         ]
-        keys = {voice.key for _, voice in targets if voice is not None}
+        if not targets:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="no_eligible_voice"
+            )
+        now = time.monotonic()
+        if now < self._regenerate_after:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="regeneration_rate_limit"
+            )
+        self._regenerate_after = now + REGENERATION_INTERVAL
+        keys = {voice.key for _, voice in targets}
         interrupted = [
             panel
             for panel in self._panels.values()
@@ -313,8 +343,6 @@ class VoiceFillers:
         for panel in interrupted:
             self._async_cancel_supply(panel)
         for panel, voice in targets:
-            if voice is None:
-                continue
             self._sets.pop(voice.key, None)
             self._attempts.pop(voice.key, None)
             self._unusable.discard(voice.key)
@@ -455,19 +483,18 @@ class VoiceFillers:
 
     @callback
     def _async_pipeline(self, name: str | None) -> Pipeline | None:
-        """Return the pipeline a pipeline select chooses, as the satellite does."""
+        """Resolve only an explicit preferred choice or one unique pipeline name."""
+        if not name or name in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return None
         try:
-            pipeline_id = None
-            if name is not None and name != PREFERRED_PIPELINE:
-                pipeline_id = next(
-                    (
-                        pipeline.id
-                        for pipeline in async_get_pipelines(self.hass)
-                        if pipeline.name == name
-                    ),
-                    None,
-                )
-            return async_get_pipeline(self.hass, pipeline_id)
+            if name == PREFERRED_PIPELINE:
+                return async_get_pipeline(self.hass)
+            matches = [
+                pipeline
+                for pipeline in async_get_pipelines(self.hass)
+                if pipeline.name == name
+            ]
+            return matches[0] if len(matches) == 1 else None
         except (AttributeError, KeyError, HomeAssistantError) as error:
             self._async_warn(error)
             return None
@@ -533,10 +560,13 @@ class VoiceFillers:
 
     @callback
     def _async_current(self, panel: Panel) -> tuple[Use, Voice | None]:
-        """Return what the panel should be told, and the voice of its first key."""
+        """Select playback keys and return a synthesis voice only with consent."""
         states = self._async_select_states(panel)
-        voice = self._async_voice(self._async_pipeline(states.get("pipeline")))
-        second = self._async_voice(self._async_pipeline(states.get("pipeline_2")))
+        voice = second = None
+        consent = filler_consent(panel.entry)
+        if consent is not False:
+            voice = self._async_voice(self._async_pipeline(states.get("pipeline")))
+            second = self._async_voice(self._async_pipeline(states.get("pipeline_2")))
 
         def wake_word(suffix: str) -> str:
             state = states.get(suffix, "")
@@ -550,7 +580,7 @@ class VoiceFillers:
             wake_word=wake_word("wake_word"),
             wake_word_2=wake_word("wake_word_2"),
         )
-        return use, voice
+        return use, voice if consent is True else None
 
     async def _async_call(
         self,
@@ -820,24 +850,24 @@ class VoiceFillers:
                         attempts.retry_at = time.monotonic() + delay
                     else:
                         attempts.count += 1
-                        if filler_set is None:
-                            return None
-                        if voice.key != self._async_key(
-                            voice.engine,
-                            voice.language,
-                            voice.options,
-                            voice.filler_language,
+                        if filler_set is None or self._async_voice_changed(
+                            panel, voice
                         ):
-                            panel.generation = {
-                                "dropped": "the voice changed during synthesis"
-                            }
-                            self.hass.loop.call_soon(self._async_request_all)
                             return None
                         self._sets[voice.key] = filler_set
                         self._uncached.discard(voice.key)
                         return filler_set
             await asyncio.sleep(delay)
         return None
+
+    @callback
+    def _async_voice_changed(self, panel: Panel, voice: Voice) -> bool:
+        """Stop stale work when the current selection no longer names this voice."""
+        if self._async_current(panel)[1] == voice:
+            return False
+        panel.generation = {"dropped": "the voice changed during synthesis"}
+        self.hass.loop.call_soon(self._async_request_all)
+        return True
 
     async def _async_generate(self, panel: Panel, voice: Voice) -> FillerSet | None:
         """Synthesize every text of a voice, one at a time while nobody talks."""
@@ -848,6 +878,8 @@ class VoiceFillers:
                 max(0.0, self._last_synthesis + CALL_GAP_SECONDS - time.monotonic())
             )
             await self._async_wait_quiet()
+            if self._async_voice_changed(panel, voice):
+                return None
             try:
                 async with asyncio.timeout(SYNTHESIS_TIMEOUT):
                     data = await self._async_synthesize(voice, text)

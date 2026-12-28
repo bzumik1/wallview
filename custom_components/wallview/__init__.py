@@ -11,6 +11,7 @@ from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
 )
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -58,7 +59,8 @@ def _async_setup_fillers(hass: HomeAssistant) -> None:
                 )
         fillers.async_regenerate(entry)
 
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_REGENERATE_VOICE_FILLERS,
         regenerate,

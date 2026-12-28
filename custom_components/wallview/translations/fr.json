@@ -3,7 +3,13 @@
     "flow_title": "Connexion du kiosque de {name}",
     "step": {
       "confirm": {
-        "description": "Connecter automatiquement le kiosque de {name} à Home Assistant ? Un utilisateur Home Assistant « WallView » (sans droits d'administrateur, réseau local uniquement) est créé et le panneau affiche ses tableaux de bord sans saisie de mot de passe. Le panneau lui-même est un appareil de l'intégration ESPHome ; ajoutez-le aussi là-bas, la connexion est envoyée une fois les deux configurés. Cette intégration n'ajoute aucun appareil. Pour reconnecter le kiosque plus tard, appuyez sur « Sign in again » sur l'appareil ESPHome du panneau. Pour afficher le tableau de bord WallView sur le panneau, utilisez Configurer sur cette entrée."
+        "description": "Connecter automatiquement le kiosque de {name} à Home Assistant ? Un utilisateur Home Assistant « WallView » (sans droits d'administrateur, réseau local uniquement) est créé et le panneau affiche ses tableaux de bord sans saisie de mot de passe. Le panneau lui-même est un appareil de l'intégration ESPHome ; ajoutez-le aussi là-bas, la connexion est envoyée une fois les deux configurés. Cette intégration n'ajoute aucun appareil. Pour reconnecter le kiosque plus tard, appuyez sur « Sign in again » sur l'appareil ESPHome du panneau. Pour afficher le tableau de bord WallView sur le panneau, utilisez Configurer sur cette entrée.",
+        "data": {
+          "generate_fillers": "Générer les mots de remplissage avec Assist"
+        },
+        "data_description": {
+          "generate_fillers": "Le service de synthèse vocale choisi peut facturer chaque série de phrases courtes, y compris après un changement de voix. Les phrases peuvent être générées même si la lecture est désactivée."
+        }
       }
     },
     "abort": {
@@ -21,6 +27,12 @@
     },
     "not_a_panel": {
       "message": "Cet appareil n'est pas un panneau WallView."
+    },
+    "regeneration_rate_limit": {
+      "message": "Attendez cinq minutes après la dernière demande de régénération. Cette limite est commune à tous les panneaux."
+    },
+    "no_eligible_voice": {
+      "message": "Aucun panneau sélectionné ne dispose d’une voix compatible. Activez la génération de mots de remplissage et sélectionnez un assistant avec une voix de synthèse compatible."
     }
   },
   "issues": {
@@ -52,13 +64,15 @@
   "options": {
     "step": {
       "init": {
-        "title": "Tableau de bord WallView sur {name}",
-        "description": "Activer cette option change l'URL du tableau de bord du panneau de {current} en {target} (même protocole, hôte et port) et conserve l'URL précédente ; le navigateur du panneau redémarre et affiche le tableau de bord WallView. La désactiver rétablit {previous} si le panneau affiche toujours le tableau de bord WallView. L'URL du tableau de bord peut aussi être réglée à la main sur l'appareil ESPHome du panneau.",
+        "title": "Paramètres de {name}",
+        "description": "Activer le tableau de bord WallView change l'URL du tableau de bord du panneau de {current} en {target} (même protocole, hôte et port) et conserve l'URL précédente ; le navigateur du panneau redémarre et affiche le tableau de bord WallView. La désactiver rétablit {previous} si le panneau affiche toujours le tableau de bord WallView. L'URL du tableau de bord peut aussi être réglée à la main sur l'appareil ESPHome du panneau.",
         "data": {
-          "show_dashboard": "Afficher le tableau de bord WallView"
+          "show_dashboard": "Afficher le tableau de bord WallView",
+          "generate_fillers": "Générer les mots de remplissage avec Assist"
         },
         "data_description": {
-          "show_dashboard": "Dirige l'URL du tableau de bord du panneau vers la page kiosque WallView, ou vers la page qu'il affichait avant."
+          "show_dashboard": "Dirige l'URL du tableau de bord du panneau vers la page kiosque WallView, ou vers la page qu'il affichait avant.",
+          "generate_fillers": "Le service de synthèse vocale choisi peut facturer chaque série de phrases courtes, y compris après un changement de voix. Les phrases peuvent être générées même si la lecture est désactivée. Pour les anciennes entrées sans consentement, seules les phrases déjà enregistrées restent disponibles. Retirer le consentement désactive aussi leur lecture."
         }
       }
     },
@@ -76,7 +90,7 @@
   "services": {
     "regenerate_voice_fillers": {
       "name": "Régénérer les mots de remplissage",
-      "description": "Synthétise à nouveau les mots de remplissage d'un panneau avec la synthèse vocale de son pipeline Assist et les envoie au panneau.",
+      "description": "Régénère les mots de remplissage des panneaux avec consentement. La synthèse vocale peut être facturée. Les appels avec un utilisateur exigent les droits d’administration. Les appels système sans utilisateur sont autorisés. Tous les panneaux partagent une limite d’une demande toutes les cinq minutes.",
       "fields": {
         "device_id": {
           "name": "Panneau",

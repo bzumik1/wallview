@@ -14,13 +14,14 @@ from homeassistant.core import callback
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .const import CONF_SHOW_DASHBOARD, DOMAIN
+from .const import CONF_GENERATE_FILLERS, CONF_SHOW_DASHBOARD, DOMAIN
 from .dashboard import (
     DashboardUrlError,
     async_apply_dashboard_option,
     form_placeholders,
     shows_dashboard,
 )
+from .voice_fillers import filler_consent
 
 
 class WallViewConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -51,12 +52,20 @@ class WallViewConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Ask the user to approve the kiosk sign-in."""
+        """Ask for kiosk approval and separate consent to synthesize filler words."""
         if user_input is not None:
-            return self.async_create_entry(title=self._name, data={})
-        self._set_confirm_only()
+            return self.async_create_entry(
+                title=self._name,
+                data={
+                    CONF_GENERATE_FILLERS: user_input.get(CONF_GENERATE_FILLERS, False)
+                },
+            )
         return self.async_show_form(
-            step_id="confirm", description_placeholders={"name": self._name}
+            step_id="confirm",
+            description_placeholders={"name": self._name},
+            data_schema=probatio.Schema(
+                {probatio.Required(CONF_GENERATE_FILLERS, default=False): bool}
+            ),
         )
 
     async def async_step_user(
@@ -73,29 +82,41 @@ class WallViewConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class WallViewOptionsFlow(OptionsFlow):
-    """Show the WallView dashboard on a panel, or restore its previous page."""
+    """Configure the dashboard and filler word generation."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Ask whether the panel shows the WallView dashboard."""
+        """Offer the current dashboard and voice settings."""
         errors: dict[str, str] = {}
+        show = shows_dashboard(self.hass, self.config_entry)
+        consent = filler_consent(self.config_entry)
+        generate = consent is True
         if user_input is not None:
+            consent_only = (
+                user_input[CONF_SHOW_DASHBOARD] == show
+                and user_input[CONF_GENERATE_FILLERS] != generate
+            )
+            show = user_input[CONF_SHOW_DASHBOARD]
+            generate = user_input[CONF_GENERATE_FILLERS]
             try:
-                options = await async_apply_dashboard_option(
-                    self.hass, self.config_entry, user_input[CONF_SHOW_DASHBOARD]
-                )
+                if consent_only:
+                    options = dict(self.config_entry.options)
+                else:
+                    options = await async_apply_dashboard_option(
+                        self.hass, self.config_entry, show
+                    )
             except DashboardUrlError as err:
                 errors["base"] = err.reason
             else:
+                if generate or consent is not None:
+                    options[CONF_GENERATE_FILLERS] = generate
                 return self.async_create_entry(data=options)
-        show = (
-            user_input[CONF_SHOW_DASHBOARD]
-            if user_input is not None
-            else shows_dashboard(self.hass, self.config_entry)
-        )
         schema = probatio.Schema(
-            {probatio.Required(CONF_SHOW_DASHBOARD, default=show): bool}
+            {
+                probatio.Required(CONF_SHOW_DASHBOARD, default=show): bool,
+                probatio.Required(CONF_GENERATE_FILLERS, default=generate): bool,
+            }
         )
         return self.async_show_form(
             step_id="init",

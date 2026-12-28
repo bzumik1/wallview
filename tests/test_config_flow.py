@@ -4,6 +4,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from custom_components.wallview.const import DOMAIN
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.config_entries import SOURCE_USER, SOURCE_ZEROCONF
@@ -14,8 +15,9 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from .conftest import MAC, TITLE
 
 
+@pytest.mark.parametrize("consent", [None, False, True])
 async def test_zeroconf_confirm(
-    hass: HomeAssistant, discovery_info: ZeroconfServiceInfo
+    hass: HomeAssistant, discovery_info: ZeroconfServiceInfo, consent: bool | None
 ) -> None:
     """Test approving a discovered panel."""
     result = await hass.config_entries.flow.async_init(
@@ -28,12 +30,13 @@ async def test_zeroconf_confirm(
     with patch(
         "custom_components.wallview.async_setup_entry", return_value=True
     ) as setup_entry:
-        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        data = {} if consent is None else {"generate_fillers": consent}
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], data)
         await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == TITLE
-    assert result["data"] == {}
+    assert result["data"] == {"generate_fillers": consent is True}
     assert result["result"].unique_id == MAC
     assert len(setup_entry.mock_calls) == 1
 

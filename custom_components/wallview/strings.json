@@ -3,7 +3,13 @@
     "flow_title": "Kiosk sign-in for {name}",
     "step": {
       "confirm": {
-        "description": "Sign in the kiosk of {name} to Home Assistant automatically? A Home Assistant user \"WallView\" (no administrator rights, local network only) is created and the panel shows its dashboards without typing a password. The panel itself is a device of the ESPHome integration; add it there as well, the sign-in is sent once both are set up. This integration adds no device of its own. To sign the kiosk in again later, press \"Sign in again\" on the panel's ESPHome device. To show the WallView dashboard on the panel, use Configure on this entry."
+        "description": "Sign in the kiosk of {name} to Home Assistant automatically? A Home Assistant user \"WallView\" (no administrator rights, local network only) is created and the panel shows its dashboards without typing a password. The panel itself is a device of the ESPHome integration; add it there as well, the sign-in is sent once both are set up. This integration adds no device of its own. To sign the kiosk in again later, press \"Sign in again\" on the panel's ESPHome device. To show the WallView dashboard on the panel, use Configure on this entry.",
+        "data": {
+          "generate_fillers": "Generate filler words with Assist"
+        },
+        "data_description": {
+          "generate_fillers": "The selected text-to-speech provider may charge for each set of short phrases, including after a voice change. Generation can run even when playback is off."
+        }
       }
     },
     "abort": {
@@ -21,6 +27,12 @@
     },
     "not_a_panel": {
       "message": "This device is not a WallView panel."
+    },
+    "regeneration_rate_limit": {
+      "message": "Wait five minutes after the last regeneration request before trying again. All panels share this limit."
+    },
+    "no_eligible_voice": {
+      "message": "No selected panel has an eligible voice. Enable filler word generation and select an assistant with a supported text-to-speech voice."
     }
   },
   "issues": {
@@ -52,13 +64,15 @@
   "options": {
     "step": {
       "init": {
-        "title": "WallView dashboard on {name}",
-        "description": "Turning this on changes the panel's Dashboard URL from {current} to {target} (same scheme, host and port) and stores the previous URL; the panel's browser restarts and shows the WallView dashboard. Turning it off restores {previous} if the panel still shows the WallView dashboard. The Dashboard URL can also be set by hand on the panel's ESPHome device.",
+        "title": "Settings for {name}",
+        "description": "Enabling the WallView dashboard changes the panel's Dashboard URL from {current} to {target} (same scheme, host and port) and stores the previous URL; the panel's browser restarts and shows the WallView dashboard. Turning it off restores {previous} if the panel still shows the WallView dashboard. The Dashboard URL can also be set by hand on the panel's ESPHome device.",
         "data": {
-          "show_dashboard": "Show the WallView dashboard"
+          "show_dashboard": "Show the WallView dashboard",
+          "generate_fillers": "Generate filler words with Assist"
         },
         "data_description": {
-          "show_dashboard": "Points the panel's Dashboard URL at the WallView kiosk page, or back to the page it showed before."
+          "show_dashboard": "Points the panel's Dashboard URL at the WallView kiosk page, or back to the page it showed before.",
+          "generate_fillers": "The selected text-to-speech provider may charge for each set of short phrases, including after a voice change. Generation can run even when playback is off. Older entries without consent can play sets already on the panel. Withdrawing consent also stops playback."
         }
       }
     },
@@ -76,7 +90,7 @@
   "services": {
     "regenerate_voice_fillers": {
       "name": "Regenerate filler words",
-      "description": "Synthesizes a panel's filler words with its Assist pipeline's text-to-speech again and sends them to the panel.",
+      "description": "Regenerates filler words for panels with consent. The text-to-speech provider may charge for this. Calls with a user require administrator rights. System calls without a user are allowed. All panels share one request per five minutes.",
       "fields": {
         "device_id": {
           "name": "Panel",
