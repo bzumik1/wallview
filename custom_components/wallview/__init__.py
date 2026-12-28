@@ -2,6 +2,7 @@
 
 import probatio
 
+from homeassistant.auth import EVENT_USER_REMOVED, EVENT_USER_UPDATED
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID
 from homeassistant.core import HomeAssistant, ServiceCall, callback
@@ -70,6 +71,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the sign-in endpoint, the listeners and the dashboard."""
     pairings = Pairings(hass)
     hass.data[DATA_PAIRINGS] = pairings
+    hass.bus.async_listen(EVENT_USER_UPDATED, pairings.async_check_account)
+    hass.bus.async_listen(EVENT_USER_REMOVED, pairings.async_check_account)
+    await pairings.async_check_account()
     hass.http.register_view(PairView(pairings))
     hass.bus.async_listen(
         EVENT_SIGN_IN_REQUESTED, pairings.async_handle_sign_in_request

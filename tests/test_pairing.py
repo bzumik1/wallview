@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient
 from custom_components.wallview.const import (
     CONF_REFRESH_TOKEN_ID,
     CONF_USER_ID,
+    DOMAIN,
     EVENT_SIGN_IN_REQUESTED,
     PAIR_URL,
 )
@@ -21,10 +22,12 @@ from pytest_homeassistant_custom_component.common import (
     async_mock_service,
 )
 
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+from homeassistant.auth.models import Credentials
 from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.setup import async_setup_component
 
 from .conftest import MAC, PAIR_ACTION, TITLE
@@ -458,7 +461,7 @@ async def test_unloaded_session(
 
 
 @pytest.mark.usefixtures("esphome_entry")
-@pytest.mark.parametrize("stage", ["address", "user", "lookup", "token"])
+@pytest.mark.parametrize("stage", ["address", "user", "lookup", "users", "token"])
 async def test_session_ends_during_sign_in(
     hass: HomeAssistant,
     wallview_entry: MockConfigEntry,
@@ -470,16 +473,22 @@ async def test_session_ends_during_sign_in(
     await _setup(hass, wallview_entry)
     client = await hass_client_no_auth()
     auth = hass.auth
+    if stage == "users":
+        hass.config_entries.async_update_entry(
+            wallview_entry, data={CONF_USER_ID: "missing"}
+        )
     if stage == "lookup":
         assert (
             await _redeem(client, pair_calls[0].data["secret"])
         ).status == HTTPStatus.OK
         await hass.data[DATA_PAIRINGS].async_send(wallview_entry)
     before = wallview_entry.data
+    users = await auth.async_get_users()
     owner, method = {
         "address": (hass.data[DATA_PAIRINGS], "async_panel_addresses"),
         "user": (auth, "async_create_user"),
-        "lookup": (auth, "async_get_user"),
+        "lookup": (auth, "async_get_users"),
+        "users": (auth, "async_get_users"),
         "token": (auth, "async_create_refresh_token"),
     }[stage]
     original = getattr(owner, method)
@@ -497,6 +506,7 @@ async def test_session_ends_during_sign_in(
         response = await _redeem(client, pair_calls[-1].data["secret"])
     assert response.status == HTTPStatus.FORBIDDEN
     assert wallview_entry.data == before
+    assert await auth.async_get_users() == users
     if stage == "token":
         assert auth.async_get_refresh_token(result.id) is None
 
@@ -523,3 +533,337 @@ async def test_code_expires_during_lookup(
         with patch.object(pairings, "async_panel_addresses", side_effect=expire):
             response = await _redeem(client, pair_calls[0].data["secret"])
     assert response.status == HTTPStatus.FORBIDDEN
+
+
+@pytest.mark.usefixtures("esphome_entry")
+@pytest.mark.parametrize(
+    "change",
+    [
+        "admin",
+        "owner",
+        "groups",
+        "remote",
+        "inactive",
+        "renamed",
+        "login",
+        "token",
+        "remove",
+        "missing",
+        "claimed",
+    ],
+)
+async def test_kiosk_account_changes(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    pair_calls: list[ServiceCall],
+    hass_client_no_auth: ClientFactory,
+    issue_registry: ir.IssueRegistry,
+    change: str,
+) -> None:
+    """A changed kiosk account needs attention before another sign-in."""
+    await _setup(hass, wallview_entry)
+    client = await hass_client_no_auth()
+    assert (await _redeem(client, pair_calls[0].data["secret"])).status == HTTPStatus.OK
+    user_id = wallview_entry.data[CONF_USER_ID]
+    token_id = wallview_entry.data[CONF_REFRESH_TOKEN_ID]
+    user = await hass.auth.async_get_user(user_id)
+    other = None
+    if change in {"missing", "claimed"}:
+        await hass.auth.async_remove_user(user)
+        if change == "claimed":
+            await hass.auth.async_create_user(
+                "WallView", group_ids=[GROUP_ID_USER], local_only=True
+            )
+    elif change == "owner":
+        user.is_owner = True
+    elif change == "login":
+        user.credentials.append(
+            Credentials(auth_provider_type="test", auth_provider_id=None, data={})
+        )
+    elif change in {"token", "remove"}:
+        other = await hass.auth.async_create_refresh_token(
+            user, client_id=str(client.make_url("/"))
+        )
+    else:
+        changes = {
+            "admin": {"group_ids": [GROUP_ID_ADMIN]},
+            "groups": {"group_ids": []},
+            "remote": {"local_only": False},
+            "inactive": {"is_active": False},
+            "renamed": {"name": "Other"},
+        }
+        await hass.auth.async_update_user(user, **changes[change])
+    await hass.async_block_till_done()
+    if change == "remove":
+        await hass.config_entries.async_remove(wallview_entry.entry_id)
+        assert hass.auth.async_get_refresh_token(token_id) is None
+        assert hass.auth.async_get_refresh_token(other.id) is other
+        assert await hass.auth.async_get_user(user_id) is user
+        return
+    if change == "admin":
+        assert hass.auth.async_get_refresh_token(token_id) is None
+    users = await hass.auth.async_get_users()
+    await hass.data[DATA_PAIRINGS].async_send(wallview_entry)
+    response = await _redeem(client, pair_calls[-1].data["secret"])
+    if change == "missing":
+        assert response.status == HTTPStatus.OK
+        assert wallview_entry.data[CONF_USER_ID] != user_id
+        assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is None
+        return
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert await hass.auth.async_get_users() == users
+    if change in {"renamed", "token", "groups"}:
+        assert hass.auth.async_get_refresh_token(token_id) is not None
+    elif change != "inactive":
+        assert hass.auth.async_get_refresh_token(token_id) is None
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is not None
+    await hass.config_entries.async_remove(wallview_entry.entry_id)
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is None
+    if change != "claimed":
+        assert await hass.auth.async_get_user(user_id) is user
+    if other is not None:
+        assert hass.auth.async_get_refresh_token(other.id) is other
+
+
+@pytest.mark.usefixtures("esphome_entry")
+async def test_shared_kiosk_account(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    pair_calls: list[ServiceCall],
+    hass_client_no_auth: ClientFactory,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """Other panels share the account and respect account deactivation."""
+    await _setup(hass, wallview_entry)
+    client = await hass_client_no_auth()
+    user = await hass.auth.async_create_user(
+        "WallView", group_ids=[GROUP_ID_USER], local_only=True
+    )
+    other_token = await hass.auth.async_create_refresh_token(
+        user, client_id=str(client.make_url("/"))
+    )
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        data={CONF_USER_ID: user.id, CONF_REFRESH_TOKEN_ID: other_token.id},
+    )
+    other.add_to_hass(hass)
+    await hass.auth.async_update_user(user, is_active=False)
+    assert (
+        await _redeem(client, pair_calls[0].data["secret"])
+    ).status == HTTPStatus.FORBIDDEN
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is not None
+    await hass.config_entries.async_remove(other.entry_id)
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is not None
+    assert wallview_entry.data[CONF_USER_ID] == user.id
+    await hass.auth.async_update_user(user, is_active=True)
+    await hass.data[DATA_PAIRINGS].async_send(wallview_entry)
+    assert (
+        await _redeem(client, pair_calls[-1].data["secret"])
+    ).status == HTTPStatus.OK
+    assert wallview_entry.data[CONF_USER_ID] == user.id
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is None
+
+
+@pytest.mark.usefixtures("esphome_entry")
+async def test_account_removed_during_sign_in(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    pair_calls: list[ServiceCall],
+    hass_client_no_auth: ClientFactory,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """A sign-in needs a live session on the dedicated account to finish."""
+    await _setup(hass, wallview_entry)
+    client = await hass_client_no_auth()
+    assert (await _redeem(client, pair_calls[0].data["secret"])).status == HTTPStatus.OK
+    await hass.data[DATA_PAIRINGS].async_send(wallview_entry)
+    create = hass.auth.async_create_refresh_token
+
+    async def remove(*args: Any, **kwargs: Any) -> Any:
+        token = await create(*args, **kwargs)
+        await hass.auth.async_remove_user(token.user)
+        return token
+
+    with patch.object(hass.auth, "async_create_refresh_token", side_effect=remove):
+        response = await _redeem(client, pair_calls[-1].data["secret"])
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is not None
+
+
+@pytest.mark.usefixtures("esphome_entry")
+async def test_account_changed_before_first_sign_in(
+    hass: HomeAssistant,
+    wallview_entry: MockConfigEntry,
+    pair_calls: list[ServiceCall],
+    hass_client_no_auth: ClientFactory,
+    issue_registry: ir.IssueRegistry,
+) -> None:
+    """A first sign-in interrupted by deactivation keeps the account identity."""
+    await _setup(hass, wallview_entry)
+    client = await hass_client_no_auth()
+    create = hass.auth.async_create_user
+
+    async def deactivate(*args: Any, **kwargs: Any) -> Any:
+        user = await create(*args, **kwargs)
+        await hass.auth.async_update_user(user, is_active=False)
+        return user
+
+    with patch.object(hass.auth, "async_create_user", side_effect=deactivate):
+        response = await _redeem(client, pair_calls[0].data["secret"])
+    assert response.status == HTTPStatus.FORBIDDEN
+    users = await hass.auth.async_get_users()
+    await hass.data[DATA_PAIRINGS].async_send(wallview_entry)
+    response = await _redeem(client, pair_calls[-1].data["secret"])
+    assert response.status == HTTPStatus.FORBIDDEN
+    assert await hass.auth.async_get_users() == users
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is not None
+
+
+@pytest.mark.usefixtures("esphome_entry")
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "one",
+        "two",
+        "separate",
+        "remove_entry",
+        "expired",
+        "stale",
+        "missing",
+        "admin",
+        "stray",
+    ],
+)
+async def test_kiosk_upgrade(
+    hass: HomeAssistant,
+    issue_registry: ir.IssueRegistry,
+    pair_calls: list[ServiceCall],
+    hass_client_no_auth: ClientFactory,
+    layout: str,
+) -> None:
+    """Check existing sessions and the first sign-in after an upgrade."""
+    user = await hass.auth.async_create_user(
+        "WallView", group_ids=[GROUP_ID_USER], local_only=True
+    )
+    tokens = []
+    entries = []
+    for index in range(1 if layout in {"one", "expired", "stray"} else 2):
+        if index and layout in {"separate", "remove_entry", "stale", "missing"}:
+            user = await hass.auth.async_create_user(
+                "WallView", group_ids=[GROUP_ID_USER], local_only=True
+            )
+        token = await hass.auth.async_create_refresh_token(
+            user, client_id="http://example.local/", client_name=TITLE
+        )
+        tokens.append(token)
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=2,
+            unique_id=MAC if not index else "other",
+            title=TITLE,
+            data={CONF_USER_ID: user.id, CONF_REFRESH_TOKEN_ID: token.id},
+        )
+        entry.add_to_hass(hass)
+        entries.append(entry)
+    if layout in {"stale", "missing"}:
+        await hass.auth.async_remove_user(tokens[0].user)
+    if layout == "missing":
+        await hass.auth.async_remove_user(user)
+    if layout == "admin":
+        await hass.auth.async_update_user(user, group_ids=[GROUP_ID_ADMIN])
+    if layout == "stray":
+        await hass.auth.async_create_refresh_token(user, client_id=tokens[0].client_id)
+
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    issue = issue_registry.async_get_issue(DOMAIN, "kiosk_account")
+    if layout == "admin":
+        assert issue.translation_placeholders == {"property": "is_admin"}
+        assert all(hass.auth.async_get_refresh_token(t.id) is None for t in tokens)
+        return
+    for token in tokens:
+        if await hass.auth.async_get_user(token.user.id):
+            assert hass.auth.async_get_refresh_token(token.id) is token
+    if layout == "expired":
+        hass.auth.async_remove_refresh_token(token)
+        await hass.config_entries.async_remove(entry.entry_id)
+        assert await hass.auth.async_get_user(user.id) is None
+        return
+
+    first = entries[0]
+    client = await hass_client_no_auth()
+
+    async def sign_in() -> int:
+        await hass.data[DATA_PAIRINGS].async_send(first)
+        return (await _redeem(client, pair_calls[-1].data["secret"])).status
+
+    if layout in {"separate", "remove_entry", "stray"}:
+        reason = "refresh_tokens" if layout == "stray" else "user_id"
+        assert issue.translation_placeholders == {"property": reason}
+        assert await sign_in() == HTTPStatus.FORBIDDEN
+        if layout == "remove_entry":
+            await hass.config_entries.async_remove(entries.pop().entry_id)
+            assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is None
+        else:
+            await hass.auth.async_remove_user(user)
+            await hass.async_block_till_done()
+    elif layout != "missing":
+        assert issue is None
+        assert first.data[CONF_USER_ID] == user.id
+
+    assert await sign_in() == HTTPStatus.OK
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is None
+    assert hass.auth.async_get_refresh_token(tokens[0].id) is None
+    assert hass.auth.async_get_refresh_token(first.data[CONF_REFRESH_TOKEN_ID])
+    assert len({panel.data[CONF_USER_ID] for panel in entries}) == 1
+    if layout in {"two", "stale"}:
+        assert hass.auth.async_get_refresh_token(tokens[1].id) is tokens[1]
+
+
+@pytest.mark.parametrize("stale", [False, True])
+async def test_two_panels_pair_together(
+    hass: HomeAssistant,
+    esphome_entry: MockConfigEntry,
+    pair_calls: list[ServiceCall],
+    hass_client_no_auth: ClientFactory,
+    issue_registry: ir.IssueRegistry,
+    stale: bool,
+) -> None:
+    """Concurrent first sign-ins converge on one live identity."""
+    MockConfigEntry(
+        domain="esphome", unique_id="other", data=esphome_entry.data
+    ).add_to_hass(hass)
+    panels = [
+        MockConfigEntry(
+            domain=DOMAIN,
+            version=2,
+            unique_id=identity,
+            data={CONF_USER_ID: identity} if stale else {},
+        )
+        for identity in (MAC, "other")
+    ]
+    for panel in panels:
+        panel.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    client = await hass_client_no_auth()
+    pairings = hass.data[DATA_PAIRINGS]
+    resolve = pairings.async_panel_addresses
+    barrier = asyncio.Barrier(2)
+
+    async def together(entry: MockConfigEntry) -> set[str]:
+        await barrier.wait()
+        return await resolve(entry)
+
+    assert len(pair_calls) == 2
+    with patch.object(pairings, "async_panel_addresses", side_effect=together):
+        responses = await asyncio.gather(
+            *(_redeem(client, call.data["secret"]) for call in pair_calls)
+        )
+    assert [r.status for r in responses] == [HTTPStatus.OK, HTTPStatus.OK]
+    [user] = [u for u in await hass.auth.async_get_users() if u.name == "WallView"]
+    assert {panel.data[CONF_USER_ID] for panel in panels} == {user.id}
+    assert set(user.refresh_tokens) == {p.data[CONF_REFRESH_TOKEN_ID] for p in panels}
+    assert len(user.refresh_tokens) == 2
+    assert issue_registry.async_get_issue(DOMAIN, "kiosk_account") is None

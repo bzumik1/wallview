@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from homeassistant.auth.const import GROUP_ID_USER
+from homeassistant.auth.models import User
 from homeassistant.components import onboarding
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_SERVICE_REGISTERED
@@ -36,6 +37,7 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+ACCOUNT_ISSUE = "kiosk_account"
 
 PAGE = """<!doctype html>
 <html>
@@ -236,30 +238,63 @@ def async_remove_issue(hass: HomeAssistant, entry: ConfigEntry) -> None:
     ir.async_delete_issue(hass, DOMAIN, _issue_id(entry))
 
 
+def _deviation(user: User, token_ids: set[str]) -> str | None:
+    """Identify the first difference from a dedicated panel account."""
+    checks = (
+        (user.is_owner, "is_owner"),
+        (user.is_admin, "is_admin"),
+        (not user.local_only, "local_only"),
+        (bool(user.credentials), "credentials"),
+        ([group.id for group in user.groups] != [GROUP_ID_USER], "groups"),
+        (user.system_generated, "system_generated"),
+        (not user.is_active, "is_active"),
+        (user.name != USER_NAME, "name"),
+        (not user.refresh_tokens.keys() <= token_ids, "refresh_tokens"),
+    )
+    return next((field for differs, field in checks if differs), None)
+
+
+def _unused_kiosk(user: User) -> bool:
+    """Only an unchanged account without any sessions can be deleted."""
+    return _deviation(user, set()) is None
+
+
 @callback
 def async_revoke(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Revoke the refresh token issued to a panel."""
+    """Revoke only the refresh token recorded for this panel and user."""
     token_id = entry.data.get(CONF_REFRESH_TOKEN_ID)
-    if token_id and (token := hass.auth.async_get_refresh_token(token_id)) is not None:
+    if (
+        token_id
+        and (token := hass.auth.async_get_refresh_token(token_id)) is not None
+        and token.user.id == entry.data.get(CONF_USER_ID)
+    ):
         hass.auth.async_remove_refresh_token(token)
 
 
 async def async_remove_kiosk_credentials(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> None:
-    """Revoke a panel's token and remove the kiosk user with the last panel."""
-    async_revoke(hass, entry)
+    """Remove only a verified, unchanged kiosk user after its last sign-out."""
     if not (user_id := entry.data.get(CONF_USER_ID)):
         return
-    if any(
-        other.data.get(CONF_USER_ID) == user_id
-        for other in hass.config_entries.async_entries(DOMAIN)
-        if other.entry_id != entry.entry_id
-    ):
-        return
-    user = await hass.auth.async_get_user(user_id)
-    if user is not None and not user.system_generated and not user.is_owner:
-        await hass.auth.async_remove_user(user)
+    pairings = hass.data.get(DATA_PAIRINGS)
+    lock = pairings.account_lock if pairings is not None else asyncio.Lock()
+    async with lock:
+        async_revoke(hass, entry)
+        remaining = {
+            other.data[CONF_USER_ID]
+            for other in hass.config_entries.async_entries(DOMAIN)
+            if other.entry_id != entry.entry_id and other.data.get(CONF_USER_ID)
+        }
+        if user_id in remaining:
+            return
+        if not remaining:
+            ir.async_delete_issue(hass, DOMAIN, ACCOUNT_ISSUE)
+        user = await hass.auth.async_get_user(user_id)
+        if user is not None and _unused_kiosk(user):
+            await hass.auth.async_remove_user(user)
+    if remaining and pairings is not None:
+        await pairings.async_check_account()
 
 
 class Pairings:
@@ -269,7 +304,7 @@ class Pairings:
         """Initialize the pairing state."""
         self.hass = hass
         self._pending: dict[str, PendingPairing] = {}
-        self._issue_lock = asyncio.Lock()
+        self.account_lock = asyncio.Lock()
 
     def _forget(self, entry_id: str) -> None:
         """Drop expired codes and all codes of a panel."""
@@ -414,35 +449,133 @@ class Pairings:
             return set()
         return {normalized_address(str(result[4][0])) for result in results} - {""}
 
+    def _user_ids(self) -> set[str]:
+        """Return all recorded kiosk identities, including disabled panels."""
+        return {
+            user_id
+            for entry in self.hass.config_entries.async_entries(DOMAIN)
+            if (user_id := entry.data.get(CONF_USER_ID))
+        }
+
+    def _replace_stale_ids(self, ids: set[str], user: User) -> None:
+        """Repoint deleted identities without attributing their tokens to another user."""
+        stale = ids - {user.id}
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if entry.data.get(CONF_USER_ID) in stale:
+                data = {**entry.data, CONF_USER_ID: user.id}
+                data.pop(CONF_REFRESH_TOKEN_ID, None)
+                self.hass.config_entries.async_update_entry(entry, data=data)
+
+    def _live_accounts(self, ids: set[str], users: list[User]) -> list[User]:
+        """Resolve the recorded accounts and reconcile only an unambiguous match."""
+        live = [user for user in users if user.id in ids]
+        if len(live) == 1:
+            self._replace_stale_ids(ids, live[0])
+        return live
+
+    def _check_account(self, user: User | None, new_token: str | None = None) -> bool:
+        """Pause sign-in and request a review if the account has changed."""
+        entries = self.hass.config_entries.async_entries(DOMAIN, include_ignore=False)
+        ids = self._user_ids()
+        known = {
+            token_id
+            for entry in entries
+            if user is not None
+            and entry.data.get(CONF_USER_ID) == user.id
+            and (token_id := entry.data.get(CONF_REFRESH_TOKEN_ID))
+        }
+        if new_token:
+            known.add(new_token)
+        reason = "user_id"
+        if user is not None:
+            ids.add(user.id)
+            if len(ids) == 1:
+                reason = _deviation(user, known) or ""
+                if new_token is not None and new_token not in user.refresh_tokens:
+                    reason = "refresh_tokens"
+            if (
+                user.is_admin
+                or user.is_owner
+                or not user.local_only
+                or user.credentials
+                or any(group.id != GROUP_ID_USER for group in user.groups)
+            ):
+                for entry in entries:
+                    if entry.data.get(CONF_USER_ID) == user.id:
+                        async_revoke(self.hass, entry)
+        if not reason:
+            ir.async_delete_issue(self.hass, DOMAIN, ACCOUNT_ISSUE)
+            return True
+        for entry in entries:
+            if len(ids) == 1 and CONF_USER_ID not in entry.data:
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_USER_ID: next(iter(ids))}
+                )
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ACCOUNT_ISSUE,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ACCOUNT_ISSUE,
+            translation_placeholders={"property": reason},
+        )
+        return False
+
+    async def async_check_account(self, event: Event | None = None) -> None:
+        """Check the shared account at startup and when its administrator changes it."""
+        async with self.account_lock:
+            ids = self._user_ids()
+            if not ids or (event is not None and event.data.get("user_id") not in ids):
+                return
+            live = self._live_accounts(ids, await self.hass.auth.async_get_users())
+            if not live:
+                self._check_account(None)
+            for user in live:
+                self._check_account(user)
+
     async def async_issue_tokens(
         self, secret: str, client_id: str, remote_ip: str | None
     ) -> TokenResponse | None:
         """Serialize sign-ins and recheck the code after each wait."""
-        async with self._issue_lock:
+        async with self.account_lock:
             if (entry := self.pending_entry(secret)) is None:
                 return None
-            user_ids = [entry.data.get(CONF_USER_ID)] + [
-                other.data.get(CONF_USER_ID)
-                for other in self.hass.config_entries.async_entries(DOMAIN)
-            ]
-            for user_id in filter(None, user_ids):
-                user = await self.hass.auth.async_get_user(user_id)
-                if self.pending_entry(secret) is not entry:
-                    return None
-                if user is not None and user.is_active and not user.system_generated:
-                    break
+            ids = self._user_ids()
+            users = await self.hass.auth.async_get_users() if ids else []
+            if self.pending_entry(secret) is not entry:
+                return None
+            live = self._live_accounts(ids, users)
+            created = not live
+            if live:
+                user = live[0]
             else:
+                if any(other.name == USER_NAME for other in users):
+                    self._check_account(None)
+                    del self._pending[secret]
+                    return None
                 user = await self.hass.auth.async_create_user(
                     USER_NAME, group_ids=[GROUP_ID_USER], local_only=True
                 )
                 if self.pending_entry(secret) is not entry:
+                    if _unused_kiosk(user):
+                        await self.hass.auth.async_remove_user(user)
                     return None
+                self._replace_stale_ids(ids, user)
+            if not self._check_account(user):
+                del self._pending[secret]
+                return None
 
             refresh_token = await self.hass.auth.async_create_refresh_token(
                 user, client_id=client_id, client_name=entry.title
             )
-            if self.pending_entry(secret) is not entry:
+            if self.pending_entry(secret) is not entry or not self._check_account(
+                user, refresh_token.id
+            ):
                 self.hass.auth.async_remove_refresh_token(refresh_token)
+                self._pending.pop(secret, None)
+                if created and _unused_kiosk(user):
+                    await self.hass.auth.async_remove_user(user)
                 return None
             del self._pending[secret]
             async_revoke(self.hass, entry)

@@ -24,6 +24,10 @@
     }
   },
   "issues": {
+    "kiosk_account": {
+      "title": "Zkontroluj účet kiosku WallView",
+      "description": "Nová přihlášení kiosku jsou pozastavená. V Nastavení → Lidé → Uživatelé zkontroluj vlastnost `{property}`. Účet WallView musí být aktivní, pojmenovaný WallView, s běžnými uživatelskými právy, přístupný jen z místní sítě a vyhrazený panelům. Pokud je změna záměrná, nech přihlašování pozastavené.\n\nU `user_id` ponech jeden ověřený účet kiosku. Duplicitní účet kiosku nebo jeho položku WallView odstraň až po ověření, které panely ho používají. Pokud už žádný z uložených účtů neexistuje a název WallView je volný, při přihlášení může vzniknout nový účet. U `refresh_tokens` smaž ověřený účet kiosku, pokud nelze zrušit přebytečnou relaci, a znovu přihlas všechny jeho panely.\n\nNa zařízení ESPHome každého dotčeného panelu použij „Sign in again“."
+    },
     "esphome_missing": {
       "title": "Přidej {name} v ESPHome",
       "description": "Přihlašování kiosku {name} je schválené, ale panel ještě není nastavený v integraci ESPHome. Přidej nalezený panel v ESPHome; kiosek se přihlásí, jakmile bude připojený."
