@@ -60,7 +60,7 @@ jobs:
 
       - name: Restore the last Buildroot output of the image
         id: output
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: /home/runner/br
           key: br-output-v2-${{ env.BUILDROOT_VERSION }}-none-${{ github.run_id }}
@@ -68,7 +68,7 @@ jobs:
 
       - name: Restore downloads and compiler cache
         if: steps.output.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             /home/runner/br-dl
