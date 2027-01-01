@@ -45,7 +45,7 @@ jobs:
           sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev device-tree-compiler cpio file rsync unzip wget python3 busybox-static alsa-utils
 
       - name: Restore downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /home/runner/dl
           key: boot-sources-${{ env.LINUX_VERSION }}-${{ env.LINUX_FIRMWARE_TAG }}
@@ -68,7 +68,7 @@ jobs:
 
       - name: Restore initramfs base
         id: initramfs
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: /home/runner/initramfs-base
           key: initramfs-base-${{ env.BUILDROOT_VERSION }}-${{ hashFiles('buildroot/configs/wallview_initramfs_defconfig', 'buildroot/board/wallview/initramfs/**', 'buildroot/Config.in', 'buildroot/external.mk', 'buildroot/external.desc') }}
@@ -90,7 +90,7 @@ jobs:
 
       - name: Save initramfs base
         if: steps.initramfs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: /home/runner/initramfs-base
           key: ${{ steps.initramfs.outputs.cache-primary-key }}

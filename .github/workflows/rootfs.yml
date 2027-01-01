@@ -70,7 +70,7 @@ jobs:
         run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.0
 
       - name: Restore Rust cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /home/runner/.cargo/registry
@@ -90,14 +90,14 @@ jobs:
       - name: Restore Buildroot output
         id: output
         if: inputs.variant != 'release'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: /home/runner/br
           key: ${{ steps.key.outputs.output }}
 
       - name: Restore downloads and compiler cache
         if: steps.output.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             /home/runner/br-dl
@@ -170,7 +170,7 @@ jobs:
 
       - name: Save downloads and compiler cache
         if: always() && steps.scrub.outcome == 'success' && steps.output.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             /home/runner/br-dl
@@ -189,7 +189,7 @@ jobs:
 
       - name: Save Buildroot output
         if: inputs.variant != 'release' && steps.scrub.outcome == 'success' && steps.prune.outcome == 'success' && steps.output.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: /home/runner/br
           key: ${{ steps.key.outputs.output }}
